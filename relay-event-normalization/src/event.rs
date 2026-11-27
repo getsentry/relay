@@ -40,7 +40,8 @@ use crate::span::tag_extraction::{extract_segment_name_from_event, extract_span_
 use crate::utils::{self, MAX_DURATION_MOBILE_MS};
 use crate::{
     BorrowedSpanOpDefaults, BreakdownsConfig, CombinedMeasurementsConfig, GeoIpLookup, MaxChars,
-    ModelMetadata, PerformanceScoreConfig, RawUserAgentInfo, SpanDescriptionRule,
+    ModelMetadata, PerformanceScoreConfig, PerformanceScoreProfile,
+    PerformanceScoreWeightedComponent, RawUserAgentInfo, SpanDescriptionRule,
     TransactionNameConfig, breakdowns, event_error, legacy, mechanism, remove_other, schema, span,
     stacktrace, transactions, trimming, user_agent,
 };
@@ -967,6 +968,132 @@ impl MutMeasurements for SpanV2 {
     }
 }
 
+/// Scores computed for a single component of a [`PerformanceScoreProfile`].
+pub(crate) struct ComponentScore<'a> {
+    /// Name of the measurement this component scores.
+    pub measurement: &'a str,
+    /// Weight of the component, normalized over all components that apply.
+    pub weight: FiniteF64,
+    /// The `0..=1` ratio and the weighted score, if the measurement has a value.
+    pub scores: Option<(Annotated<FiniteF64>, Annotated<FiniteF64>)>,
+}
+
+/// Scores computed by applying a [`PerformanceScoreProfile`].
+pub(crate) struct ProfileScores<'a> {
+    /// Scores of all components of the profile.
+    pub components: Vec<ComponentScore<'a>>,
+    /// Sum of all weighted component scores, if at least one could be computed.
+    pub total: Option<FiniteF64>,
+}
+
+/// Computes the scores of a profile from the measurement values handed in through `value_of`.
+///
+/// `value_of` returns `None` for a measurement that is absent and `Some(None)` for one that is
+/// present without a usable value. Returns `None` if the profile cannot be applied.
+pub(crate) fn compute_scores<'a>(
+    profile: &'a PerformanceScoreProfile,
+    value_of: impl Fn(&str) -> Option<Option<FiniteF64>>,
+) -> Option<ProfileScores<'a>> {
+    let is_present =
+        |c: &PerformanceScoreWeightedComponent| value_of(c.measurement.as_str()).is_some();
+
+    if profile
+        .score_components
+        .iter()
+        .any(|c| !is_present(c) && c.weight.abs() >= f64::EPSILON && !c.optional)
+    {
+        // All non-optional measurements with a profile weight greater than 0 are
+        // required to exist. Skip this profile if a measurement with weight is missing.
+        return None;
+    }
+
+    let mut weight_total = FiniteF64::ZERO;
+    for component in &profile.score_components {
+        // Skip optional components if they are not present.
+        if component.optional && !is_present(component) {
+            continue;
+        }
+        weight_total += component.weight;
+    }
+    if weight_total.abs() < FiniteF64::EPSILON {
+        // All components are optional or have a weight of `0`. We cannot compute
+        // component weights, so we bail.
+        return None;
+    }
+
+    let mut total = None;
+    let mut components = Vec::with_capacity(profile.score_components.len());
+    for component in &profile.score_components {
+        let measurement = component.measurement.as_str();
+
+        let Some(value) = value_of(measurement).flatten() else {
+            // Optional measurements that are not present are given a weight of 0.
+            components.push(ComponentScore {
+                measurement,
+                weight: FiniteF64::ZERO,
+                scores: None,
+            });
+            continue;
+        };
+
+        let weight = component.weight.saturating_div(weight_total);
+        let ratio = Annotated::try_from(utils::calculate_cdf_score(
+            value.to_f64().max(0.0), // Webvitals can't be negative, but we need to clamp in case of bad data.
+            component.p10.to_f64(),
+            component.p50.to_f64(),
+        ));
+        let score = ratio.clone().and_then(|ratio| match ratio * weight {
+            Some(v) => Annotated::new(v),
+            None => Annotated::from_error(TryFromFloatError, None),
+        });
+
+        if let Some(score) = score.value() {
+            *total.get_or_insert(FiniteF64::ZERO) += *score;
+        }
+
+        components.push(ComponentScore {
+            measurement,
+            weight,
+            scores: Some((ratio, score)),
+        });
+    }
+
+    Some(ProfileScores { components, total })
+}
+
+/// Writes the `score.*` measurements of a single component.
+pub(crate) fn insert_component_score(
+    measurements: &mut impl MeasurementsLike,
+    component: ComponentScore<'_>,
+) {
+    let ratio_unit = MetricUnit::Fraction(FractionUnit::Ratio);
+
+    if let Some((ratio, score)) = component.scores {
+        measurements.insert_measurement(
+            interpolate::score__ratio__key(component.measurement),
+            Measurement {
+                value: ratio,
+                unit: ratio_unit.into(),
+            },
+        );
+        measurements.insert_measurement(
+            interpolate::score__key(component.measurement),
+            Measurement {
+                value: score,
+                unit: ratio_unit.into(),
+            },
+        );
+    }
+
+    measurements.insert_measurement(
+        interpolate::score__weight__key(component.measurement),
+        Measurement {
+            value: component.weight.into(),
+            unit: ratio_unit.into(),
+        },
+    );
+}
+
 /// Computes performance score measurements for an event.
 ///
 /// This computes score from vital measurements, using config options to define how it is
@@ -985,91 +1112,24 @@ pub fn normalize_performance_score(
                 continue;
             }
             if let Some(measurements) = event.measurements().value_mut() {
-                let mut should_add_total = false;
-                if profile.score_components.iter().any(|c| {
-                    !measurements.contains_measurement(c.measurement.as_str())
-                        && c.weight.abs() >= f64::EPSILON
-                        && !c.optional
-                }) {
-                    // All non-optional measurements with a profile weight greater than 0 are
-                    // required to exist on the event. Skip this profile if
-                    // a measurement with weight is missing.
+                let scores = compute_scores(profile, |key| {
+                    measurements
+                        .contains_measurement(key)
+                        .then(|| measurements.get_measurement_value(key))
+                });
+                let Some(scores) = scores else {
                     continue;
+                };
+
+                for component in scores.components {
+                    insert_component_score(measurements, component);
                 }
-                let mut score_total = FiniteF64::ZERO;
-                let mut weight_total = FiniteF64::ZERO;
-                for component in &profile.score_components {
-                    // Skip optional components if they are not present on the event.
-                    if component.optional
-                        && !measurements.contains_measurement(component.measurement.as_str())
-                    {
-                        continue;
-                    }
-                    weight_total += component.weight;
-                }
-                if weight_total.abs() < FiniteF64::EPSILON {
-                    // All components are optional or have a weight of `0`. We cannot compute
-                    // component weights, so we bail.
-                    continue;
-                }
-                for component in &profile.score_components {
-                    // Optional measurements that are not present are given a weight of 0.
-                    let mut normalized_component_weight = FiniteF64::ZERO;
-
-                    if let Some(value) =
-                        measurements.get_measurement_value(component.measurement.as_str())
-                    {
-                        normalized_component_weight = component.weight.saturating_div(weight_total);
-                        let cdf = utils::calculate_cdf_score(
-                            value.to_f64().max(0.0), // Webvitals can't be negative, but we need to clamp in case of bad data.
-                            component.p10.to_f64(),
-                            component.p50.to_f64(),
-                        );
-
-                        let cdf = Annotated::try_from(cdf);
-
-                        measurements.insert_measurement(
-                            interpolate::score__ratio__key(&component.measurement),
-                            Measurement {
-                                value: cdf.clone(),
-                                unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                            },
-                        );
-
-                        let component_score =
-                            cdf.and_then(|cdf| match cdf * normalized_component_weight {
-                                Some(v) => Annotated::new(v),
-                                None => Annotated::from_error(TryFromFloatError, None),
-                            });
-
-                        if let Some(component_score) = component_score.value() {
-                            score_total += *component_score;
-                            should_add_total = true;
-                        }
-
-                        measurements.insert_measurement(
-                            interpolate::score__key(&component.measurement),
-                            Measurement {
-                                value: component_score,
-                                unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                            },
-                        );
-                    }
-
-                    measurements.insert_measurement(
-                        interpolate::score__weight__key(&component.measurement),
-                        Measurement {
-                            value: normalized_component_weight.into(),
-                            unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                        },
-                    );
-                }
-                if should_add_total {
+                if let Some(total) = scores.total {
                     version.clone_from(&profile.version);
                     measurements.insert_measurement(
                         SCORE__TOTAL.to_owned(),
                         Measurement {
-                            value: score_total.into(),
+                            value: total.into(),
                             unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
                         },
                     );
