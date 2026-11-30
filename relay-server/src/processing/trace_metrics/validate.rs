@@ -1,3 +1,4 @@
+use relay_dynamic_config::Feature;
 use relay_event_schema::protocol::{MetricType, TraceMetric};
 use relay_protocol::Annotated;
 
@@ -58,10 +59,11 @@ pub fn size(metrics: &mut Managed<ExpandedTraceMetrics>, ctx: Context<'_>) {
 }
 
 /// Validates the semantic validity of a trace metric.
-pub fn validate(metrics: &mut Managed<ExpandedTraceMetrics>) {
+pub fn validate(metrics: &mut Managed<ExpandedTraceMetrics>, ctx: Context<'_>) {
     let client_name = client_name_tag(metrics.headers.meta().client_name());
-    // Pre-aggregated histograms are only created by Relay, for example from OTLP metrics.
-    let histograms = metrics.headers.meta().request_trust().is_trusted();
+    // Not integration-agnostic like other processors: SDKs must not send histograms for now.
+    let histograms = metrics.headers.meta().request_trust().is_trusted()
+        && !ctx.should_filter(Feature::OtelMetricsEndpoint);
 
     metrics.retain(
         |metrics| &mut metrics.metrics,
