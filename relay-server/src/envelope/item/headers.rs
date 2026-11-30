@@ -445,7 +445,26 @@ mod tests {
         let dims = item.data().headers().dimensions().unwrap();
         assert_eq!(dims.len(), 2);
         assert_eq!(dims.get(&Dimension::CheckInSlug).unwrap().value, "cron1");
-        assert_eq!(dims.get(&Dimension::Unknown).unwrap().value, "x");
+        assert_eq!(
+            dims.get(&Dimension::Unknown("someFutureDimension".to_owned()))
+                .unwrap()
+                .value,
+            "x"
+        );
+    }
+
+    #[test]
+    fn test_unknown_dimensions_parse_roundtrip() {
+        let item = parse_item(json!({
+            "type": "check_in",
+            "dimensions": {"checkInSlug": "cron1", "someFutureDimension": "x", "somethingElse": "y"},
+        }))
+        .unwrap();
+
+        let item_json = serde_json::to_string(item.data().headers()).unwrap();
+        let expected = r#"{"dimensions":{"checkInSlug":"cron1","someFutureDimension":"x","somethingElse":"y"}}"#;
+
+        assert_eq!(expected, item_json);
     }
 
     #[test]
