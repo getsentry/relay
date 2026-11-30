@@ -292,12 +292,22 @@ def test_fast_path_rate_limits(mini_sentry, relay, categories):
     ]
 
 
+@pytest.mark.parametrize(
+    "metric_type",
+    [
+        pytest.param(None, id="missing"),
+        # Only Relay creates histograms, SDKs can not send them even with the OTLP feature.
+        pytest.param("histogram", id="histogram"),
+        pytest.param("exemplar", id="exemplar"),
+    ],
+)
 def test_trace_metric_validation(
     mini_sentry,
     relay,
     relay_with_processing,
     items_consumer,
     outcomes_consumer,
+    metric_type,
 ):
     items_consumer = items_consumer()
     outcomes_consumer = outcomes_consumer()
@@ -305,19 +315,21 @@ def test_trace_metric_validation(
     project_config = mini_sentry.add_full_project_config(project_id)
     project_config["config"]["features"] = [
         "organizations:tracemetrics-ingestion",
+        "organizations:relay-otel-metrics-endpoint",
     ]
 
     config = {"http": {"global_metrics": True}}
     relay = relay(relay_with_processing(options=config), options=config)
     start = datetime.now(timezone.utc)
 
-    # Missing required field type
     invalid_payload = {
         "timestamp": start.timestamp(),
         "trace_id": "5b8efff798038103d269b633813fc60c",
         "name": "test.metric",
         "value": 1.0,
     }
+    if metric_type is not None:
+        invalid_payload["type"] = metric_type
 
     envelope = envelope_with_trace_metrics(invalid_payload)
     relay.send_envelope(project_id, envelope)
