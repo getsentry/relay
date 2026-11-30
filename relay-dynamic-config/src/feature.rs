@@ -101,12 +101,12 @@ pub enum Feature {
     /// Enable the experimental Trace Attachment pipeline in Relay.
     #[serde(rename = "projects:trace-attachment-processing")]
     TraceAttachmentProcessing,
+    /// Enrich spans and errors with ASN data from the client IP address.
+    #[serde(rename = "projects:relay-client-asn-lookup")]
+    ClientAsnLookup,
     /// Upload non-prosperodmp playstation attachments via the upload endpoint.
     #[serde(rename = "projects:relay-playstation-uploads")]
     PlaystationUploads,
-    /// Enable Nintendo event rewrite.
-    #[serde(rename = "projects:relay-nintendo-event-rewrite")]
-    NintendoEventRewrite,
     /// Add a stack trace from the Unreal crash context to crashes without a minidump.
     #[serde(rename = "projects:relay-unreal-crash-context-stacktrace")]
     UnrealCrashContextStacktrace,

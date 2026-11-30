@@ -4635,14 +4635,13 @@ dependencies = [
 
 [[package]]
 name = "relay-cabi"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "chrono",
  "json-forensics",
  "relay-auth",
  "relay-base-schema",
- "relay-common",
  "relay-dynamic-config",
  "relay-event-normalization",
  "relay-event-schema",
@@ -4669,7 +4668,6 @@ name = "relay-common"
 version = "26.11.0"
 dependencies = [
  "chrono",
- "criterion",
  "regex-lite",
  "sentry-types",
  "serde",
@@ -4725,19 +4723,14 @@ dependencies = [
  "anyhow",
  "relay-auth",
  "relay-base-schema",
- "relay-common",
  "relay-event-normalization",
  "relay-filter",
  "relay-log",
- "relay-pattern",
  "relay-pii",
- "relay-protocol",
  "relay-quotas",
  "relay-sampling",
  "serde",
  "serde_json",
- "similar-asserts",
- "url",
 ]
 
 [[package]]
@@ -4838,7 +4831,6 @@ dependencies = [
  "insta",
  "ipnetwork",
  "regex",
- "relay-common",
  "relay-conventions",
  "relay-event-schema",
  "relay-pattern",
@@ -4868,6 +4860,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -4889,7 +4882,6 @@ name = "relay-metrics"
 version = "26.11.0"
 dependencies = [
  "ahash",
- "chrono",
  "criterion",
  "hash32",
  "hashbrown 0.15.5",
@@ -4901,14 +4893,11 @@ dependencies = [
  "relay-log",
  "relay-protocol",
  "relay-statsd",
- "relay-system",
- "relay-test",
  "serde",
  "serde_json",
  "similar-asserts",
  "smallvec",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -4947,12 +4936,9 @@ name = "relay-ourlogs"
 version = "26.11.0"
 dependencies = [
  "chrono",
- "hex",
  "insta",
  "relay-browser-reporting",
- "relay-common",
  "relay-conventions",
- "relay-event-normalization",
  "relay-event-schema",
  "relay-protocol",
  "serde",
@@ -5012,16 +4998,13 @@ name = "relay-private"
 version = "26.11.0"
 dependencies = [
  "anyhow",
- "bytes",
  "dircpy",
  "minidump-writer",
- "object 0.37.3",
+ "object 0.39.1",
  "rmpv",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
  "watto",
- "zstd",
 ]
 
 [[package]]
@@ -5036,18 +5019,15 @@ dependencies = [
  "insta",
  "itertools 0.14.0",
  "prost 0.14.4",
- "relay-base-schema",
  "relay-dynamic-config",
  "relay-event-schema",
  "relay-filter",
  "relay-log",
- "relay-metrics",
  "relay-protocol",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "thiserror 2.0.21",
- "url",
  "uuid",
 ]
 
@@ -5086,7 +5066,6 @@ name = "relay-quotas"
 version = "26.11.0"
 dependencies = [
  "ahash",
- "async-trait",
  "fnv",
  "insta",
  "itertools 0.14.0",
@@ -5150,7 +5129,6 @@ dependencies = [
  "serde",
  "serde_json",
  "similar-asserts",
- "tokio",
  "uuid",
 ]
 
@@ -5248,13 +5226,11 @@ dependencies = [
  "relay-threading",
  "reqwest",
  "rmp-serde",
- "semver",
  "sentry",
  "sentry_protos 0.7.1",
  "serde",
  "serde_bytes",
  "serde_json",
- "serde_path_to_error",
  "serde_urlencoded",
  "similar-asserts",
  "smallvec",
@@ -5881,9 +5857,9 @@ dependencies = [
 
 [[package]]
 name = "sentry_arroyo"
-version = "2.49.0"
+version = "2.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb0a3d013238e9248cce3c6a98e9cd7b9d13b47e121ccba85414da1e2dc17903"
+checksum = "7cea33cc481704402f31779ba5f913c5c0053ce86f4e7e81411909f6ca4c0423"
 dependencies = [
  "async-stream",
  "chrono",
@@ -6486,19 +6462,20 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "symbolic-common"
-version = "14.0.0-alpha.4"
-source = "git+https://github.com/getsentry/symbolic?rev=14336dce13a8300e9787ad9046bb0317ddc0cc99#14336dce13a8300e9787ad9046bb0317ddc0cc99"
+version = "14.0.0-alpha.5"
+source = "git+https://github.com/getsentry/symbolic?rev=bf30fbb12b948ce40a4ea860b86c7517886f8fda#bf30fbb12b948ce40a4ea860b86c7517886f8fda"
 dependencies = [
  "debugid",
  "memmap2",
  "stable_deref_trait",
+ "thiserror 2.0.21",
  "uuid",
 ]
 
 [[package]]
 name = "symbolic-unreal"
-version = "14.0.0-alpha.4"
-source = "git+https://github.com/getsentry/symbolic?rev=14336dce13a8300e9787ad9046bb0317ddc0cc99#14336dce13a8300e9787ad9046bb0317ddc0cc99"
+version = "14.0.0-alpha.5"
+source = "git+https://github.com/getsentry/symbolic?rev=bf30fbb12b948ce40a4ea860b86c7517886f8fda#bf30fbb12b948ce40a4ea860b86c7517886f8fda"
 dependencies = [
  "anylog",
  "bytes",
@@ -6613,7 +6590,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

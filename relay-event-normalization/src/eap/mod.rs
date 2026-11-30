@@ -16,6 +16,7 @@ use relay_event_schema::protocol::{
 use relay_protocol::{Annotated, Empty, Error, ErrorKind, Meta, Object, Remark, RemarkType, Value};
 use relay_sampling::DynamicSamplingContext;
 use relay_spans::{derive_description_for_v2_span, derive_op_for_v2_span};
+use smallvec::SmallVec;
 
 use crate::span::TABLE_NAME_REGEX;
 use crate::span::country_subregion::Subregion;
@@ -24,12 +25,12 @@ use crate::span::tag_extraction::{
     domain_from_scrubbed_http, domain_from_server_address, span_op_to_category,
     sql_action_from_query, sql_tables_from_query,
 };
+use crate::utils::format_user_tag;
 use crate::{TransactionNameRule, normalize_transaction_name};
 
 mod ai;
 mod attribute_like;
 mod mobile;
-mod size;
 pub mod time;
 pub mod trace_metric;
 mod trimming;
@@ -38,7 +39,6 @@ mod user_agent;
 pub use self::ai::normalize_ai;
 pub use self::attribute_like::AttributesLike;
 pub use self::mobile::{normalize_mobile_attributes, normalize_mobile_measurements};
-pub use self::size::*;
 pub use self::trimming::TrimmingProcessor;
 pub use self::user_agent::UserAgentNormalizer;
 
@@ -332,10 +332,11 @@ pub fn normalize_received(attributes: &mut Annotated<Attributes>, received: Date
         });
 }
 
-/// Normalizes the client address into [`Attributes`].
+/// Normalizes the client address and the user IP address into [`Attributes`].
 ///
 /// Infers the client ip from the client information which was provided to Relay, if the SDK
-/// indicates the client ip should be inferred by setting it to `{{auto}}`.
+/// indicates the client ip should be inferred by setting [`CLIENT__ADDRESS`] or
+/// [`USER__IP_ADDRESS`] to `{{auto}}`.
 ///
 /// This requires cooperation from SDKs as inferring a client ip only works in non-server
 /// environments, where the user/client device is also the device sending the item.
@@ -344,14 +345,12 @@ pub fn normalize_client_address(attributes: &mut Annotated<Attributes>, client_i
         return;
     };
 
-    let client_address = attributes
-        .get_value(CLIENT__ADDRESS)
-        .and_then(|v| v.as_str());
-
-    if client_address == Some("{{auto}}") {
-        match client_ip {
-            Some(client_ip) => attributes.insert(CLIENT__ADDRESS, client_ip.to_string()),
-            None => drop(attributes.remove(CLIENT__ADDRESS)),
+    for key in [CLIENT__ADDRESS, USER__IP_ADDRESS] {
+        if attributes.get_value(key).and_then(|v| v.as_str()) == Some("{{auto}}") {
+            match client_ip {
+                Some(client_ip) => attributes.insert(key, client_ip.to_string()),
+                None => drop(attributes.remove(key)),
+            }
         }
     }
 }
@@ -418,6 +417,52 @@ pub fn normalize_user_geo(
     attributes.insert_if_missing(USER__GEO__REGION, || geo.region);
     if let Some(subregion) = subregion {
         attributes.insert_if_missing(USER__GEO__SUBREGION, || (subregion as u8).to_string());
+    }
+}
+
+/// Derives the [`SENTRY__USER`] attribute from the user attributes.
+///
+/// Uses the first of [`USER__ID`], [`USER__NAME`], [`USER__EMAIL`] and [`USER__IP_ADDRESS`], with the
+/// same format as the `user` tag on transactions. Values removed, replaced or masked by PII scrubbing
+/// are skipped, since they do not identify a user. Pseudonymized (hashed) values are kept.
+///
+/// Does not modify the attributes if [`SENTRY__USER`] is already present. This must run after PII
+/// scrubbing, so that scrubbed user attributes can be skipped.
+pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
+    let Some(attributes) = attributes.value_mut() else {
+        return;
+    };
+
+    if attributes.contains_key(SENTRY__USER) {
+        return;
+    }
+
+    let get = |key| {
+        let value = attributes.get_annotated_value(key)?;
+        if value
+            .meta()
+            .iter_remarks()
+            .any(|r| r.ty != RemarkType::Pseudonymized)
+        {
+            return None;
+        }
+        match value.value()? {
+            Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+            Value::I64(i) => Some(Cow::Owned(i.to_string())),
+            Value::U64(u) => Some(Cow::Owned(u.to_string())),
+            _ => None,
+        }
+    };
+
+    let user = format_user_tag(
+        get(USER__ID).as_deref(),
+        get(USER__NAME).as_deref(),
+        get(USER__EMAIL).as_deref(),
+        get(USER__IP_ADDRESS).as_deref(),
+    );
+
+    if let Some(user) = user {
+        attributes.insert(SENTRY__USER, user);
     }
 }
 
@@ -578,54 +623,44 @@ fn normalize_attribute_names_inner<T>(attributes: &mut Object<T>, attribute_info
 where
     T: Clone,
 {
-    let attribute_names: Vec<_> = attributes.keys().cloned().collect();
-
-    for name in attribute_names {
-        let Some((attribute_info, fragment)) = attribute_info(&name) else {
+    // Only keep keys that need rewriting. Current and unknown names stay in place.
+    let mut rewrites = SmallVec::<[_; 4]>::new();
+    for name in attributes.keys() {
+        let Some((info, fragment)) = attribute_info(name) else {
             continue;
         };
-
-        match attribute_info.write_behavior {
+        let (target, move_value) = match info.write_behavior {
             WriteBehavior::CurrentName => continue,
-            WriteBehavior::NewName(new_name) => {
-                let Some(old_attribute) = attributes.get_mut(&name) else {
-                    continue;
-                };
+            WriteBehavior::NewName(target) => (target, true),
+            WriteBehavior::BothNames(target) => (target, false),
+        };
+        let Some(target) = resolve_attribute_name(target, fragment) else {
+            relay_log::error!(
+                attribute = name,
+                ?fragment,
+                "Attribute placeholder mismatch"
+            );
+            continue;
+        };
+        rewrites.push((Box::<str>::from(name.as_str()), target, move_value));
+    }
 
-                let Some(new_name) = resolve_attribute_name(new_name, fragment) else {
-                    relay_log::error!(
-                        attribute = name,
-                        ?fragment,
-                        "Attribute placeholder mismatch"
-                    );
-                    continue;
-                };
-
-                let mut meta = Meta::default();
-                // TODO: Possibly add a new RemarkType for "renamed/moved"
-                meta.add_remark(Remark::new(RemarkType::Removed, "attribute.deprecated"));
-                let new_attribute = std::mem::replace(old_attribute, Annotated(None, meta));
-
-                if !attributes.contains_key(&*new_name) {
-                    attributes.insert(new_name.into_owned(), new_attribute);
-                }
+    for (name, target, move_value) in rewrites {
+        if move_value {
+            let Some(source) = attributes.get_mut(name.as_ref()) else {
+                continue;
+            };
+            let mut meta = Meta::default();
+            // TODO: Possibly add a new RemarkType for "renamed/moved"
+            meta.add_remark(Remark::new(RemarkType::Removed, "attribute.deprecated"));
+            let value = std::mem::replace(source, Annotated(None, meta));
+            if !attributes.contains_key(&*target) {
+                attributes.insert(target.into_owned(), value);
             }
-            WriteBehavior::BothNames(new_name) => {
-                let Some(new_name) = resolve_attribute_name(new_name, fragment) else {
-                    relay_log::error!(
-                        attribute = name,
-                        ?fragment,
-                        "Attribute placeholder mismatch"
-                    );
-                    continue;
-                };
-
-                if !attributes.contains_key(&*new_name)
-                    && let Some(current_attribute) = attributes.get(&name).cloned()
-                {
-                    attributes.insert(new_name.into_owned(), current_attribute);
-                }
-            }
+        } else if !attributes.contains_key(&*target)
+            && let Some(source) = attributes.get(name.as_ref()).cloned()
+        {
+            attributes.insert(target.into_owned(), source);
         }
     }
 }
@@ -2732,6 +2767,139 @@ mod tests {
         "#);
     }
 
+    fn normalized_sentry_user(json: &str) -> Option<String> {
+        let mut attributes = Annotated::<Attributes>::from_json(json).unwrap();
+        normalize_sentry_user(&mut attributes);
+        attributes
+            .value()?
+            .get_value(SENTRY__USER)?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_id() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.id": {"type": "string", "value": "ident"},
+          "user.name": {"type": "string", "value": "username"},
+          "user.email": {"type": "string", "value": "email"},
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("id:ident"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_integer_id() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.id": {"type": "integer", "value": 42},
+          "user.name": {"type": "string", "value": "username"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("id:42"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_username() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.name": {"type": "string", "value": "username"},
+          "user.email": {"type": "string", "value": "email"},
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("username:username"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_email() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.email": {"type": "string", "value": "email"},
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("email:email"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_ip_address() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("ip:127.0.0.1"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_none() {
+        let user = normalized_sentry_user(
+            r#"{
+          "client.address": {"type": "string", "value": "127.0.0.1"}
+        }"#,
+        );
+        assert_eq!(user, None);
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_existing() {
+        let user = normalized_sentry_user(
+            r#"{
+          "sentry.user": {"type": "string", "value": "id:existing"},
+          "user.id": {"type": "string", "value": "ident"}
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("id:existing"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_skips_scrubbed() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.id": {"type": "string", "value": null},
+          "user.name": {"type": "string", "value": "[Filtered]"},
+          "user.email": {"type": "string", "value": "[email]"},
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"},
+          "_meta": {
+            "user.id": {"value": {"": {"rem": [["@anything:remove", "x"]]}}},
+            "user.name": {"value": {"": {"rem": [["@password:filter", "s", 0, 10]]}}},
+            "user.email": {"value": {"": {"rem": [["@email:replace", "s", 0, 7]]}}}
+          }
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("ip:127.0.0.1"));
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_all_scrubbed() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.email": {"type": "string", "value": "[email]"},
+          "_meta": {
+            "user.email": {"value": {"": {"rem": [["@email:replace", "s", 0, 7]]}}}
+          }
+        }"#,
+        );
+        assert_eq!(user, None);
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_keeps_pseudonymized() {
+        let user = normalized_sentry_user(
+            r#"{
+          "user.email": {"type": "string", "value": "3C1B2D7A"},
+          "user.ip_address": {"type": "string", "value": "127.0.0.1"},
+          "_meta": {
+            "user.email": {"value": {"": {"rem": [["@email:hash", "p", 0, 8]]}}}
+          }
+        }"#,
+        );
+        assert_eq!(user.as_deref(), Some("email:3C1B2D7A"));
+    }
+
     #[test]
     fn test_normalize_client_address_auto_with_ip() {
         let mut attributes = Annotated::from_json(
@@ -2806,6 +2974,49 @@ mod tests {
         normalize_client_address(&mut attributes, Some("192.168.1.1".parse().unwrap()));
 
         assert!(attributes.is_empty());
+    }
+
+    #[test]
+    fn test_normalize_client_address_user_ip_address_auto_with_ip() {
+        let mut attributes = Annotated::from_json(
+            r#"{
+          "user.ip_address": {
+            "type": "string",
+            "value": "{{auto}}"
+          }
+        }"#,
+        )
+        .unwrap();
+
+        normalize_client_address(&mut attributes, Some("192.168.1.1".parse().unwrap()));
+
+        assert_annotated_snapshot!(attributes, @r#"
+        {
+          "user.ip_address": {
+            "type": "string",
+            "value": "192.168.1.1"
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn test_normalize_client_address_user_ip_address_auto_without_ip() {
+        let mut attributes = Annotated::from_json(
+            r#"{
+          "user.ip_address": {
+            "type": "string",
+            "value": "{{auto}}"
+          }
+        }"#,
+        )
+        .unwrap();
+
+        normalize_client_address(&mut attributes, None);
+
+        assert_annotated_snapshot!(attributes, @r#"
+        {}
+        "#);
     }
 
     #[test]
