@@ -11,6 +11,7 @@ use crate::Envelope;
 use crate::envelope::{
     EnvelopeHeaders, IntegrationItem, ItemContainer, TraceMetricItem, WithHeader,
 };
+use crate::extractors::RequestTrust;
 use crate::integrations::{Integration, OtelFormat, TraceMetricsIntegration};
 use crate::managed::{Counted, Managed, ManagedEnvelope, Quantities, RecordKeeper, Rejected};
 use crate::processing::trace_metrics::utils::{calculate_memory_size, calculate_size};
@@ -171,7 +172,12 @@ fn create_intermediates(
         .write_to(&mut container)
         .map_err(|_| Error::Invalid(DiscardReason::Internal))?;
 
-    let mut envelope = Envelope::from_request(None, headers.meta().clone());
+    // The trace metrics were created by Relay, which allows types only Relay can produce, like
+    // histograms. The trust is internal only and never read from or written to envelopes.
+    let mut meta = headers.meta().clone();
+    meta.set_request_trust(RequestTrust::Trusted);
+
+    let mut envelope = Envelope::from_request(None, meta);
     envelope.add_item(container);
 
     Ok(Intermediates::from_envelope(envelope))
