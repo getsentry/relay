@@ -8,6 +8,7 @@
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
+- Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 
 **Bug Fixes**:
 
@@ -21,10 +22,6 @@
 - Do not derive `sentry.user` for streamed spans from user attributes removed, replaced or masked by PII scrubbing. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
-
-**Features**:
-
-- Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 
 **Internal**:
 
