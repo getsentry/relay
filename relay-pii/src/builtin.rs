@@ -153,7 +153,7 @@ declare_builtin_rules! {
     };
     "@imei:mask" => RuleSpec {
         ty: RuleType::Imei,
-        redaction: Redaction::Hash,
+        redaction: Redaction::Mask,
     };
     "@imei:remove" => RuleSpec {
         ty: RuleType::Imei,
