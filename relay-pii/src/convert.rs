@@ -33,7 +33,7 @@ static KNOWN_IP_FIELDS: LazyLock<SelectorSpec> = LazyLock::new(|| {
 /// or array (with `"name=value"` entries). Don't use this with the `"@anything:filter"`
 /// rule or all cookies will be scrubbed!
 static BULK_COOKIES: LazyLock<SelectorSpec> = LazyLock::new(|| {
-    "(*.'http.request.header.cookie'.*)|((*.'http.request.header.cookie'))|(*.'http.response.header.set-cookie'.*)|((*.'http.response.header.set-cookie'))"
+    "(*.'http.request.header.cookie'.*)|(*.'http.request.header.cookie')|(*.'http.response.header.set-cookie'.*)|(*.'http.response.header.set-cookie')"
         .parse()
         .unwrap()
 });
