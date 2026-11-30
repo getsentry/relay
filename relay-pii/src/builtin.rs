@@ -43,6 +43,7 @@ declare_builtin_rules! {
                 "@urlauth".into(),
                 "@userpath".into(),
                 "@bearer".into(),
+                "@jwt".into(),
                 "@password".into(),
                 "@usssn".into(),
             ],
@@ -60,6 +61,7 @@ declare_builtin_rules! {
                 "@urlauth:legacy".into(),
                 "@userpath:filter".into(),
                 "@bearer:filter".into(),
+                "@jwt:filter".into(),
                 "@password:filter".into(),
                 "@usssn:filter".into(),
             ],
@@ -115,6 +117,33 @@ declare_builtin_rules! {
     };
     "@bearer:remove" => RuleSpec {
         ty: RuleType::Bearer,
+        redaction: Redaction::Remove,
+    };
+
+    // jwt
+    "@jwt" => rule_alias!("@jwt:replace");
+    "@jwt:replace" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[jwt]".into(),
+        }),
+    };
+    "@jwt:filter" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[Filtered]".into(),
+        }),
+    };
+    "@jwt:hash" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Hash,
+    };
+    "@jwt:mask" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Mask,
+    };
+    "@jwt:remove" => RuleSpec {
+        ty: RuleType::Jwt,
         redaction: Redaction::Remove,
     };
 
@@ -1399,6 +1428,102 @@ HdmUCGvfKiF2CodxyLon1XkK8pX+Ap86MbJhluqK
             remarks = vec![
                 Remark::with_range(RemarkType::Pseudonymized, "@usssn:hash", (27, 67)),
             ];
+        );
+    }
+
+    #[test]
+    fn test_jwt() {
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:replace";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt:replace", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:filter";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [Filtered] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt:filter", (6, 16)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:mask";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token ******************************************************** after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Masked, "@jwt:mask", (6, 62)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:hash";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token FBF694D62483D116F6B033CADA590FECADFAEBEE after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Pseudonymized, "@jwt:hash", (6, 46)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:remove";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token  after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Removed, "@jwt:remove", (6, 6)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "token eyJhbGciOiJub25lIn0.e30. after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "prefs=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4;";
+            output = "prefs=[jwt];";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+    }
+
+    #[test]
+    fn test_jwt_not_applied() {
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyes.eyebrows.nose";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9 eyJzdWIiOiI0MiJ9 SflKxwRJSMeKKF2QT4";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "obj.keyJson.data.items";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJh.config.items";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9.e30x.SflKxwRJSMeKKF2QT4";
         );
     }
 

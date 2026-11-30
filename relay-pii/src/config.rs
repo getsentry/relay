@@ -191,6 +191,8 @@ pub enum RuleType {
     UsSsn,
     /// A Bearer token
     Bearer,
+    /// A JSON Web Token (JWS)
+    Jwt,
     /// Keys that look like passwords
     Password,
     /// Known sensitive cookies
