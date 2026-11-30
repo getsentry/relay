@@ -68,6 +68,7 @@ pub fn get_regex_for_rule_type(
             }
         }
         RuleType::Bearer => smallvec![(v, BEARER_TOKEN_REGEX.as_ref(), replace_match())],
+        RuleType::Jwt => smallvec![(v, JWT_REGEX.as_ref(), replace_match())],
         RuleType::Password => {
             smallvec![
                 // Bearer token was moved to its own regest and type out of the passwords, but we
@@ -390,6 +391,9 @@ regex!(
 );
 
 regex!(BEARER_TOKEN_REGEX, r"(?i)\b(Bearer\s+)([^\s]+)");
+
+// Matches a JWT (JWS: Header.Payload.Signature)
+regex!(JWT_REGEX, r"(?-u)\beyJ[\w-]+\.[\w-]+\.[\w-]*");
 
 regex!(TOKEN_KEY_REGEX, r"(?i)(token)");
 
