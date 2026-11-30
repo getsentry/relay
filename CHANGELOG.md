@@ -20,6 +20,7 @@
 - Do not derive `sentry.user` for streamed spans from user attributes removed, replaced or masked by PII scrubbing. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
+- Drop streamed multipart fields before reading the next field in the minidump and PlayStation endpoints, which avoids lock failures. ([#0000](https://github.com/getsentry/relay/pull/0000))
 
 **Internal**:
 

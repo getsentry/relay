@@ -147,6 +147,10 @@ impl<'a> AttachmentStrategy for PlaystationAttachmentStrategy<'a> {
             Some(upload_context) if self.infer_type(&field) != AttachmentType::Prosperodump => {
                 let content_type = field.content_type().map(ToString::to_string);
 
+                // The upload may keep the stream alive after it returns (e.g. in the HTTP client).
+                // Ensure the field is dropped before returning, otherwise reading the next field
+                // fails with a lock failure.
+                let (field, _guard) = utils::stream::detachable(field);
                 match utils::stream::split_by_size(field, upload_context.inline_limit).await? {
                     SizeSplit::Small(bytes) => Ok(Some(utils::read_bytes_into_item(
                         bytes,

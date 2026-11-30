@@ -286,6 +286,10 @@ impl<'a> AttachmentStrategy for MinidumpAttachmentStrategy<'a> {
                 let content_type = field.content_type().map(|ct| ct.as_ref().to_owned());
                 let is_minidump = matches!(item.attachment_type(), AttachmentType::Minidump);
 
+                // The upload may keep the stream alive after it returns (e.g. in the HTTP client).
+                // Ensure the field is dropped before returning, otherwise reading the next field
+                // fails with a lock failure.
+                let (field, _guard) = utils::stream::detachable(field);
                 match utils::stream::split_by_size(field, upload_context.inline_limit).await? {
                     SizeSplit::Small(bytes) => Ok(Some(read_bytes_into_item(
                         bytes,
