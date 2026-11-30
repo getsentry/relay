@@ -169,8 +169,6 @@ pub fn to_pii_config(datascrubbing_config: &DataScrubbingConfig) -> Option<PiiCo
                 // ugly: regex::escape returns owned string
                 re.push_str(&regex::escape(field));
             }
-
-            re.push_str("");
             Some(re)
         } else {
             None
@@ -233,7 +231,6 @@ pub fn to_pii_config(datascrubbing_config: &DataScrubbingConfig) -> Option<PiiCo
 
     Some(PiiConfig {
         rules: custom_rules,
-        vars: Vars::default(),
         applications,
         ..Default::default()
     })
