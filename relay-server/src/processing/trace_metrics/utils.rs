@@ -37,3 +37,24 @@ pub fn calculate_size(metric: &TraceMetric) -> u64 {
 
     u64::try_from(total_size).unwrap_or(u64::MAX).max(1)
 }
+
+/// Approximates the memory footprint of a trace metric.
+///
+/// Similar to [`relay_ourlogs::calculate_memory_size`].
+pub fn calculate_memory_size(metric: &TraceMetric) -> usize {
+    let mut memory_size = std::mem::size_of_val(metric);
+
+    memory_size += metric.name.value().map_or(0, |s| s.len());
+
+    if let Some(attributes) = metric.attributes.value() {
+        memory_size += relay_event_schema::protocol::attributes_memory_size(attributes);
+    }
+
+    memory_size += metric
+        .other
+        .iter()
+        .map(|(k, v)| k.len() + relay_event_schema::protocol::value_memory_size(v))
+        .sum::<usize>();
+
+    memory_size
+}
