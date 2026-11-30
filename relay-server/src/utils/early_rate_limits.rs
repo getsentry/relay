@@ -303,8 +303,7 @@ fn filter(
             ),
             Item::CheckIn(item) => {
                 let rejection = enforcement.monitors.as_mut().or_else(|| {
-                    dimensioned_enforcement
-                        .check(DataCategory::Monitor, item.data().headers().dimensions())
+                    dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())
                 });
                 apply_retention(RetentionAction::drop_on_rejection(rejection), item)
             }

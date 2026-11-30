@@ -10,7 +10,7 @@ use smallvec::smallvec;
 
 use super::*;
 use crate::envelope::{
-    AttachmentItem, IntegrationItem, ParentId, ProfileChunkItem, SourceQuantities,
+    AttachmentItem, IntegrationItem, ItemHeaderKey, ParentId, ProfileChunkItem, SourceQuantities,
 };
 use crate::integrations::ErrorsIntegration;
 
@@ -1596,10 +1596,8 @@ fn check_in_item(dims: Option<(&str, &str)>) -> Item {
     if let Some((environment, slug)) = dims {
         item.data_mut()
             .headers_mut()
-            .set_dimensions(BTreeMap::from([
-                (Dimension::CheckInEnvironment, environment.to_owned()),
-                (Dimension::CheckInSlug, slug.to_owned()),
-            ]));
+            .set(ItemHeaderKey::CheckInEnvironment, environment.to_owned())
+            .set(ItemHeaderKey::CheckInSlug, slug.to_owned());
     }
     item
 }
@@ -1674,8 +1672,8 @@ fn kept_slugs(envelope: &Envelope) -> Vec<Option<String>> {
         .map(|item| {
             item.data()
                 .headers()
-                .dimensions()
-                .and_then(|dims| Some(dims.get(&Dimension::CheckInSlug)?.value.clone()))
+                .get(ItemHeaderKey::CheckInSlug)
+                .clone()
         })
         .collect()
 }
