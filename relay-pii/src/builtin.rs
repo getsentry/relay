@@ -50,7 +50,7 @@ declare_builtin_rules! {
         }),
         redaction: Redaction::Default,
     };
-    // legacy data scrubbing equivalent. Note
+    // legacy data scrubbing equivalent
     "@common:filter" => RuleSpec {
         ty: RuleType::Multiple(MultipleRule {
             rules: vec![
