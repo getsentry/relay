@@ -17,12 +17,14 @@ use crate::processing::{self, Context, CountRateLimited, Forward, Output, QuotaR
 use crate::services::outcome::{DiscardItemType, DiscardReason, Outcome};
 
 mod filter;
+mod integrations;
 mod process;
 #[cfg(feature = "processing")]
 mod store;
 mod utils;
 mod validate;
 
+pub use self::integrations::OtelTraceMetricsIntegrationProcessor;
 pub use self::utils::get_calculated_byte_size;
 
 #[cfg(feature = "processing")]
@@ -154,7 +156,7 @@ impl processing::Processor for TraceMetricsProcessor {
         let mut metrics =
             process::expand(metrics, ctx.config.max_expanded_trace_metric_operations());
         validate::size(&mut metrics, ctx);
-        validate::validate(&mut metrics);
+        validate::validate(&mut metrics, ctx);
         process::normalize(&mut metrics, ctx);
         filter::filter(&mut metrics, ctx);
         process::scrub(&mut metrics, ctx);

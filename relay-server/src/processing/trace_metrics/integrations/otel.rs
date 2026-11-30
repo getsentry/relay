@@ -1,0 +1,221 @@
+use relay_cogs::AppFeature;
+use relay_config::ByteSize;
+use relay_event_schema::protocol::trace_metric::container::{
+    ContainerMetadata, InferIp, InferUserAgent, IngestSettings,
+};
+use relay_otel::descriptors::Decodable;
+use relay_otel::otel_metrics::MetricsData;
+use relay_quotas::DataCategory;
+
+use crate::Envelope;
+use crate::envelope::{
+    EnvelopeHeaders, IntegrationItem, ItemContainer, TraceMetricItem, WithHeader,
+};
+use crate::extractors::RequestTrust;
+use crate::integrations::{Integration, OtelFormat, TraceMetricsIntegration};
+use crate::managed::{Counted, Managed, ManagedEnvelope, Quantities, RecordKeeper, Rejected};
+use crate::processing::trace_metrics::utils::{calculate_memory_size, calculate_size};
+use crate::processing::trace_metrics::{Error, Result};
+use crate::processing::{self, Intermediates, Nothing, Output};
+use crate::services::outcome::DiscardReason;
+
+/// An OTeL metrics integration item extracted from an envelope.
+#[derive(Debug)]
+pub struct SerializedOtelTraceMetricsIntegration {
+    /// Original integration envelope headers.
+    headers: EnvelopeHeaders,
+    /// The first OTeL metrics integration item in the envelope.
+    item: IntegrationItem,
+    /// The wire format of the integration payload.
+    format: OtelFormat,
+}
+
+impl Counted for SerializedOtelTraceMetricsIntegration {
+    fn quantities(&self) -> Quantities {
+        self.item.quantities()
+    }
+}
+
+/// A processor for OTeL metrics integrations.
+///
+/// Converts OTeL metrics integration items into intermediate trace metric envelopes, which are
+/// processed like trace metrics sent by an SDK.
+#[derive(Debug)]
+pub struct OtelTraceMetricsIntegrationProcessor;
+
+impl processing::Processor for OtelTraceMetricsIntegrationProcessor {
+    type Input = SerializedOtelTraceMetricsIntegration;
+    type Output = Nothing;
+    type Error = Error;
+
+    fn cogs() -> relay_cogs::FeatureWeights {
+        AppFeature::TraceMetrics.into()
+    }
+
+    fn prepare_envelope(&self, envelope: &mut ManagedEnvelope) -> Option<Managed<Self::Input>> {
+        let (item, format) = envelope
+            .envelope_mut()
+            .take_item_by_map::<IntegrationItem, _>(|item| match item.integration() {
+                Some(Integration::TraceMetrics(TraceMetricsIntegration::OtelV1 { format })) => {
+                    Some(format)
+                }
+                _ => None,
+            })?;
+        let headers = envelope.envelope().headers().clone();
+
+        let work = SerializedOtelTraceMetricsIntegration {
+            headers,
+            item,
+            format,
+        };
+        Some(Managed::with_meta_from_managed_envelope(envelope, work))
+    }
+
+    async fn process(
+        &self,
+        work: Managed<Self::Input>,
+        ctx: processing::Context<'_>,
+    ) -> Result<Output<Self::Output>, Rejected<Self::Error>> {
+        let intermediates = work.try_map(|work, records| {
+            expand(
+                work,
+                records,
+                ctx.config.max_expanded_trace_metric_operations(),
+                ctx.config.max_expanded_trace_metrics_size(),
+            )
+        })?;
+        Ok(Output::intermediates(intermediates))
+    }
+}
+
+/// Expands an OTeL metrics integration into an envelope of trace metrics that can be returned to
+/// the processing pipeline.
+fn expand(
+    SerializedOtelTraceMetricsIntegration {
+        headers,
+        item,
+        format,
+    }: SerializedOtelTraceMetricsIntegration,
+    records: &mut RecordKeeper,
+    max_ops: usize,
+    max_size: ByteSize,
+) -> Result<Intermediates> {
+    // Byte counts change from the size of the payload to the size of the converted trace metrics.
+    records.lenient(DataCategory::TraceMetricByte);
+
+    let payload = item.data().payload();
+    let parsed = parse_metrics_data(format, &payload, max_ops)?;
+
+    let mut metrics = Vec::new();
+    let mut total_size = 0;
+    let mut too_large = false;
+    let mut dropped = 0;
+
+    for resource_metrics in parsed.resource_metrics {
+        let resource = resource_metrics.resource.as_ref();
+        for scope_metrics in resource_metrics.scope_metrics {
+            let scope = scope_metrics.scope.as_ref();
+            for metric in scope_metrics.metrics {
+                dropped +=
+                    relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope, |metric| {
+                        total_size += calculate_memory_size(&metric);
+                        too_large |= total_size > max_size.as_bytes();
+                        if too_large {
+                            return;
+                        }
+
+                        records.add([
+                            (DataCategory::TraceMetric, 1),
+                            (
+                                DataCategory::TraceMetricByte,
+                                calculate_size(&metric) as usize,
+                            ),
+                        ]);
+                        metrics.push(WithHeader::just(metric.into()));
+                    });
+
+                if too_large {
+                    return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+                }
+            }
+        }
+    }
+
+    // Undo all the base item quantities, as they will be completely taken over by the parsed
+    // contents, which contains an arbitrary amount of items (even 0).
+    records.remove(&item);
+
+    // Data points which could not be converted are still accounted for.
+    if dropped > 0 {
+        let dropped = (DataCategory::TraceMetric, dropped);
+        records.add(dropped);
+        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), dropped);
+    }
+
+    create_intermediates(headers, metrics)
+}
+
+fn create_intermediates(
+    headers: EnvelopeHeaders,
+    metrics: Vec<WithHeader<relay_event_schema::protocol::TraceMetric>>,
+) -> Result<Intermediates> {
+    let metadata = ContainerMetadata {
+        version: Some(2),
+        ingest_settings: Some(IngestSettings {
+            infer_ip: Some(InferIp::Never),
+            infer_user_agent: Some(InferUserAgent::Never),
+        }),
+    };
+
+    let mut container = TraceMetricItem::new();
+    ItemContainer::from_parts(metadata, metrics)
+        .write_to(&mut container)
+        .map_err(|_| Error::Invalid(DiscardReason::Internal))?;
+
+    // Only Relay may create histograms, the trust is never read from or written to envelopes.
+    let mut meta = headers.meta().clone();
+    meta.set_request_trust(RequestTrust::Trusted);
+
+    let mut envelope = Envelope::from_request(None, meta);
+    envelope.add_item(container);
+
+    Ok(Intermediates::from_envelope(envelope))
+}
+
+fn parse_metrics_data(format: OtelFormat, payload: &[u8], max_ops: usize) -> Result<MetricsData> {
+    match format {
+        OtelFormat::Json => {
+            relay_serialization::serde::deserialize_json(payload, max_ops).map_err(|e| {
+                relay_log::debug!(
+                    error = &e as &dyn std::error::Error,
+                    "Failed to parse metrics data as JSON"
+                );
+
+                match e {
+                    relay_serialization::serde::Error::LimitExceeded(_) => {
+                        Error::Invalid(DiscardReason::RequestTooLarge)
+                    }
+                    relay_serialization::serde::Error::Serde(_) => {
+                        Error::Invalid(DiscardReason::InvalidJson)
+                    }
+                }
+            })
+        }
+        OtelFormat::Protobuf => MetricsData::decode_bounded(payload, max_ops).map_err(|e| {
+            relay_log::debug!(
+                error = &e as &dyn std::error::Error,
+                "Failed to parse metrics data as protobuf"
+            );
+
+            match e {
+                relay_serialization::prost::Error::LimitExceeded => {
+                    Error::Invalid(DiscardReason::RequestTooLarge)
+                }
+                relay_serialization::prost::Error::ScanError(_)
+                | relay_serialization::prost::Error::Decode(_) => {
+                    Error::Invalid(DiscardReason::InvalidProtobuf)
+                }
+            }
+        }),
+    }
+}
