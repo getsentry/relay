@@ -2,11 +2,12 @@ use std::sync::OnceLock;
 
 use relay_auth::RelayVersion;
 use relay_config::Config;
-use relay_conventions::attributes::SENTRY__RELAY__INGEST_PATH;
 use relay_event_schema::protocol::{AttributeType, AttributeValue, Attributes, RelayInfo};
 use relay_protocol::{Annotated, Array, Value};
 
 use crate::constants::GIT_REVISION_SHORT;
+
+const SENTRY__RELAY__INGEST_PATH: &str = "sentry.relay.ingest_path";
 
 fn format_relay_ingest_path_prefix(version: &str, git_revision: Option<&str>) -> String {
     match git_revision {
@@ -126,8 +127,6 @@ pub fn normalize_relay_ingest_path_from_event(
 
 #[cfg(test)]
 mod tests {
-    use relay_conventions::attributes::SENTRY__RELAY__INGEST_PATH;
-
     use super::*;
 
     fn ingest_path_values(attributes: &Annotated<Attributes>) -> Vec<String> {
