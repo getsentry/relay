@@ -51,7 +51,7 @@
 <a href=#51 id=51 data-nosnippet>51</a>        }),
 <a href=#52 id=52 data-nosnippet>52</a>        redaction: Redaction::Default,
 <a href=#53 id=53 data-nosnippet>53</a>    };
-<a href=#54 id=54 data-nosnippet>54</a>    <span class="comment">// legacy data scrubbing equivalent. Note
+<a href=#54 id=54 data-nosnippet>54</a>    <span class="comment">// legacy data scrubbing equivalent
 <a href=#55 id=55 data-nosnippet>55</a>    </span><span class="string">"@common:filter" </span>=&gt; RuleSpec {
 <a href=#56 id=56 data-nosnippet>56</a>        ty: RuleType::Multiple(MultipleRule {
 <a href=#57 id=57 data-nosnippet>57</a>            rules: <span class="macro">vec!</span>[
@@ -182,7 +182,7 @@
 <a href=#182 id=182 data-nosnippet>182</a>    };
 <a href=#183 id=183 data-nosnippet>183</a>    <span class="string">"@imei:mask" </span>=&gt; RuleSpec {
 <a href=#184 id=184 data-nosnippet>184</a>        ty: RuleType::Imei,
-<a href=#185 id=185 data-nosnippet>185</a>        redaction: Redaction::Hash,
+<a href=#185 id=185 data-nosnippet>185</a>        redaction: Redaction::Mask,
 <a href=#186 id=186 data-nosnippet>186</a>    };
 <a href=#187 id=187 data-nosnippet>187</a>    <span class="string">"@imei:remove" </span>=&gt; RuleSpec {
 <a href=#188 id=188 data-nosnippet>188</a>        ty: RuleType::Imei,
