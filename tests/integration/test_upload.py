@@ -1395,22 +1395,82 @@ def test_head_session_unavailable(mini_sentry, relay_with_processing, project_co
     assert "Upload-Offset" not in response.headers
 
 
-def test_upload_preflight(mini_sentry, relay):
+@pytest.mark.parametrize(
+    "method,path,request_headers",
+    [
+        (
+            "POST",
+            "/api/42/upload/",
+            {
+                "tus-resumable",
+                "upload-length",
+                "upload-defer-length",
+                "upload-metadata",
+            },
+        ),
+        (
+            "PATCH",
+            DUMMY_UPLOAD_PATH,
+            {
+                "tus-resumable",
+                "upload-offset",
+                "content-type",
+                "content-encoding",
+                "x-decoded-content-length",
+            },
+        ),
+        ("HEAD", DUMMY_UPLOAD_PATH, {"tus-resumable"}),
+    ],
+)
+def test_upload_preflight(mini_sentry, relay, method, path, request_headers):
     edge = relay(mini_sentry)
     response = edge.request(
         "OPTIONS",
-        DUMMY_UPLOAD_PATH,
+        path,
         headers={
             "Origin": "https://example.com",
-            "Access-Control-Request-Method": "PATCH",
-            "Access-Control-Request-Headers": "content-type,content-encoding",
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": ",".join(sorted(request_headers)),
         },
     )
 
     assert response.status_code == 200
     assert response.headers["Access-Control-Allow-Origin"] == "*"
+    assert method in response.headers["Access-Control-Allow-Methods"].split(",")
     allowed_headers = response.headers["Access-Control-Allow-Headers"].split(",")
-    assert {"content-type", "content-encoding"} <= set(allowed_headers)
+    assert request_headers <= set(allowed_headers)
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH", "HEAD"])
+def test_upload_expose_headers(mini_sentry, relay, method):
+    mini_sentry.add_full_project_config(42)
+    project_key = mini_sentry.get_dsn_public_key(42)
+    edge = relay(mini_sentry)
+    location = "/api/42/upload/?" if method == "POST" else f"{DUMMY_UPLOAD_LOCATION}&"
+
+    # Protocol errors must also be readable by browser clients.
+    response = edge.request(
+        method,
+        f"{location}sentry_key={project_key}",
+        headers={"Origin": "https://example.com", "Tus-Resumable": "0.0.0"},
+    )
+
+    assert response.status_code == 412
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
+    assert response.headers["Tus-Resumable"] == "1.0.0"
+    assert response.headers["Tus-Version"] == "1.0.0"
+    assert {
+        "location",
+        "tus-resumable",
+        "tus-version",
+        "tus-extension",
+        "upload-length",
+        "upload-defer-length",
+        "upload-offset",
+        "upload-chunk-granularity",
+        "upload-min-chunk-size",
+        "upload-max-chunk-size",
+    } <= set(response.headers["Access-Control-Expose-Headers"].split(","))
 
 
 @dataclass(frozen=True, kw_only=True)
