@@ -312,7 +312,7 @@ impl Ord for DimensionSet {
 
 impl PartialOrd for DimensionSet {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        self.dimensions.partial_cmp(&other.dimensions)
+        Some(self.cmp(other))
     }
 }
 
