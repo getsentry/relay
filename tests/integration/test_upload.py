@@ -82,8 +82,16 @@ def test_forward_create(
     assert response.status_code == expected_status_code, response.text
 
 
-@pytest.mark.parametrize("upload_max_chunk_size", [0, 1_000_000_000])
-def test_header(mini_sentry, relay, dummy_upload, upload_max_chunk_size):
+@pytest.mark.parametrize(
+    "upload_max_chunk_size,expected_max_chunk_size",
+    [
+        pytest.param(0, 10 * 1024**3, id="default"),
+        pytest.param(1_000_000_000, 1_000_000_000, id="configured"),
+    ],
+)
+def test_create_chunk_size_headers(
+    mini_sentry, relay, dummy_upload, upload_max_chunk_size, expected_max_chunk_size
+):
     project_id = 42
     mini_sentry.add_full_project_config(project_id)
     mini_sentry.global_config["options"][
@@ -101,10 +109,9 @@ def test_header(mini_sentry, relay, dummy_upload, upload_max_chunk_size):
     )
 
     assert response.status_code == 201, response.text
-    if upload_max_chunk_size != 0:
-        assert int(response.headers["Upload-Max-Chunk-Size"]) == upload_max_chunk_size
-    else:
-        assert "Upload-Max-Chunk-Size" not in response.headers
+    assert int(response.headers["Upload-Max-Chunk-Size"]) == expected_max_chunk_size
+    assert response.headers["Upload-Chunk-Granularity"] == "1"
+    assert response.headers["Upload-Min-Chunk-Size"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -393,7 +400,8 @@ def test_upload_body_size(
     "content_encoding,expected_error",
     [
         pytest.param(None, None, id="no_encoding"),
-        pytest.param("utf-8", None, id="identity_encoding"),
+        pytest.param("identity", None, id="identity_encoding"),
+        pytest.param("utf-8", None, id="utf8_encoding"),
         pytest.param("zstd", "Missing X-Decoded-Content-Length header", id="zstd"),
     ],
 )
@@ -405,7 +413,7 @@ def test_missing_decoded_length(
     content_encoding,
     expected_error,
 ):
-    """X-Decoded-Content-Length can be omitted when Content-Length is set"""
+    """Uncompressed uploads can derive their decoded length from Content-Length."""
     project_id = 42
     relay = relay(mini_sentry)
 
@@ -1172,8 +1180,11 @@ def test_oneshot_fallback(
 
 
 @pytest.mark.parametrize(
-    "granularity",
-    [pytest.param(0), pytest.param(1024)],
+    "granularity,expected_granularity",
+    [
+        pytest.param(0, 1, id="default"),
+        pytest.param(1024, 1024, id="configured"),
+    ],
 )
 def test_create_granularity_header(
     mini_sentry,
@@ -1181,6 +1192,7 @@ def test_create_granularity_header(
     relay_with_processing,
     project_config,
     granularity,
+    expected_granularity,
 ):
     project_id = 42
     project_key = mini_sentry.get_dsn_public_key(project_id)
@@ -1212,13 +1224,9 @@ def test_create_granularity_header(
 
         assert response.status_code == 201, response.text
         assert "upload_id=" in response.headers["Location"]
-        if granularity > 0:
-            assert int(response.headers["Upload-Chunk-Granularity"]) == granularity
-            # The minimum chunk size is currently derived from the granularity.
-            assert int(response.headers["Upload-Min-Chunk-Size"]) == granularity
-        else:
-            assert "Upload-Chunk-Granularity" not in response.headers, response.headers
-            assert "Upload-Min-Chunk-Size" not in response.headers, response.headers
+        assert int(response.headers["Upload-Chunk-Granularity"]) == expected_granularity
+        # The minimum chunk size is currently derived from the granularity.
+        assert int(response.headers["Upload-Min-Chunk-Size"]) == expected_granularity
 
 
 @pytest.mark.parametrize(
