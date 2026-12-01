@@ -1141,7 +1141,7 @@ def test_empty_patch_to_completed_upload_returns_final_location(
     final_path, final_params = location_parts(second.headers["Location"])
     assert "upload_id" not in final_params
 
-    # First header can be used to obtain the final location again.
+    # Intermediary location can be used to obtain final location again.
     head = head_upload(relay, first.headers["Location"], project_key)
     assert head.status_code == 204, head.text
     assert head.headers["Upload-Offset"] == str(len(RESUMABLE_DATA))
