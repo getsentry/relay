@@ -105,6 +105,11 @@ impl Item {
         let headers_end = stream.byte_offset();
         super::require_termination(slice, headers_end)?;
 
+        relay_statsd::metric!(
+            distribution(crate::statsd::RelayDistributions::EnvelopeItemHeaderSize) =
+                headers_end as u64
+        );
+
         // The last header does not require a trailing newline, so `payload_start` may point
         // past the end of the buffer.
         let payload_start = std::cmp::min(headers_end + 1, bytes.len());

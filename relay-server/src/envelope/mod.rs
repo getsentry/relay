@@ -660,6 +660,11 @@ impl Envelope {
         // Each header is terminated by a UNIX newline.
         require_termination(slice, stream.byte_offset())?;
 
+        relay_statsd::metric!(
+            distribution(crate::statsd::RelayDistributions::EnvelopeHeaderSize) =
+                stream.byte_offset() as u64
+        );
+
         Ok((headers, stream.byte_offset() + 1))
     }
 
