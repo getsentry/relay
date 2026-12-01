@@ -14,15 +14,12 @@ pub async fn shutdown() -> io::Result<()> {
 
         Some(()) = sig_int.recv() => {
             relay_log::info!("SIGINT received, exiting");
-
         }
         Some(()) = sig_quit.recv() => {
             relay_log::info!("SIGQUIT received, exiting");
-
         }
         Some(()) = sig_term.recv() => {
             relay_log::info!("SIGTERM received, exiting");
-
         }
     };
 
@@ -43,15 +40,12 @@ pub async fn shutdown() -> io::Result<()> {
 
         Some(()) = ctrl_c.recv() => {
             relay_log::info!("CTRL-C received, exiting");
-            None
         }
         Some(()) = ctrl_break.recv() => {
             relay_log::info!("CTRL-BREAK received, exiting");
-            None
         }
         Some(()) = ctrl_close.recv() => {
             relay_log::info!("CTRL-CLOSE received, exiting");
-            None
         }
     };
 
