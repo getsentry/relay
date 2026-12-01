@@ -6,7 +6,10 @@
 
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
+- Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
+- Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
+- Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 
 **Bug Fixes**:
 
@@ -26,6 +29,7 @@
 - Use Arroyo's producer metrics instead of Relay's own. ([#6636](https://github.com/getsentry/relay/pull/6636))
 - Recognize the `projects:relay-client-asn-lookup` flag in project configs. ([#6751](https://github.com/getsentry/relay/pull/6751))
 - Stop writing co-occurring type and unit attributes on trace metrics. ([#6765](https://github.com/getsentry/relay/pull/6765))
+- Stop writing the `sentry.observed_timestamp_nanos` attribute on trace metrics. ([#6779](https://github.com/getsentry/relay/pull/6779))
 - Add the reason code of rate limited crash reports to an `attachments` context on the event. ([#6724](https://github.com/getsentry/relay/pull/6724))
 - Skip inferred browser results with a name or version longer than 128 bytes on logs, spans, and trace metrics. ([#6697](https://github.com/getsentry/relay/pull/6697))
 - Resolve cycles in the upstream service. ([#6679](https://github.com/getsentry/relay/pull/6679))
@@ -33,7 +37,7 @@
 - Delay shutdown until kafka messages have been drained. ([#6700](https://github.com/getsentry/relay/pull/6700))
 - Improve performance for logs, spans and trace metrics by parsing a user agent only once when it repeats across items. ([#6677](https://github.com/getsentry/relay/pull/6677))
 - Use `multra` instead of `multer` for multipart parsing. ([#6723](https://github.com/getsentry/relay/pull/6723))
-- Update sentry-conventions to [0.36.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.36.0). Adds `sentry.user`, `page.server_rendering.age`, `client.as.number`, `client.as.organization`, and Elixir runtime metric attributes, and moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`. ([#6728](https://github.com/getsentry/relay/pull/6728), [#6762](https://github.com/getsentry/relay/pull/6762))
+- Update sentry-conventions to [0.37.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.37.0). Adds `sentry.user`, `page.server_rendering.age`, `client.as.number`, `client.as.organization`, `db.response.returned_rows`, `http.response.delivery_type`, and Elixir runtime metric attributes, deprecates `http.response_delivery_type`, moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`, and documents the chat-based `gen_ai.input.messages` shape and the `gen_ai.extract` and `gen_ai.decide` input and output shapes. ([#6728](https://github.com/getsentry/relay/pull/6728), [#6762](https://github.com/getsentry/relay/pull/6762), [#6774](https://github.com/getsentry/relay/pull/6774))
 - Increase the maximum depth of stack frame variables from 5 to 10. ([#6733](https://github.com/getsentry/relay/pull/6733))
 - Bound all span expansions/deserializations. ([#6651](https://github.com/getsentry/relay/pull/6651))
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
