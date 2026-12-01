@@ -53,6 +53,9 @@ pub const UPLOAD_MIN_CHUNK_SIZE: &str = "Upload-Min-Chunk-Size";
 /// Sentry-specific extension to the TUS upload protocol.
 pub const UPLOAD_MAX_CHUNK_SIZE: &str = "Upload-Max-Chunk-Size";
 
+/// Fall back to 10 GiB if there's no configured size.
+const DEFAULT_MAX_CHUNK_SIZE: usize = 10 * 1024 * 1024 * 1024;
+
 /// If the upstream does not specify a granularity, any chunk size is allowed.
 const DEFAULT_GRANULARITY: usize = 1;
 
@@ -273,12 +276,13 @@ async fn handle_post(
 
     // Communicate desired chunk size to the client, if set.
     let global_config = state.global_config_handle().current().unwrap_or_default();
-    let upload_max_chunk_size = global_config.options.upload_max_chunk_size;
-    if upload_max_chunk_size > 0 {
-        response
-            .headers_mut()
-            .insert(UPLOAD_MAX_CHUNK_SIZE, upload_max_chunk_size.into());
-    }
+    let upload_max_chunk_size = match global_config.options.upload_max_chunk_size {
+        0 => DEFAULT_MAX_CHUNK_SIZE,
+        other => other,
+    };
+    response
+        .headers_mut()
+        .insert(UPLOAD_MAX_CHUNK_SIZE, upload_max_chunk_size.into());
 
     let granularity = granularity.unwrap_or(DEFAULT_GRANULARITY);
     response
