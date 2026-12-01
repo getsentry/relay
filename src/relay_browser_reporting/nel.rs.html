@@ -29,8 +29,8 @@
 <a href=#29 id=29 data-nosnippet>29</a>        </span>method: String,
 <a href=#30 id=30 data-nosnippet>30</a>        <span class="doccomment">/// The HTTP protocol and version.
 <a href=#31 id=31 data-nosnippet>31</a>        </span>protocol: String,
-<a href=#32 id=32 data-nosnippet>32</a>        <span class="doccomment">/// Request's referrer, as determined by the referrer policy associated with its client.
-<a href=#33 id=33 data-nosnippet>33</a>        </span>referrer: String,
+<a href=#32 id=32 data-nosnippet>32</a>        <span class="doccomment">/// Request's referrer, as determined by the referrer policy associated with its client - optional to support Firefox.
+<a href=#33 id=33 data-nosnippet>33</a>        </span>referrer: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#34 id=34 data-nosnippet>34</a>        <span class="doccomment">/// The IP address of the server where the site is hosted, or an empty string.
 <a href=#35 id=35 data-nosnippet>35</a>        </span><span class="attr">#[serde(deserialize_with = <span class="string">"deserialize_ip_opt"</span>)]
 <a href=#36 id=36 data-nosnippet>36</a>        </span>server_ip: <span class="prelude-ty">Option</span>&lt;IpAddr&gt;,
