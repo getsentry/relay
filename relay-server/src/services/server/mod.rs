@@ -29,10 +29,6 @@ mod io;
 /// is not available.
 const KEEPALIVE_RETRIES: u32 = 5;
 
-/// Set a timeout for reading client request headers. If a client does not transmit the entire
-/// header within this time, the connection is closed.
-const CLIENT_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Only compress responses above this configured size, in bytes.
 ///
 /// Small responses don't benefit from compression,
@@ -119,7 +115,7 @@ async fn serve(listener: TcpListener, app: App, config: &ConfigSnapshot) -> std:
         .timer(TokioTimer::new())
         .half_close(true)
         .keep_alive(true)
-        .header_read_timeout(CLIENT_HEADER_TIMEOUT)
+        .header_read_timeout(config.header_read_timeout())
         .writev(true);
 
     server
