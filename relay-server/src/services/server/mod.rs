@@ -139,8 +139,10 @@ async fn serve(listener: TcpListener, app: App, config: &ConfigSnapshot) -> std:
         handle.clone(),
     ));
 
+    // Register in the supervised service task so a failure terminates Relay.
+    let shutdown = relay_system::shutdown().expect("shutdown signal handlers can be registered");
     relay_system::spawn!(async move {
-        let _ = relay_system::shutdown().await;
+        shutdown.await;
         relay_log::info!("Shutting down HTTP server");
         handle.graceful_shutdown(None);
     });
