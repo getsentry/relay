@@ -1115,6 +1115,53 @@ def test_patch_completed_upload(
     assert objectstore_session.get(key).payload.read() == RESUMABLE_DATA
 
 
+def test_empty_patch_to_completed_upload_returns_final_location(
+    mini_sentry, relay_with_processing, project_config, objectstore
+):
+    project_id = 42
+    project_key = mini_sentry.get_dsn_public_key(project_id)
+    relay = relay_with_processing()
+
+    create = relay.post(
+        f"/api/{project_id}/upload/?sentry_key={project_key}",
+        headers={
+            "Tus-Resumable": "1.0.0",
+            "Upload-Length": str(len(RESUMABLE_DATA)),
+        },
+    )
+    assert create.status_code == 201, create.text
+
+    first = patch_chunk(relay, create.headers["Location"], project_key, FIRST_CHUNK, 0)
+    assert first.status_code == 204, first.text
+
+    second = patch_chunk(
+        relay, first.headers["Location"], project_key, SECOND_CHUNK, len(FIRST_CHUNK)
+    )
+    assert second.status_code == 204, second.text
+    final_path, final_params = location_parts(second.headers["Location"])
+    assert "upload_id" not in final_params
+
+    # Intermediary location can be used to obtain final location again.
+    head = head_upload(relay, first.headers["Location"], project_key)
+    assert head.status_code == 204, head.text
+    assert head.headers["Upload-Offset"] == str(len(RESUMABLE_DATA))
+    response = patch_chunk(
+        relay, first.headers["Location"], project_key, b"", len(RESUMABLE_DATA)
+    )
+    assert response.status_code == 204, response.text
+    assert response.headers["Upload-Offset"] == str(len(RESUMABLE_DATA))
+
+    path, params = location_parts(response.headers["Location"])
+    assert path == final_path
+    assert "upload_id" not in params
+    assert params["upload_length"] == str(len(RESUMABLE_DATA))
+    assert "upload_signature" in params
+
+    key = final_path.rstrip("/").split("/")[-1]
+    objectstore_session = objectstore("attachments", project_id)
+    assert objectstore_session.get(key).payload.read() == RESUMABLE_DATA
+
+
 @pytest.mark.parametrize(
     "resumable_feature,defer_length",
     [
