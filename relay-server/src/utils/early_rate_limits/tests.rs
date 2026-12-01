@@ -1596,8 +1596,8 @@ fn check_in_item(dims: Option<(&str, &str)>) -> Item {
     if let Some((environment, slug)) = dims {
         item.data_mut()
             .headers_mut()
-            .set(ItemHeaderKey::CheckInEnvironment, environment.to_owned())
-            .set(ItemHeaderKey::CheckInSlug, slug.to_owned());
+            .set(ItemHeaderKey::Environment, environment.to_owned())
+            .set(ItemHeaderKey::Slug, slug.to_owned());
     }
     item
 }
@@ -1669,12 +1669,7 @@ fn enforce_dimensioned(
 fn kept_slugs(envelope: &Envelope) -> Vec<Option<String>> {
     envelope
         .items()
-        .map(|item| {
-            item.data()
-                .headers()
-                .get(ItemHeaderKey::CheckInSlug)
-                .clone()
-        })
+        .map(|item| item.data().headers().get(ItemHeaderKey::Slug).clone())
         .collect()
 }
 

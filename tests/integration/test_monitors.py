@@ -201,12 +201,9 @@ def test_monitor_forwards_dimensions_header(mini_sentry, relay):
     assert len(envelope.items) == 1
     item = envelope.items[0]
     assert item.headers["type"] == "check_in"
-    # The forwarding Relay attaches the normalized dimensions, so that the next Relay can
-    # enforce dimensioned rate limits without parsing the payload.
-    assert item.headers["dimensions"] == {
-        "checkInEnvironment": "production",
-        "checkInSlug": "my-monitor",
-    }
+
+    assert item.headers["environment"] == "production"
+    assert item.headers["slug"] == "My Monitor"
 
 
 @pytest.mark.parametrize("with_header", [True, False])
@@ -232,7 +229,8 @@ def test_monitor_fast_path_uses_dimensions_header(mini_sentry, relay, with_heade
 
     headers = {"type": "check_in"}
     if with_header:
-        headers["dimensions"] = {"checkInEnvironment": "", "checkInSlug": "limited"}
+        headers["environment"] = ""
+        headers["slug"] = "limited"
 
     envelope = Envelope()
     envelope.add_item(Item(payload=PayloadRef(bytes=b"not json"), headers=headers))

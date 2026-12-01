@@ -22,14 +22,14 @@ impl CheckInItem {
     pub fn check_in_slug(&self) -> Option<String> {
         self.data()
             .headers()
-            .get::<String>(ItemHeaderKey::CheckInSlug)
+            .get::<String>(ItemHeaderKey::Slug)
             .map(|s| slugify_monitor_slug(&s))
     }
 
     pub fn environment(&self) -> Option<String> {
         self.data()
             .headers()
-            .get::<String>(ItemHeaderKey::CheckInEnvironment)
+            .get::<String>(ItemHeaderKey::Environment)
     }
 
     pub fn dimensions(&self) -> Option<DimensionMap> {

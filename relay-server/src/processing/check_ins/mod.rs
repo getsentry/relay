@@ -127,13 +127,10 @@ impl Forward for CheckInsOutput {
             item.data_mut()
                 .headers_mut()
                 .set(
-                    crate::envelope::ItemHeaderKey::CheckInEnvironment,
+                    crate::envelope::ItemHeaderKey::Environment,
                     check_in.environment.unwrap_or_default(),
                 )
-                .set(
-                    crate::envelope::ItemHeaderKey::CheckInSlug,
-                    check_in.monitor_slug,
-                );
+                .set(crate::envelope::ItemHeaderKey::Slug, check_in.monitor_slug);
             Ok::<Box<Envelope>, Error>(Envelope::from_parts(
                 headers,
                 smallvec::smallvec![item.into()],

@@ -77,14 +77,12 @@ pub enum ItemHeaderKey {
     /// rate limiting.
     AttachmentLength,
     /// The Sentry release stored in a header.
-    SentryRelease,
+    Release,
     /// The Sentry environment stored in a header.
-    SentryEnvironment,
-    /// The check-in environment (for monitors.)
-    CheckInEnvironment,
+    Environment,
     /// The check-in slug.  This is not "sluggified"; it is accepted verbatim from a client or
     /// upstream relay.
-    CheckInSlug,
+    Slug,
 }
 
 /// The value of an item header.
