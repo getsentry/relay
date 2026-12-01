@@ -208,7 +208,9 @@ fn derive_decoded_content_length(headers: &HeaderMap) -> Option<usize> {
         return Some(explicit_header_value);
     }
 
-    if headers.contains_key(CONTENT_ENCODING) {
+    if let Some(s) = headers.get(CONTENT_ENCODING)
+        && s != HeaderValue::from_static("identity")
+    {
         // If the payload is compressed, there is no way to derive its original content length
         // from headers.
         // See also `remove_empty_encoding` for why this check is sufficient
