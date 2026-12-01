@@ -61,11 +61,15 @@ pub struct BrowserReport {
     /// The time between the generation and sending of the report, in milliseconds.
     ///
     /// See <https://www.w3.org/TR/reporting-1/#serialize-reports>.
+    ///
+    /// Defaults to 0 because Safari omits it from CSP reports, deviating from the spec.
     #[serde(default)]
     pub age: u64,
     /// The URL of the document in which the error occurred.
     pub url: String,
     /// The User-Agent HTTP header.
+    ///
+    /// Optional because Safari omits it from CSP reports, deviating from the spec.
     pub user_agent: Option<String>,
     /// The body of the report.
     #[serde(flatten)]

@@ -45,6 +45,9 @@ pub enum ContentType {
     /// `application/reports+json`
     BrowserReport,
     /// `application/csp-report`
+    ///
+    /// Added to support Safari CSP reports which use this content type instead of
+    /// `application/reports+json`, deviating from the spec.
     CspReport,
     /// All integration content types.
     Integration(Integration),

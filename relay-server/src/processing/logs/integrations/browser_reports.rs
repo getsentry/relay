@@ -58,6 +58,9 @@ impl processing::Processor for BrowserReportLogsIntegrationProcessor {
 
 /// Expands a Browser report log integration into an envelope of logs that can be
 /// returned to the processing pipeline.
+///
+/// Accepts a single report as well as a list, because Safari sends each CSP report as a
+/// single object, deviating from the spec.
 fn expand(
     SerializedLogsIntegration { headers, item }: SerializedLogsIntegration,
     records: &mut RecordKeeper,
