@@ -7,7 +7,6 @@ use crate::regexes::SENSITIVE_COOKIE_NAMES;
 use crate::selector::{SelectorPathItem, SelectorSpec};
 use crate::{
     DataScrubbingConfig, LazyPattern, PiiConfig, RedactPairRule, Redaction, RuleSpec, RuleType,
-    Vars,
 };
 
 /// Fields that the legacy data scrubber cannot strip.
