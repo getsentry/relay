@@ -9,6 +9,7 @@
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
+- Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 
 **Bug Fixes**:
 
