@@ -459,7 +459,11 @@ def test_security_report_preflight(mini_sentry, relay):
     assert resp.status_code == 200
     headers = resp.headers
 
-    assert headers["access-control-allow-methods"] == "POST"
+    assert set(split_header(headers["access-control-allow-methods"])) == {
+        "POST",
+        "HEAD",
+        "PATCH",
+    }
     assert set(split_header(headers["access-control-allow-headers"])) == {
         "x-forwarded-for",
         "content-type",
@@ -472,6 +476,12 @@ def test_security_report_preflight(mini_sentry, relay):
         "x-sentry-auth",
         "accept",
         "x-requested-with",
+        "tus-resumable",
+        "upload-length",
+        "upload-defer-length",
+        "upload-offset",
+        "upload-metadata",
+        "x-decoded-content-length",
     }
 
 
@@ -492,6 +502,16 @@ def test_security_report_expose_headers(mini_sentry, relay):
         "x-sentry-error",
         "x-sentry-rate-limits",
         "retry-after",
+        "location",
+        "tus-resumable",
+        "tus-version",
+        "tus-extension",
+        "upload-length",
+        "upload-defer-length",
+        "upload-offset",
+        "upload-chunk-granularity",
+        "upload-min-chunk-size",
+        "upload-max-chunk-size",
     }
 
 
