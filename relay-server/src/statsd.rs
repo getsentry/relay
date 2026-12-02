@@ -225,7 +225,7 @@ pub enum RelayDistributions {
     ///  - `item_type`: The type of the items being counted.
     ///  - `is_container`: Whether this item is a container holding multiple items.
     EnvelopeItemSize,
-    /// The size in bytes of the header of each parsed envelope.
+    /// The size in bytes of the headers of each envelope.
     EnvelopeHeaderSize,
     /// The size in bytes of the header of each parsed envelope item.
     EnvelopeItemHeaderSize,
