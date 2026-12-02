@@ -365,7 +365,7 @@ mod tests {
             phase: Annotated::new(NetworkReportPhases::Application),
             sampling_fraction: Annotated::new(1.0),
             referrer: Annotated::new("https://example.com/referer".to_owned()),
-            other: [("retention_days".to_owned(), Annotated::new(Value::U64(666)))].into(),
+            other: [("unknown_field".to_owned(), Annotated::new(Value::U64(666)))].into(),
         };
 
         let report = NetworkReportRaw {
@@ -374,7 +374,7 @@ mod tests {
             url: Annotated::new("https://example.com/api".to_owned()),
             user_agent: Annotated::new("Mozilla/5.0".to_owned()),
             body: Annotated::new(body),
-            other: [("retention_days".to_owned(), Annotated::new(Value::U64(666)))].into(),
+            other: [("unknown_field".to_owned(), Annotated::new(Value::U64(666)))].into(),
         };
 
         // Use a fixed trace ID for deterministic testing

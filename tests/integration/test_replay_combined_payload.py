@@ -35,8 +35,8 @@ def test_replay_combined_with_processing(
     replay_event = generate_replay_sdk_event(replay_id=replay_id)
     # Processing must remove unknown fields recursively from replay interfaces.
     for field in ("user", "request", "sdk"):
-        replay_event[field]["retention_days"] = 666
-    replay_event["user"]["geo"] = {"country_code": "AT", "retention_days": 666}
+        replay_event[field]["unknown_field"] = 666
+    replay_event["user"]["geo"] = {"country_code": "AT", "unknown_field": 666}
     envelope.add_item(Item(payload=PayloadRef(json=replay_event), type="replay_event"))
 
     relay.send_envelope(project_id, envelope)
@@ -54,7 +54,7 @@ def test_replay_combined_with_processing(
 
     assert replay_event["replay_id"] == replay_id
     for field in ("user", "request", "sdk"):
-        assert "retention_days" not in replay_event[field]
+        assert "unknown_field" not in replay_event[field]
     assert replay_event["user"]["geo"] == {"country_code": "AT"}
     # Context fields marked for retention must survive cleanup.
     assert replay_event["contexts"]["replay"] == {

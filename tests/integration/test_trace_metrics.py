@@ -149,9 +149,9 @@ def test_trace_metric_extraction(
         "value": 123.45,
         "unit": "millisecond",
         # Unknown fields and their metadata must not reach storage.
-        "retention_days": 666,
+        "unknown_field": 666,
         "_meta": {
-            "retention_days": {"": {"err": ["invalid_data"]}},
+            "unknown_field": {"": {"err": ["invalid_data"]}},
             "attributes": {
                 "http.request.method": {
                     "unknown": {"": {"err": ["invalid_data"]}},

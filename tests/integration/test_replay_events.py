@@ -124,7 +124,7 @@ def test_replay_events_without_processing(mini_sentry, relay_chain):
     replay_item = generate_replay_sdk_event()
     # Forwarding Relays must preserve fields they do not understand.
     for field in ("user", "request", "sdk"):
-        replay_item[field]["retention_days"] = 666
+        replay_item[field]["unknown_field"] = 666
 
     relay.send_replay_event(
         42, replay_item, envelope_headers={"event_id": replay_item["event_id"]}
@@ -137,7 +137,7 @@ def test_replay_events_without_processing(mini_sentry, relay_chain):
     assert replay_event.type == "replay_event"
     forwarded = json.loads(replay_event.payload.bytes)
     for field in ("user", "request", "sdk"):
-        assert forwarded[field]["retention_days"] == 666
+        assert forwarded[field]["unknown_field"] == 666
 
 
 def test_replay_events_are_filtered(
