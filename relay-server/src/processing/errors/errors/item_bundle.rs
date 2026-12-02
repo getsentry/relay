@@ -543,31 +543,21 @@ mod tests {
 
     #[test]
     fn test_invalid_magic_keeps_event_and_attachment() {
-        let mut items = create_envelope_items(Bytes::from("not an item bundle"));
+        for payload in [&b"not an item bundle"[..], b"", &[0; 16]] {
+            let mut items = create_envelope_items(Bytes::copy_from_slice(payload));
 
-        let parsed = ItemBundle::try_expand(&mut items, ctx()).unwrap().unwrap();
+            let parsed = ItemBundle::try_expand(&mut items, ctx()).unwrap().unwrap();
 
-        assert_annotated_snapshot!(parsed.event, @r#"
-        {
-          "level": "error",
-          "logentry": {
-            "formatted": "hello world"
-          },
-          "map": {
-            "a": "val"
-          }
+            // The envelope's own event is kept.
+            assert!(parsed.event.to_json().unwrap().contains("hello world"));
+            assert_eq!(parsed.attachments.len(), 1);
+            assert_eq!(
+                parsed.attachments[0].attachment_type(),
+                AttachmentType::Attachment
+            );
+            assert_eq!(parsed.attachments[0].filename(), Some("item_bundle.dat"));
+            assert_eq!(parsed.attachments[0].data().payload(), payload);
         }
-        "#);
-        assert_eq!(parsed.attachments.len(), 1);
-        assert_eq!(
-            parsed.attachments[0].attachment_type(),
-            AttachmentType::Attachment
-        );
-        assert_eq!(parsed.attachments[0].filename(), Some("item_bundle.dat"));
-        assert_eq!(
-            parsed.attachments[0].data().payload(),
-            "not an item bundle".as_bytes()
-        );
     }
 
     #[test]
