@@ -713,7 +713,7 @@
 <a href=#713 id=713 data-nosnippet>713</a>
 <a href=#714 id=714 data-nosnippet>714</a>        <span class="macro">assert_eq!</span>(by_project1.len() + by_project2.len(), <span class="number">1_000</span>);
 <a href=#715 id=715 data-nosnippet>715</a>        <span class="comment">// This assertion needs to be updated when the hashing changes.
-<a href=#716 id=716 data-nosnippet>716</a>        </span><span class="macro">assert_eq!</span>(by_project1.len(), <span class="number">509</span>);
+<a href=#716 id=716 data-nosnippet>716</a>        </span><span class="macro">assert_eq!</span>(by_project1.len(), <span class="number">513</span>);
 <a href=#717 id=717 data-nosnippet>717</a>
 <a href=#718 id=718 data-nosnippet>718</a>        <span class="kw">for </span>(pk, v) <span class="kw">in </span>by_project1 {
 <a href=#719 id=719 data-nosnippet>719</a>            <span class="comment">// 10 buckets per project.
@@ -865,7 +865,7 @@
 <a href=#865 id=865 data-nosnippet>865</a>        <span class="comment">// Add a bucket now -&gt; should be flushed 30 seconds in the future.
 <a href=#866 id=866 data-nosnippet>866</a>        </span>buckets.merge(bucket_key(<span class="number">60</span>, <span class="string">"a"</span>), counter(<span class="number">1.0</span>)).unwrap();
 <a href=#867 id=867 data-nosnippet>867</a>        <span class="comment">// Add a bucket 1 minute into the future, this one should still have a delay.
-<a href=#868 id=868 data-nosnippet>868</a>        </span>buckets.merge(bucket_key(<span class="number">120</span>, <span class="string">"b"</span>), counter(<span class="number">2.0</span>)).unwrap();
+<a href=#868 id=868 data-nosnippet>868</a>        </span>buckets.merge(bucket_key(<span class="number">120</span>, <span class="string">"c"</span>), counter(<span class="number">2.0</span>)).unwrap();
 <a href=#869 id=869 data-nosnippet>869</a>
 <a href=#870 id=870 data-nosnippet>870</a>        <span class="comment">// First flush is in 20 seconds + 10 seconds for the end of the partition.
 <a href=#871 id=871 data-nosnippet>871</a>        </span><span class="macro">assert_eq!</span>(buckets.next_flush_at(), Duration::from_secs(<span class="number">90</span>));
@@ -913,7 +913,7 @@
 <a href=#913 id=913 data-nosnippet>913</a>                cost_by_namespace: (unsupported:137),
 <a href=#914 id=914 data-nosnippet>914</a>            },
 <a href=#915 id=915 data-nosnippet>915</a>            buckets: {
-<a href=#916 id=916 data-nosnippet>916</a>                120-00000000000000000000000000000000-b: Counter(
+<a href=#916 id=916 data-nosnippet>916</a>                120-00000000000000000000000000000000-c: Counter(
 <a href=#917 id=917 data-nosnippet>917</a>                    2.0,
 <a href=#918 id=918 data-nosnippet>918</a>                ),
 <a href=#919 id=919 data-nosnippet>919</a>            },
