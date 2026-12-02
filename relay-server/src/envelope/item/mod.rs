@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use crate::envelope::{AttachmentType, ContentType, EnvelopeError};
 use crate::integrations::Integration;
+use crate::statsd::RelayDistributions;
 use crate::utils::DebugBytes;
 
 mod attachment;
@@ -106,8 +107,7 @@ impl Item {
         super::require_termination(slice, headers_end)?;
 
         relay_statsd::metric!(
-            distribution(crate::statsd::RelayDistributions::EnvelopeItemHeaderSize) =
-                headers_end as u64
+            distribution(RelayDistributions::EnvelopeItemHeaderSize) = headers_end as u64
         );
 
         // The last header does not require a trailing newline, so `payload_start` may point

@@ -227,7 +227,7 @@ pub enum RelayDistributions {
     EnvelopeItemSize,
     /// The size in bytes of the headers of each envelope.
     EnvelopeHeaderSize,
-    /// The size in bytes of the header of each parsed envelope item.
+    /// The size in bytes of the header of each envelope item.
     EnvelopeItemHeaderSize,
     /// The amount of bytes in the item payloads of an envelope pushed to the envelope buffer.
     ///
