@@ -3,35 +3,49 @@
 <a href=#3 id=3 data-nosnippet>3</a><span class="kw">use </span>axum::http::{HeaderName, Method};
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>tower_http::cors::{Any, CorsLayer};
 <a href=#5 id=5 data-nosnippet>5</a>
-<a href=#6 id=6 data-nosnippet>6</a><span class="doccomment">/// Creates a preconfigured CORS middleware builder for store requests.
+<a href=#6 id=6 data-nosnippet>6</a><span class="doccomment">/// Creates a preconfigured CORS middleware builder for ingestion and upload requests.
 <a href=#7 id=7 data-nosnippet>7</a>///
-<a href=#8 id=8 data-nosnippet>8</a>/// To configure CORS, register endpoints using `resource()` and finalize by calling `register()`,
-<a href=#9 id=9 data-nosnippet>9</a>/// which returns an App. This configures POST as allowed method, allows default sentry headers, and
-<a href=#10 id=10 data-nosnippet>10</a>/// exposes the return headers.
-<a href=#11 id=11 data-nosnippet>11</a></span><span class="kw">pub fn </span>cors() -&gt; CorsLayer {
-<a href=#12 id=12 data-nosnippet>12</a>    CorsLayer::new()
-<a href=#13 id=13 data-nosnippet>13</a>        <span class="comment">// This should also contain GET for the /store/ endpoint. Axum emits a correct "allow"
-<a href=#14 id=14 data-nosnippet>14</a>        // header for this. In practice, this is not an issue, so we can be more restrictive.
-<a href=#15 id=15 data-nosnippet>15</a>        </span>.allow_methods(Method::POST)
-<a href=#16 id=16 data-nosnippet>16</a>        .allow_headers([
-<a href=#17 id=17 data-nosnippet>17</a>            HeaderName::from_static(<span class="string">"x-sentry-auth"</span>),
-<a href=#18 id=18 data-nosnippet>18</a>            HeaderName::from_static(<span class="string">"x-requested-with"</span>),
-<a href=#19 id=19 data-nosnippet>19</a>            HeaderName::from_static(<span class="string">"x-forwarded-for"</span>),
-<a href=#20 id=20 data-nosnippet>20</a>            HeaderName::from_static(<span class="string">"origin"</span>),
-<a href=#21 id=21 data-nosnippet>21</a>            HeaderName::from_static(<span class="string">"referer"</span>),
-<a href=#22 id=22 data-nosnippet>22</a>            HeaderName::from_static(<span class="string">"accept"</span>),
-<a href=#23 id=23 data-nosnippet>23</a>            HeaderName::from_static(<span class="string">"content-type"</span>),
-<a href=#24 id=24 data-nosnippet>24</a>            HeaderName::from_static(<span class="string">"authentication"</span>),
-<a href=#25 id=25 data-nosnippet>25</a>            HeaderName::from_static(<span class="string">"authorization"</span>),
-<a href=#26 id=26 data-nosnippet>26</a>            HeaderName::from_static(<span class="string">"content-encoding"</span>),
-<a href=#27 id=27 data-nosnippet>27</a>            HeaderName::from_static(<span class="string">"transfer-encoding"</span>),
-<a href=#28 id=28 data-nosnippet>28</a>        ])
-<a href=#29 id=29 data-nosnippet>29</a>        .allow_origin(Any)
-<a href=#30 id=30 data-nosnippet>30</a>        .expose_headers([
-<a href=#31 id=31 data-nosnippet>31</a>            HeaderName::from_static(<span class="string">"x-sentry-error"</span>),
-<a href=#32 id=32 data-nosnippet>32</a>            HeaderName::from_static(<span class="string">"x-sentry-rate-limits"</span>),
-<a href=#33 id=33 data-nosnippet>33</a>            HeaderName::from_static(<span class="string">"retry-after"</span>),
-<a href=#34 id=34 data-nosnippet>34</a>        ])
-<a href=#35 id=35 data-nosnippet>35</a>        .max_age(Duration::from_secs(<span class="number">3600</span>))
-<a href=#36 id=36 data-nosnippet>36</a>}
+<a href=#8 id=8 data-nosnippet>8</a>/// Allows Sentry and TUS request headers and exposes their response headers.
+<a href=#9 id=9 data-nosnippet>9</a></span><span class="kw">pub fn </span>cors() -&gt; CorsLayer {
+<a href=#10 id=10 data-nosnippet>10</a>    CorsLayer::new()
+<a href=#11 id=11 data-nosnippet>11</a>        <span class="comment">// This should also contain GET for the /store/ endpoint. Axum emits a correct "allow"
+<a href=#12 id=12 data-nosnippet>12</a>        // header for this. In practice, this is not an issue, so we can be more restrictive.
+<a href=#13 id=13 data-nosnippet>13</a>        </span>.allow_methods([Method::POST, Method::HEAD, Method::PATCH])
+<a href=#14 id=14 data-nosnippet>14</a>        .allow_headers([
+<a href=#15 id=15 data-nosnippet>15</a>            HeaderName::from_static(<span class="string">"x-sentry-auth"</span>),
+<a href=#16 id=16 data-nosnippet>16</a>            HeaderName::from_static(<span class="string">"x-requested-with"</span>),
+<a href=#17 id=17 data-nosnippet>17</a>            HeaderName::from_static(<span class="string">"x-forwarded-for"</span>),
+<a href=#18 id=18 data-nosnippet>18</a>            HeaderName::from_static(<span class="string">"origin"</span>),
+<a href=#19 id=19 data-nosnippet>19</a>            HeaderName::from_static(<span class="string">"referer"</span>),
+<a href=#20 id=20 data-nosnippet>20</a>            HeaderName::from_static(<span class="string">"accept"</span>),
+<a href=#21 id=21 data-nosnippet>21</a>            HeaderName::from_static(<span class="string">"content-type"</span>),
+<a href=#22 id=22 data-nosnippet>22</a>            HeaderName::from_static(<span class="string">"authentication"</span>),
+<a href=#23 id=23 data-nosnippet>23</a>            HeaderName::from_static(<span class="string">"authorization"</span>),
+<a href=#24 id=24 data-nosnippet>24</a>            HeaderName::from_static(<span class="string">"content-encoding"</span>),
+<a href=#25 id=25 data-nosnippet>25</a>            HeaderName::from_static(<span class="string">"transfer-encoding"</span>),
+<a href=#26 id=26 data-nosnippet>26</a>            HeaderName::from_static(<span class="string">"tus-resumable"</span>),
+<a href=#27 id=27 data-nosnippet>27</a>            HeaderName::from_static(<span class="string">"upload-length"</span>),
+<a href=#28 id=28 data-nosnippet>28</a>            HeaderName::from_static(<span class="string">"upload-defer-length"</span>),
+<a href=#29 id=29 data-nosnippet>29</a>            HeaderName::from_static(<span class="string">"upload-offset"</span>),
+<a href=#30 id=30 data-nosnippet>30</a>            HeaderName::from_static(<span class="string">"upload-metadata"</span>),
+<a href=#31 id=31 data-nosnippet>31</a>            HeaderName::from_static(<span class="string">"x-decoded-content-length"</span>),
+<a href=#32 id=32 data-nosnippet>32</a>        ])
+<a href=#33 id=33 data-nosnippet>33</a>        .allow_origin(Any)
+<a href=#34 id=34 data-nosnippet>34</a>        .expose_headers([
+<a href=#35 id=35 data-nosnippet>35</a>            HeaderName::from_static(<span class="string">"x-sentry-error"</span>),
+<a href=#36 id=36 data-nosnippet>36</a>            HeaderName::from_static(<span class="string">"x-sentry-rate-limits"</span>),
+<a href=#37 id=37 data-nosnippet>37</a>            HeaderName::from_static(<span class="string">"retry-after"</span>),
+<a href=#38 id=38 data-nosnippet>38</a>            HeaderName::from_static(<span class="string">"location"</span>),
+<a href=#39 id=39 data-nosnippet>39</a>            HeaderName::from_static(<span class="string">"tus-resumable"</span>),
+<a href=#40 id=40 data-nosnippet>40</a>            HeaderName::from_static(<span class="string">"tus-version"</span>),
+<a href=#41 id=41 data-nosnippet>41</a>            HeaderName::from_static(<span class="string">"tus-extension"</span>),
+<a href=#42 id=42 data-nosnippet>42</a>            HeaderName::from_static(<span class="string">"upload-length"</span>),
+<a href=#43 id=43 data-nosnippet>43</a>            HeaderName::from_static(<span class="string">"upload-defer-length"</span>),
+<a href=#44 id=44 data-nosnippet>44</a>            HeaderName::from_static(<span class="string">"upload-offset"</span>),
+<a href=#45 id=45 data-nosnippet>45</a>            HeaderName::from_static(<span class="string">"upload-chunk-granularity"</span>),
+<a href=#46 id=46 data-nosnippet>46</a>            HeaderName::from_static(<span class="string">"upload-min-chunk-size"</span>),
+<a href=#47 id=47 data-nosnippet>47</a>            HeaderName::from_static(<span class="string">"upload-max-chunk-size"</span>),
+<a href=#48 id=48 data-nosnippet>48</a>        ])
+<a href=#49 id=49 data-nosnippet>49</a>        .max_age(Duration::from_secs(<span class="number">3600</span>))
+<a href=#50 id=50 data-nosnippet>50</a>}
 </code></pre></div></section></main></body></html>
