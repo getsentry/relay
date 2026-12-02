@@ -306,7 +306,7 @@ mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
     use relay_event_schema::protocol::{BodyRaw, IpAddr, NetworkReportPhases};
-    use relay_protocol::{Annotated, SerializableAnnotated};
+    use relay_protocol::{Annotated, SerializableAnnotated, Value};
 
     #[test]
     fn test_create_message() {
@@ -365,7 +365,7 @@ mod tests {
             phase: Annotated::new(NetworkReportPhases::Application),
             sampling_fraction: Annotated::new(1.0),
             referrer: Annotated::new("https://example.com/referer".to_owned()),
-            ..Default::default()
+            other: [("retention_days".to_owned(), Annotated::new(Value::U64(666)))].into(),
         };
 
         let report = NetworkReportRaw {
@@ -374,7 +374,7 @@ mod tests {
             url: Annotated::new("https://example.com/api".to_owned()),
             user_agent: Annotated::new("Mozilla/5.0".to_owned()),
             body: Annotated::new(body),
-            ..Default::default()
+            other: [("retention_days".to_owned(), Annotated::new(Value::U64(666)))].into(),
         };
 
         // Use a fixed trace ID for deterministic testing

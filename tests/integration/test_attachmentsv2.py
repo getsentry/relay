@@ -50,6 +50,9 @@ def test_standalone_attachment_forwarding(mini_sentry, relay, owned_by):
     relay = relay(mini_sentry)
 
     attachment_metadata = create_attachment_metadata()
+    # Forwarding Relays must preserve fields they do not understand.
+    attachment_metadata["retention_days"] = 666
+    attachment_metadata["attributes"]["foo"]["unknown"] = 666
     attachment_body = b"This is some mock attachment content"
     metadata_bytes = json.dumps(attachment_metadata, separators=(",", ":")).encode(
         "utf-8"
@@ -107,6 +110,13 @@ def test_standalone_attachment_store(
     relay = relay_with_processing()
 
     attachment_metadata = create_attachment_metadata()
+    # Unknown fields and their metadata must not reach storage.
+    attachment_metadata["retention_days"] = 666
+    attachment_metadata["attributes"]["foo"]["unknown"] = 666
+    attachment_metadata["_meta"] = {
+        "retention_days": {"": {"err": ["invalid_data"]}},
+        "attributes": {"foo": {"unknown": {"": {"err": ["invalid_data"]}}}},
+    }
     attachment_body = b"This is some mock attachment content"
     metadata_bytes = json.dumps(attachment_metadata, separators=(",", ":")).encode(
         "utf-8"

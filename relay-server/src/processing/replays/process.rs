@@ -1,6 +1,6 @@
 use crate::envelope::ReplayVideoItem;
 use relay_dynamic_config::Feature;
-use relay_event_normalization::{GeoIpLookup, RawUserAgentInfo, eap, replay};
+use relay_event_normalization::{GeoIpLookup, RawUserAgentInfo, RemoveOtherProcessor, eap, replay};
 use relay_event_schema::processor::{self, ProcessingState};
 use relay_event_schema::protocol::Replay;
 use relay_pii::PiiProcessor;
@@ -116,6 +116,13 @@ pub fn normalize(
         if let Some(event) = replay.payload.event_mut() {
             eap::time::normalize(event, time_config)?;
             replay::normalize(event, client_addr, &user_agent.as_deref(), geoip_lookup);
+            if ctx.is_processing() {
+                let _ = processor::process_value(
+                    event,
+                    &mut RemoveOtherProcessor,
+                    ProcessingState::root(),
+                );
+            }
         }
         Ok(())
     })

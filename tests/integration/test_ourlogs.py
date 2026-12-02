@@ -247,6 +247,16 @@ def test_ourlog_extraction_with_sentry_logs(
             "span_id": "eee19b7ec3c1b174",
             "level": "info",
             "body": "Example log record",
+            # Unknown fields and their metadata must not reach storage.
+            "retention_days": 666,
+            "_meta": {
+                "retention_days": {"": {"err": ["invalid_data"]}},
+                "attributes": {
+                    "valid_string_with_other": {
+                        "some_other_field": {"": {"err": ["invalid_data"]}},
+                    },
+                },
+            },
             "attributes": {
                 "boolean.attribute": {"value": True, "type": "boolean"},
                 "integer.attribute": {"value": 42, "type": "integer"},

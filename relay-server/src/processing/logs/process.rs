@@ -1,4 +1,4 @@
-use relay_event_normalization::{RequiredMode, SchemaProcessor, eap};
+use relay_event_normalization::{RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap};
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{OurLog, OurLogHeader};
 use relay_protocol::Annotated;
@@ -178,6 +178,11 @@ fn normalize_log(
             eap::normalize_inject_client_address(&mut log.attributes, meta.client_addr());
         }
         user_agent.normalize(&mut log.attributes);
+    }
+
+    // Remove unknown / untrusted fields.
+    if ctx.is_processing() {
+        let _ = process_value(log, &mut RemoveOtherProcessor, ProcessingState::root());
     }
 
     if let Annotated(None, meta) = log {

@@ -148,8 +148,18 @@ def test_trace_metric_extraction(
         "type": "distribution",
         "value": 123.45,
         "unit": "millisecond",
+        # Unknown fields and their metadata must not reach storage.
+        "retention_days": 666,
+        "_meta": {
+            "retention_days": {"": {"err": ["invalid_data"]}},
+            "attributes": {
+                "http.request.method": {
+                    "unknown": {"": {"err": ["invalid_data"]}},
+                },
+            },
+        },
         "attributes": {
-            "http.request.method": {"value": "GET", "type": "string"},
+            "http.request.method": {"value": "GET", "type": "string", "unknown": 666},
             "http.status_code": {"value": 200, "type": "integer"},
             "http.some.headers": {"value": ["foo", "bar"], "type": "array"},
             "sentry.client_sample_rate": {"value": 0.25, "type": "double"},
