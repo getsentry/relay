@@ -74,7 +74,7 @@ impl LazyPattern {
                     .map_err(PiiConfigError::RegexError);
 
                 if let Err(ref error) = regex_result {
-                    relay_log::error!(
+                    relay_log::warn!(
                         error = error as &dyn std::error::Error,
                         "unable to compile pattern into regex"
                     );
