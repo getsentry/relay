@@ -13,41 +13,25 @@ use crate::{
 
 use relay_protocol::{Getter, GetterIter, RuleCondition, Val};
 
-/// Path under which conditions read the IP address of the client that sent the envelope.
-///
-/// This is the same address the `clientIps` filter uses, not the user IP stored in the item.
-const CLIENT_IP_PATH: &str = "envelope.client_ip";
-
-/// Last segment of the path under which conditions read the same IP address for the item
-/// types of one namespace only, e.g. `log.client_ip`. See [`Filterable::namespace`].
-const CLIENT_IP_FIELD: &str = "client_ip";
-
 /// An item together with the envelope data that conditions can reference.
 ///
 /// Fields of the item resolve through its own [`Getter`]. The client IP of the envelope,
-/// which no item type carries itself, resolves under [`CLIENT_IP_PATH`] for every item and
-/// under `<namespace>.client_ip` for the items of that namespace.
+/// which no item type carries itself, resolves under `envelope.client_ip` for every item
+/// and under `<namespace>.client_ip` for the items of that [namespace](Filterable::namespace).
+/// This is the address the `clientIps` filter uses, not the user IP stored in the item.
 struct WithClientIp<'a, F> {
     item: &'a F,
     client_ip: Option<IpAddr>,
 }
 
-impl<F: Filterable + Getter> WithClientIp<'_, F> {
-    fn reads_client_ip(&self, path: &str) -> bool {
-        path == CLIENT_IP_PATH
-            || path
-                .strip_suffix(CLIENT_IP_FIELD)
-                .and_then(|prefix| prefix.strip_suffix('.'))
-                .is_some_and(|namespace| namespace == self.item.namespace())
-    }
-}
-
 impl<F: Filterable + Getter> Getter for WithClientIp<'_, F> {
     fn get_value(&self, path: &str) -> Option<Val<'_>> {
-        if self.reads_client_ip(path) {
-            return self.client_ip.map(Val::IpAddr);
+        match path.strip_suffix(".client_ip") {
+            Some(namespace) if namespace == "envelope" || namespace == self.item.namespace() => {
+                self.client_ip.map(Val::IpAddr)
+            }
+            _ => self.item.get_value(path),
         }
-        self.item.get_value(path)
     }
 
     fn get_iter(&self, path: &str) -> Option<GetterIter<'_>> {

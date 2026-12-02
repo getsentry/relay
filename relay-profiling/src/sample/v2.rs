@@ -119,10 +119,6 @@ impl crate::profile_chunk::ProfileChunk for ProfileChunk {
 }
 
 impl relay_filter::Filterable for ProfileChunk {
-    fn namespace(&self) -> &'static str {
-        "event"
-    }
-
     fn release(&self) -> Option<&str> {
         self.metadata.release.as_deref()
     }

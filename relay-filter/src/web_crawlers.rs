@@ -97,10 +97,6 @@ mod tests {
     struct TestFilterable<'a>(UserAgent<'a>);
 
     impl<'a> Filterable for TestFilterable<'a> {
-        fn namespace(&self) -> &'static str {
-            "event"
-        }
-
         fn user_agent(&self) -> UserAgent<'_> {
             self.0.clone()
         }

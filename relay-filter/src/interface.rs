@@ -39,7 +39,9 @@ pub trait Filterable {
     ///
     /// Generic filters resolve `<namespace>.client_ip` to the client IP of the envelope, so
     /// a condition on it matches only the item types of that namespace.
-    fn namespace(&self) -> &'static str;
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
 
     /// The CSP report contained in the item. Only for CSP reports.
     fn csp(&self) -> Option<&Csp> {
@@ -93,10 +95,6 @@ pub trait Filterable {
 }
 
 impl Filterable for Event {
-    fn namespace(&self) -> &'static str {
-        "event"
-    }
-
     fn csp(&self) -> Option<&Csp> {
         if self.ty.value() != Some(&EventType::Csp) {
             return None;
@@ -150,10 +148,6 @@ impl Filterable for Event {
 }
 
 impl Filterable for Replay {
-    fn namespace(&self) -> &'static str {
-        "event"
-    }
-
     fn ip_addr(&self) -> Option<&str> {
         let user = self.user.value()?;
         Some(user.ip_address.value()?.as_ref())
@@ -216,10 +210,6 @@ impl Filterable for Span {
 }
 
 impl Filterable for SessionUpdate {
-    fn namespace(&self) -> &'static str {
-        "event"
-    }
-
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
@@ -240,10 +230,6 @@ impl Filterable for SessionUpdate {
 }
 
 impl Filterable for SessionAggregates {
-    fn namespace(&self) -> &'static str {
-        "event"
-    }
-
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
