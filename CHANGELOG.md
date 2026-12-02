@@ -43,6 +43,7 @@
 - Increase the maximum depth of stack frame variables from 5 to 20. ([#6733](https://github.com/getsentry/relay/pull/6733), [#6805](https://github.com/getsentry/relay/pull/6805))
 - Bound all span expansions/deserializations. ([#6651](https://github.com/getsentry/relay/pull/6651))
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
+- Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
 
 ## 26.11.0
 
