@@ -239,9 +239,9 @@ sqlparser = "0.64"
 sqlx = { version = "0.8", default-features = false }
 symbolic-common = { git = "https://github.com/getsentry/symbolic", rev = "bf30fbb12b948ce40a4ea860b86c7517886f8fda", default-features = false }
 symbolic-unreal = { git = "https://github.com/getsentry/symbolic", rev = "bf30fbb12b948ce40a4ea860b86c7517886f8fda", default-features = false }
-syn = "2"
+syn = "3"
 sync_wrapper = "1"
-synstructure = "0.13"
+synstructure = "0.14"
 sysinfo = "0.35"
 tempfile = "3"
 thiserror = "2"

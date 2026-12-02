@@ -49,7 +49,7 @@ fn get_type_paths_from_type(ty: &Type, type_paths: &mut Vec<TypePath>) {
         Type::Path(path) => type_paths.push(path.clone()),
         Type::Reference(reference) => get_type_paths_from_type(&reference.elem, type_paths),
         Type::Array(arr) => get_type_paths_from_type(&arr.elem, type_paths),
-        Type::BareFn(bare_fn) => bare_fn
+        Type::FnPtr(fn_ptr) => fn_ptr
             .inputs
             .iter()
             .for_each(|ty| get_type_paths_from_type(&ty.ty, type_paths)),
