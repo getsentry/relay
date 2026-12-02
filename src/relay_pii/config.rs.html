@@ -74,7 +74,7 @@
 <a href=#74 id=74 data-nosnippet>74</a>                    .map_err(PiiConfigError::RegexError);
 <a href=#75 id=75 data-nosnippet>75</a>
 <a href=#76 id=76 data-nosnippet>76</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(<span class="kw-2">ref </span>error) = regex_result {
-<a href=#77 id=77 data-nosnippet>77</a>                    <span class="macro">relay_log::error!</span>(
+<a href=#77 id=77 data-nosnippet>77</a>                    <span class="macro">relay_log::warn!</span>(
 <a href=#78 id=78 data-nosnippet>78</a>                        error = error <span class="kw">as </span><span class="kw-2">&amp;</span><span class="kw">dyn </span>std::error::Error,
 <a href=#79 id=79 data-nosnippet>79</a>                        <span class="string">"unable to compile pattern into regex"
 <a href=#80 id=80 data-nosnippet>80</a>                    </span>);
