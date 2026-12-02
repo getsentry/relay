@@ -7,6 +7,7 @@ use relay_event_schema::protocol::VALID_PLATFORMS;
 use relay_pattern::{Gas, Pattern};
 use relay_protocol::{FiniteF64, RuleCondition};
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 pub mod breakdowns;
 pub mod contexts;
@@ -340,15 +341,57 @@ impl ModelMetadata {
             return Some(value);
         }
 
+        // Providers spell the same version as `5.5` or `5-5`, so also try the other spelling.
+        // An exact match on either spelling wins over a glob match.
+        let alias = version_separator_alias(normalized_model_id);
+        let alias = alias.as_deref().and_then(|a| std::str::from_utf8(a).ok());
+        if let Some(value) = alias.and_then(|alias| self.models.get(alias)) {
+            return Some(value);
+        }
+
         // Fall back to glob matching.
+        self.find_glob_match(normalized_model_id)
+            .or_else(|| alias.and_then(|alias| self.find_glob_match(alias)))
+    }
+
+    fn find_glob_match(&self, model_id: &str) -> Option<&ModelMetadataEntry> {
         self.models.iter().find_map(|(key, value)| {
-            if key.is_match(normalized_model_id) {
+            if key.is_match(model_id) {
                 Some(value)
             } else {
                 None
             }
         })
     }
+}
+
+/// Returns the model id with each `.` or `-` between two single-digit version numbers swapped
+/// for the other, such as `claude-opus-5.5` for `claude-opus-5-5` and the reverse.
+///
+/// Returns `None` if the id has no such separator. Ids up to 64 bytes do not allocate.
+fn version_separator_alias(model_id: &str) -> Option<SmallVec<[u8; 64]>> {
+    let bytes = model_id.as_bytes();
+    let mut alias: Option<SmallVec<[u8; 64]>> = None;
+
+    for i in 1..bytes.len().saturating_sub(1) {
+        let swapped = match bytes[i] {
+            b'.' => b'-',
+            b'-' => b'.',
+            _ => continue,
+        };
+
+        if is_single_digit(bytes, i - 1) && is_single_digit(bytes, i + 1) {
+            alias.get_or_insert_with(|| SmallVec::from_slice(bytes))[i] = swapped;
+        }
+    }
+
+    alias
+}
+
+/// `true` if `bytes[i]` is a digit with no digit directly before or after it.
+fn is_single_digit(bytes: &[u8], i: usize) -> bool {
+    let is_digit = |j: usize| bytes.get(j).is_some_and(u8::is_ascii_digit);
+    is_digit(i) && !(i > 0 && is_digit(i - 1)) && !is_digit(i + 1)
 }
 
 /// A [`Pattern`] which remembers its original pattern and can be stored in a hash-map.
@@ -500,6 +543,98 @@ mod tests {
         // Test no pattern (should return original)
         assert_eq!(normalize_ai_model_name("gpt-4"), "gpt-4");
         assert_eq!(normalize_ai_model_name("claude-3-opus"), "claude-3-opus");
+    }
+
+    fn model_metadata_with_costs(keys: &[(&str, f64)]) -> ModelMetadata {
+        ModelMetadata {
+            version: 1,
+            models: keys
+                .iter()
+                .map(|&(key, input_per_token)| {
+                    let entry = ModelMetadataEntry {
+                        costs: Some(ModelCostV2 {
+                            input_per_token,
+                            output_per_token: 0.0,
+                            output_reasoning_per_token: 0.0,
+                            input_cached_per_token: 0.0,
+                            input_cache_write_per_token: 0.0,
+                        }),
+                        context_size: None,
+                    };
+                    (key.parse().unwrap(), entry)
+                })
+                .collect(),
+        }
+    }
+
+    fn input_cost(metadata: &ModelMetadata, model_id: &str) -> Option<f64> {
+        metadata
+            .cost_per_token(model_id)
+            .map(|costs| costs.input_per_token)
+    }
+
+    #[test]
+    fn test_model_metadata_matches_dotted_and_dashed_versions() {
+        let dashed = model_metadata_with_costs(&[("claude-opus-5-5", 1.0)]);
+        assert_eq!(input_cost(&dashed, "claude-opus-5.5"), Some(1.0));
+        assert_eq!(input_cost(&dashed, "claude-opus-5.5-20261101"), Some(1.0));
+        assert_eq!(input_cost(&dashed, "claude-opus-5-5"), Some(1.0));
+
+        let dotted = model_metadata_with_costs(&[("claude-opus-5.5", 1.0)]);
+        assert_eq!(input_cost(&dotted, "claude-opus-5-5"), Some(1.0));
+        assert_eq!(input_cost(&dotted, "claude-opus-5-5@20261101"), Some(1.0));
+        assert_eq!(input_cost(&dotted, "claude-opus-5.5"), Some(1.0));
+
+        // Multi-digit numbers are not versions to swap.
+        assert_eq!(input_cost(&dotted, "claude-opus-5-55"), None);
+        assert_eq!(input_cost(&dotted, "claude-opus-55-5"), None);
+    }
+
+    #[test]
+    fn test_model_metadata_matches_dotted_and_dashed_versions_in_globs() {
+        let dashed = model_metadata_with_costs(&[("*claude-sonnet-5-5*", 1.0)]);
+        assert_eq!(
+            input_cost(&dashed, "us.anthropic.claude-sonnet-5.5-v1:0"),
+            Some(1.0)
+        );
+
+        let dotted = model_metadata_with_costs(&[("*claude-sonnet-5.5*", 1.0)]);
+        assert_eq!(
+            input_cost(&dotted, "us.anthropic.claude-sonnet-5-5-v1:0"),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn test_model_metadata_prefers_exact_version_spelling() {
+        let metadata = model_metadata_with_costs(&[
+            ("claude-opus-5.5", 1.0),
+            ("claude-opus-5-5", 2.0),
+            ("claude-opus-5*", 3.0),
+        ]);
+        assert_eq!(input_cost(&metadata, "claude-opus-5.5"), Some(1.0));
+        assert_eq!(input_cost(&metadata, "claude-opus-5-5"), Some(2.0));
+
+        // An exact match on the other spelling wins over a glob match.
+        let metadata =
+            model_metadata_with_costs(&[("claude-opus-5-5", 2.0), ("claude-opus-5*", 3.0)]);
+        assert_eq!(input_cost(&metadata, "claude-opus-5.5"), Some(2.0));
+    }
+
+    #[test]
+    fn test_version_separator_alias() {
+        let alias =
+            |id| version_separator_alias(id).map(|a| String::from_utf8(a.to_vec()).unwrap());
+        assert_eq!(alias("claude-opus-5.5").as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            alias("claude-3-5-haiku").as_deref(),
+            Some("claude-3.5-haiku")
+        );
+        assert_eq!(alias("gpt-4.1-mini").as_deref(), Some("gpt-4-1-mini"));
+        assert_eq!(alias("gpt-4o"), None);
+        assert_eq!(alias("gpt4-21-04"), None);
+        assert_eq!(alias("5-5").as_deref(), Some("5.5"));
+        assert_eq!(alias(""), None);
     }
 
     #[test]
