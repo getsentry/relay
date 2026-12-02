@@ -54,7 +54,7 @@ mod logs {
             .with_type(LogsIntegration::HerokuLogDrain)
             .with_header_opt(MSG_COUNT, header(MSG_COUNT))
             .with_header_opt(DRAIN_TOKEN, header(DRAIN_TOKEN))
-            .with_required_feature(Feature::HerokuLogDrainEndpoint)
+            .with_required_feature(Feature::OurLogsIngestion)
             .build();
 
         common::handle_envelope(&state, envelope)

@@ -10,6 +10,7 @@ pub const GRADUATED_FEATURE_FLAGS: &[Feature] = &[
     Feature::DeprecatedProfiling,
     Feature::DeprecatedOtelTracesEndpoint,
     Feature::DeprecatedOtelLogsEndpoint,
+    Feature::DeprecatedHerokuLogDrainEndpoint,
     Feature::DeprecatedExtractSpansFromEvent,
     Feature::DeprecatedStandaloneSpanIngestion,
     Feature::DeprecatedSpanV2ExperimentalProcessing,
@@ -33,11 +34,6 @@ pub enum Feature {
     /// Serialized as `organizations:session-replay-video-disabled`.
     #[serde(rename = "organizations:session-replay-video-disabled")]
     SessionReplayVideoDisabled,
-    /// Enable Heroku log drain ingestion via the `/integration/heroku/logs` endpoint.
-    ///
-    /// Serialized as `organizations:relay-heroku-log-drain-endpoint`.
-    #[serde(rename = "organizations:relay-heroku-log-drain-endpoint")]
-    HerokuLogDrainEndpoint,
     /// Enable playstation crash dump ingestion via the `/playstation/` endpoint.
     ///
     /// Serialized as `organizations:relay-playstation-ingestion`.
@@ -149,6 +145,12 @@ pub enum Feature {
     #[doc(hidden)]
     #[serde(rename = "organizations:relay-otel-logs-endpoint")]
     DeprecatedOtelLogsEndpoint,
+    /// Enable Heroku log drain ingestion via the `/integration/heroku/logs` endpoint.
+    ///
+    /// This feature has graduated and is hard-coded for external Relays.
+    #[doc(hidden)]
+    #[serde(rename = "organizations:relay-heroku-log-drain-endpoint")]
+    DeprecatedHerokuLogDrainEndpoint,
     /// Enable standalone span ingestion.
     ///
     /// Serialized as `organizations:standalone-span-ingestion`.

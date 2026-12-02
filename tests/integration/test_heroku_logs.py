@@ -144,11 +144,9 @@ def expected_items():
 def heroku_project(mini_sentry, features=True):
     project_id = 42
     project_config = mini_sentry.add_full_project_config(project_id)
-    project_config["config"]["features"] = ["organizations:ourlogs-ingestion"]
-    if features:
-        project_config["config"]["features"].append(
-            "organizations:relay-heroku-log-drain-endpoint"
-        )
+    project_config["config"]["features"] = (
+        ["organizations:ourlogs-ingestion"] if features else []
+    )
     return project_id
 
 
@@ -176,7 +174,7 @@ def test_heroku_logs(mini_sentry, relay, relay_with_processing, items_consumer):
 
 
 def test_heroku_logs_requires_feature(mini_sentry, relay):
-    """Without the feature flag, no logs are ingested."""
+    """Without log ingestion enabled, no logs are ingested."""
     project_id = heroku_project(mini_sentry, features=False)
     payload = logplex_payload(*heroku_messages())
 
