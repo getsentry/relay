@@ -704,7 +704,7 @@ pub struct GroupBy {
 }
 
 /// The kinds of dimensions that can be applied to a given quota.
-#[derive(Copy, Clone, Debug, Deserialize, Serialize, Eq, PartialEq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Dimension {
     /// The environment used for an monitor check-in.
@@ -716,8 +716,8 @@ pub enum Dimension {
     /// An unknown dimension.
     ///
     /// Quotas with unknown dimensions are not applied.
-    #[serde(other)]
-    Unknown,
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl fmt::Display for Dimension {
@@ -725,7 +725,7 @@ impl fmt::Display for Dimension {
         match self {
             Dimension::CheckInEnvironment => f.write_str("check_in.environment"),
             Dimension::CheckInSlug => f.write_str("check_in.slug"),
-            Dimension::Unknown => f.write_str("unknown"),
+            Dimension::Unknown(unk) => f.write_str(&format!("unknown: {unk}")),
         }
     }
 }
@@ -749,7 +749,7 @@ impl Quota {
             }
 
             for dim in group_by.dimensions.iter() {
-                if *dim == Dimension::Unknown {
+                if matches!(*dim, Dimension::Unknown(_)) {
                     return false;
                 }
             }
@@ -1375,8 +1375,11 @@ mod tests {
             key_id: Some(17),
         };
 
-        let owned_dims: Option<Vec<_>> =
-            dimensions.map(|dims| dims.iter().map(|(d, v)| (*d, (*v).to_owned())).collect());
+        let owned_dims: Option<Vec<_>> = dimensions.map(|dims| {
+            dims.iter()
+                .map(|(d, v)| (d.clone(), (*v).to_owned()))
+                .collect()
+        });
 
         match owned_dims {
             None => scoping.item(DataCategory::Monitor),
@@ -1406,7 +1409,11 @@ mod tests {
         let quota = dimensioned_quota(
             GroupBy {
                 max_cardinality: 999,
-                dimensions: BTreeSet::from([Dimension::CheckInSlug, Dimension::Unknown]).into(),
+                dimensions: BTreeSet::from([
+                    Dimension::CheckInSlug,
+                    Dimension::Unknown("foo".to_owned()),
+                ])
+                .into(),
             }
             .into(),
         );
@@ -1604,6 +1611,26 @@ mod tests {
     }
 
     #[test]
+    fn test_json_parse_quota_unknown_round_trip() {
+        let json = r#"{
+            "id": "o",
+            "limit": 4711,
+            "window": 42,
+            "groupBy": {
+                "maxCardinality": 999,
+                "dimensions": ["somethingNew", "checkInSlug", "somethingElseNew"]
+            }
+        }"#;
+
+        let quota = serde_json::from_str::<Quota>(json).expect("parse quota");
+
+        let out_json = serde_json::to_string(&quota).unwrap();
+        let expected_json = r#"{"id":"o","categories":[],"scope":"organization","limit":4711,"window":42,"namespace":null,"groupBy":{"maxCardinality":999,"dimensions":["checkInSlug","somethingElseNew","somethingNew"]}}"#;
+
+        assert_eq!(expected_json, out_json);
+    }
+
+    #[test]
     fn test_parse_quota_dimensions_unknown() {
         let json = r#"{
             "id": "o",
@@ -1631,7 +1658,7 @@ mod tests {
             maxCardinality: 999,
             dimensions: [
               checkInSlug,
-              unknown,
+              "somethingNew",
             ],
           )),
         )

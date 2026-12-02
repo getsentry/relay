@@ -1863,7 +1863,7 @@ mod tests {
     fn monitor_scoping(dimensions: &[(Dimension, &str)]) -> ItemScoping {
         let mut owned_dims: Vec<_> = dimensions
             .iter()
-            .map(|(d, v)| (*d, (*v).to_owned()))
+            .map(|(d, v)| (d.clone(), (*v).to_owned()))
             .collect();
         ItemScoping {
             category: DataCategory::Monitor,
@@ -1935,7 +1935,7 @@ mod tests {
                     reason_code: Some(ReasonCode::new("get_lost")),
                     retry_after: rate_limits[0].retry_after,
                     namespaces: smallvec![],
-                    dimensions: DimensionMap::from(*dims),
+                    dimensions: DimensionMap::from(dims.clone()),
                 }],
                 "second check for {dims:?}"
             );

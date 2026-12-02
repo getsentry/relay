@@ -219,7 +219,7 @@ impl RateLimit {
             group_by
                 .dimensions
                 .iter()
-                .filter_map(|dim| Some((*dim, scoping.dimensions.get(dim)?.value.clone())))
+                .filter_map(|dim| Some((dim.clone(), scoping.dimensions.get(dim)?.value.clone())))
                 .collect()
         } else {
             DimensionMap::default()
@@ -341,7 +341,7 @@ impl RateLimits {
         };
 
         self.dimension_sets
-            .insert(dimensions.keys().copied().collect());
+            .insert(dimensions.keys().cloned().collect());
 
         let dims = self.limits.entry(rate_limit_key).or_default();
 
