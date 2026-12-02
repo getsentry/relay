@@ -105,7 +105,7 @@
 <a href=#105 id=105 data-nosnippet>105</a><span class="doccomment">/// Returns the final type name from a path in format `path::to::Type`.
 <a href=#106 id=106 data-nosnippet>106</a></span><span class="kw">fn </span>get_path_type(<span class="kw-2">mut </span>path: syn::Path) -&gt; <span class="prelude-ty">Option</span>&lt;syn::Ident&gt; {
 <a href=#107 id=107 data-nosnippet>107</a>    <span class="kw">let </span>last_segment = path.segments.pop()<span class="question-mark">?</span>;
-<a href=#108 id=108 data-nosnippet>108</a>    <span class="prelude-val">Some</span>(last_segment.into_value().ident)
+<a href=#108 id=108 data-nosnippet>108</a>    <span class="prelude-val">Some</span>(last_segment.ident)
 <a href=#109 id=109 data-nosnippet>109</a>}
 <a href=#110 id=110 data-nosnippet>110</a>
 <a href=#111 id=111 data-nosnippet>111</a><span class="doccomment">/// Returns the variant name and string value of a match arm in format `Type::Variant =&gt; "value"`.
@@ -126,7 +126,7 @@
 <a href=#126 id=126 data-nosnippet>126</a>
 <a href=#127 id=127 data-nosnippet>127</a><span class="doccomment">/// Returns the metric type of a trait implementation.
 <a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">fn </span>get_metric_type(imp: <span class="kw-2">&amp;mut </span>syn::ItemImpl) -&gt; <span class="prelude-ty">Option</span>&lt;MetricType&gt; {
-<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">let </span>(<span class="kw">_</span>, path, <span class="kw">_</span>) = imp.trait_.take()<span class="question-mark">?</span>;
+<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">let </span>(path, <span class="kw">_</span>) = imp.trait_.take()<span class="question-mark">?</span>;
 <a href=#130 id=130 data-nosnippet>130</a>    <span class="kw">let </span>trait_name = get_path_type(path)<span class="question-mark">?</span>;
 <a href=#131 id=131 data-nosnippet>131</a>
 <a href=#132 id=132 data-nosnippet>132</a>    <span class="kw">if </span>trait_name == <span class="string">"TimerMetric" </span>{
