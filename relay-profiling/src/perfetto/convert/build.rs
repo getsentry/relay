@@ -12,6 +12,19 @@ use crate::perfetto::proto;
 use crate::sample::Frame;
 use crate::sample::v2::{FrameId, StackId};
 
+impl proto::Mapping {
+    /// Runtime address corresponding to offset zero in the mapped ELF.
+    fn image_start(&self) -> Option<u64> {
+        // For a library embedded in an APK, both offsets include the APK prefix.
+        // Android 10 does not report exact_offset; keep the mapping start then.
+        let offset = match self.exact_offset {
+            Some(exact) => exact.checked_sub(self.start_offset.unwrap_or(0))?,
+            None => 0,
+        };
+        self.start?.checked_sub(offset)
+    }
+}
+
 #[derive(Debug)]
 pub struct Images {
     images: BudgetVec<DebugImage>,
@@ -38,7 +51,11 @@ impl Images {
             return Ok(());
         }
 
-        let image_addr = mapping.start.map(Addr);
+        let image_addr = mapping.image_start().map(Addr);
+        let image_size = mapping
+            .end
+            .zip(image_addr)
+            .map_or(0, |(end, base)| end.saturating_sub(base.0));
 
         // The closure is here to make sure the hash is always calculated from the same inputs.
         let do_hash = |code_file: Option<&str>, image: Option<Addr>| {
@@ -47,16 +64,18 @@ impl Images {
         };
 
         let hash = do_hash(Some(code_file), image_addr);
-        let already_exists = self
-            .image_index
-            .find(hash, |idx| {
-                self.images.get(*idx).is_some_and(|image| {
-                    let cf = image.code_file.as_ref().map(|cf| cf.as_str());
-                    cf.is_some_and(|cf| cf == code_file) && image.image_addr == image_addr
-                })
+        if let Some(&idx) = self.image_index.find(hash, |idx| {
+            self.images.get(*idx).is_some_and(|image| {
+                image
+                    .code_file
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() == code_file)
+                    && image.image_addr == image_addr
             })
-            .is_some();
-        if already_exists {
+        }) {
+            // Multiple segments may refer to the same loaded image, in any order.
+            let image = self.images.get_mut(idx).expect("indexed image exists");
+            image.image_size = image.image_size.max(image_size);
             return Ok(());
         }
 
@@ -67,10 +86,6 @@ impl Images {
             return Ok(());
         };
 
-        let image_size = mapping
-            .end
-            .unwrap_or(0)
-            .saturating_sub(mapping.start.unwrap_or(0));
         let image_vmaddr = mapping.load_bias.map(Addr);
 
         let idx = self.images.len();
@@ -122,10 +137,13 @@ impl Frames {
         pf: &proto::Frame,
         mapping: Option<&proto::Mapping>,
     ) -> Result<FrameId, ProfileError> {
-        let instruction_addr = {
-            let start = mapping.and_then(|m| m.start).unwrap_or(0);
-            pf.rel_pc.and_then(|rel_pc| rel_pc.checked_add(start))
-        };
+        let instruction_addr = pf.rel_pc.and_then(|pc| match mapping {
+            Some(m) if m.exact_offset.is_some() => {
+                let file_offset = pc.checked_sub(m.load_bias.unwrap_or(0))?;
+                m.image_start()?.checked_add(file_offset)
+            }
+            _ => pc.checked_add(mapping.and_then(|m| m.start).unwrap_or(0)),
+        });
         let fr = FrameRef::new(function_name, mapping_path, instruction_addr);
 
         // Make sure the hash is always calculated from the same inputs.

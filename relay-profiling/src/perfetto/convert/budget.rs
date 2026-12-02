@@ -113,6 +113,11 @@ pub struct BudgetVec<T> {
 }
 
 impl<T> BudgetVec<T> {
+    /// Mutate an existing element without increasing its memory usage.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.inner.get_mut(index)
+    }
+
     /// Returns the inner [`Vec`].
     pub fn into_inner(self) -> Vec<T> {
         self.inner
