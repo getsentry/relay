@@ -25,6 +25,7 @@
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
  - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
+- Match AI model costs across dotted and dashed version spellings, such as `claude-opus-5.5` and `claude-opus-5-5`. ([#6808](https://github.com/getsentry/relay/pull/6808))
 
 **Internal**:
 
