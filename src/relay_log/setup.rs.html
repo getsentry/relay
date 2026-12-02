@@ -317,7 +317,7 @@
 <a href=#317 id=317 data-nosnippet>317</a>        <span class="comment">// Captures spans at or above INFO as transactions and spans, sends events at or above
 <a href=#318 id=318 data-nosnippet>318</a>        // INFO as logs instead of breadcrumbs, and additionally converts warnings into events.
 <a href=#319 id=319 data-nosnippet>319</a>        </span>.with(SpanLayer::new().with_filter(LevelFilter::INFO))
-<a href=#320 id=320 data-nosnippet>320</a>        .with(ErrorLayer::new().with_filter(LevelFilter::WARN))
+<a href=#320 id=320 data-nosnippet>320</a>        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
 <a href=#321 id=321 data-nosnippet>321</a>        .with(LogLayer::new().with_filter(LevelFilter::INFO))
 <a href=#322 id=322 data-nosnippet>322</a>        .with(<span class="kw">match </span>env::var(EnvFilter::DEFAULT_ENV) {
 <a href=#323 id=323 data-nosnippet>323</a>            <span class="prelude-val">Ok</span>(value) =&gt; EnvFilter::new(value),
