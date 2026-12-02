@@ -132,6 +132,10 @@ impl MinimalProfile {
 }
 
 impl relay_filter::Filterable for MinimalProfile {
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
+
     fn release(&self) -> Option<&str> {
         self.release.as_deref()
     }

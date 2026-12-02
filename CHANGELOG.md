@@ -11,6 +11,7 @@
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
 - Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
+- Resolve `<namespace>.client_ip`, e.g. `log.client_ip` or `span.client_ip`, in generic inbound filters, to match the client IP for the item types of one namespace only. ([#0](https://github.com/getsentry/relay/pull/0))
 
 **Bug Fixes**:
 

@@ -7,7 +7,9 @@
 use std::iter::FusedIterator;
 use std::net::IpAddr;
 
-use crate::{FilterStatKey, GenericFilterConfig, GenericFiltersConfig, GenericFiltersMap};
+use crate::{
+    FilterStatKey, Filterable, GenericFilterConfig, GenericFiltersConfig, GenericFiltersMap,
+};
 
 use relay_protocol::{Getter, GetterIter, RuleCondition, Val};
 
@@ -16,21 +18,36 @@ use relay_protocol::{Getter, GetterIter, RuleCondition, Val};
 /// This is the same address the `clientIps` filter uses, not the user IP stored in the item.
 const CLIENT_IP_PATH: &str = "envelope.client_ip";
 
+/// Last segment of the path under which conditions read the same IP address for the item
+/// types of one namespace only, e.g. `log.client_ip`. See [`Filterable::namespace`].
+const CLIENT_IP_FIELD: &str = "client_ip";
+
 /// An item together with the envelope data that conditions can reference.
 ///
-/// Fields of the item resolve through its own [`Getter`]. [`CLIENT_IP_PATH`] resolves to the
-/// client IP of the envelope, which no item type carries itself.
+/// Fields of the item resolve through its own [`Getter`]. The client IP of the envelope,
+/// which no item type carries itself, resolves under [`CLIENT_IP_PATH`] for every item and
+/// under `<namespace>.client_ip` for the items of that namespace.
 struct WithClientIp<'a, F> {
     item: &'a F,
     client_ip: Option<IpAddr>,
 }
 
-impl<F: Getter> Getter for WithClientIp<'_, F> {
+impl<F: Filterable + Getter> WithClientIp<'_, F> {
+    fn reads_client_ip(&self, path: &str) -> bool {
+        path == CLIENT_IP_PATH
+            || path
+                .strip_suffix(CLIENT_IP_FIELD)
+                .and_then(|prefix| prefix.strip_suffix('.'))
+                .is_some_and(|namespace| namespace == self.item.namespace())
+    }
+}
+
+impl<F: Filterable + Getter> Getter for WithClientIp<'_, F> {
     fn get_value(&self, path: &str) -> Option<Val<'_>> {
-        match path {
-            CLIENT_IP_PATH => self.client_ip.map(Val::IpAddr),
-            other => self.item.get_value(other),
+        if self.reads_client_ip(path) {
+            return self.client_ip.map(Val::IpAddr);
         }
+        self.item.get_value(path)
     }
 
     fn get_iter(&self, path: &str) -> Option<GetterIter<'_>> {
@@ -65,9 +82,10 @@ fn matches<F: Getter>(item: &F, condition: Option<&RuleCondition>) -> bool {
 /// to make such a generic filter apply to non-Event types, make sure that the [`Getter`] implementation
 /// for that type maps `"event.some_field"` to the corresponding field on that type.
 ///
-/// Conditions can also read `envelope.client_ip`, the IP address of the client that sent the
-/// envelope, for every item type.
-pub(crate) fn should_filter<F: Getter>(
+/// Conditions can also read the IP address of the client that sent the envelope: as
+/// `envelope.client_ip` for every item type, and as `<namespace>.client_ip`, e.g.
+/// `log.client_ip`, for the item types of that namespace only.
+pub(crate) fn should_filter<F: Filterable + Getter>(
     item: &F,
     client_ip: Option<IpAddr>,
     project_filters: &GenericFiltersConfig,
@@ -210,7 +228,9 @@ mod tests {
 
     use super::*;
 
-    use relay_event_schema::protocol::{Event, LenientString, SessionAggregates, SessionUpdate};
+    use relay_event_schema::protocol::{
+        Event, LenientString, OurLog, SessionAggregates, SessionUpdate, SpanV2, TraceMetric,
+    };
     use relay_protocol::{Annotated, FromValue as _};
 
     fn mock_filters() -> GenericFiltersMap {
@@ -406,6 +426,66 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(should_filter(&event, client_ip, &config, None), Ok(()));
+    }
+
+    #[test]
+    fn test_namespaced_client_ip_matches_only_its_item_types() {
+        let filter = |path: &str| GenericFiltersConfig {
+            version: 1,
+            filters: vec![GenericFilterConfig {
+                id: "blockedIps".to_owned(),
+                is_enabled: true,
+                condition: Some(RuleCondition::cidr(path, "10.0.0.0/8")),
+            }]
+            .into(),
+        };
+
+        let client_ip = Some("10.1.2.3".parse().unwrap());
+        let filtered = Err(FilterStatKey::GenericFilter("blockedIps".to_owned()));
+
+        let config = filter("log.client_ip");
+        assert_eq!(
+            should_filter(&OurLog::default(), client_ip, &config, None),
+            filtered
+        );
+        assert_eq!(
+            should_filter(&OurLog::default(), None, &config, None),
+            Ok(())
+        );
+        assert_eq!(
+            should_filter(&SpanV2::default(), client_ip, &config, None),
+            Ok(())
+        );
+        assert_eq!(
+            should_filter(&TraceMetric::default(), client_ip, &config, None),
+            Ok(())
+        );
+        assert_eq!(
+            should_filter(&Event::default(), client_ip, &config, None),
+            Ok(())
+        );
+
+        let config = filter("event.client_ip");
+        assert_eq!(
+            should_filter(&Event::default(), client_ip, &config, None),
+            filtered
+        );
+        assert_eq!(
+            should_filter(&OurLog::default(), client_ip, &config, None),
+            Ok(())
+        );
+
+        let config = filter("span.client_ip");
+        assert_eq!(
+            should_filter(&SpanV2::default(), client_ip, &config, None),
+            filtered
+        );
+
+        let config = filter("trace_metric.client_ip");
+        assert_eq!(
+            should_filter(&TraceMetric::default(), client_ip, &config, None),
+            filtered
+        );
     }
 
     fn empty_filter() -> GenericFiltersConfig {

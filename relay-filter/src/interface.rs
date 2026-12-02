@@ -34,6 +34,13 @@ impl<'a> UserAgent<'a> {
 
 /// A data item to which filters can be applied.
 pub trait Filterable {
+    /// The first segment of the paths that the item's [`Getter`](relay_protocol::Getter)
+    /// resolves, e.g. `event` for `event.release`.
+    ///
+    /// Generic filters resolve `<namespace>.client_ip` to the client IP of the envelope, so
+    /// a condition on it matches only the item types of that namespace.
+    fn namespace(&self) -> &'static str;
+
     /// The CSP report contained in the item. Only for CSP reports.
     fn csp(&self) -> Option<&Csp> {
         None
@@ -86,6 +93,10 @@ pub trait Filterable {
 }
 
 impl Filterable for Event {
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
+
     fn csp(&self) -> Option<&Csp> {
         if self.ty.value() != Some(&EventType::Csp) {
             return None;
@@ -139,6 +150,10 @@ impl Filterable for Event {
 }
 
 impl Filterable for Replay {
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         let user = self.user.value()?;
         Some(user.ip_address.value()?.as_ref())
@@ -170,6 +185,10 @@ impl Filterable for Replay {
 }
 
 impl Filterable for Span {
+    fn namespace(&self) -> &'static str {
+        "span"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.data.value()?.get_str(CLIENT__ADDRESS)
     }
@@ -197,6 +216,10 @@ impl Filterable for Span {
 }
 
 impl Filterable for SessionUpdate {
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
@@ -217,6 +240,10 @@ impl Filterable for SessionUpdate {
 }
 
 impl Filterable for SessionAggregates {
+    fn namespace(&self) -> &'static str {
+        "event"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
@@ -237,8 +264,12 @@ impl Filterable for SessionAggregates {
 }
 
 macro_rules! impl_for_attributes {
-    ($ty:ty) => {
+    ($ty:ty, $namespace:literal) => {
         impl Filterable for $ty {
+            fn namespace(&self) -> &'static str {
+                $namespace
+            }
+
             fn ip_addr(&self) -> Option<&str> {
                 let attributes = self.attributes.value()?;
 
@@ -290,9 +321,9 @@ macro_rules! impl_for_attributes {
     };
 }
 
-impl_for_attributes!(SpanV2);
-impl_for_attributes!(OurLog);
-impl_for_attributes!(TraceMetric);
+impl_for_attributes!(SpanV2, "span");
+impl_for_attributes!(OurLog, "log");
+impl_for_attributes!(TraceMetric, "trace_metric");
 
 fn user_agent_from_attributes(attributes: &relay_protocol::Annotated<Attributes>) -> UserAgent<'_> {
     let parsed = (|| {
