@@ -45,7 +45,7 @@ impl GeoIpLookup {
     /// Returns `None` for an [`Self::empty`] database.
     pub fn build_epoch(&self) -> Option<UnixTimestamp> {
         let reader = self.0.as_ref()?;
-        Some(UnixTimestamp::from_secs(reader.metadata.build_epoch))
+        Some(UnixTimestamp::from_secs(reader.metadata().build_epoch))
     }
 
     /// Looks up an IP address.
