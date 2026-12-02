@@ -317,7 +317,7 @@ pub unsafe fn init(config: &LogConfig, sentry: &SentryConfig) {
         // Captures spans at or above INFO as transactions and spans, sends events at or above
         // INFO as logs instead of breadcrumbs, and additionally converts warnings into events.
         .with(SpanLayer::new().with_filter(LevelFilter::INFO))
-        .with(ErrorLayer::new().with_filter(LevelFilter::WARN))
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .with(LogLayer::new().with_filter(LevelFilter::INFO))
         .with(match env::var(EnvFilter::DEFAULT_ENV) {
             Ok(value) => EnvFilter::new(value),
