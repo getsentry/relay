@@ -247,7 +247,7 @@ def test_ourlog_extraction_with_sentry_logs(
             "span_id": "eee19b7ec3c1b174",
             "level": "info",
             "body": "Example log record",
-            # Unknown fields and their metadata must not reach storage.
+            # Retained top-level fields survive; unknown Attribute fields are removed.
             "retention_days": 666,
             "_meta": {
                 "retention_days": {"": {"err": ["invalid_data"]}},
@@ -329,6 +329,9 @@ def test_ourlog_extraction_with_sentry_logs(
         },
         {
             "attributes": {
+                "sentry._meta.fields.retention_days": {
+                    "stringValue": '{"meta":{"":{"err":["invalid_data"]}}}'
+                },
                 "sentry._meta.fields.attributes.broken_type": {
                     "stringValue": '{"meta":{"":{"err":["invalid_data"],"val":{"type":"not_a_real_type","value":"info"}}}}'
                 },
