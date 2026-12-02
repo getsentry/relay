@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 use relay_auth::RelayVersion;
 use relay_config::Config;
 use relay_event_schema::protocol::{AttributeType, AttributeValue, Attributes, RelayInfo};
@@ -9,19 +7,15 @@ use crate::constants::GIT_REVISION_SHORT;
 
 const SENTRY__RELAY__INGEST_PATH: &str = "sentry.relay.ingest_path";
 
-fn format_relay_ingest_path_prefix(version: &str, git_revision: Option<&str>) -> String {
-    match git_revision {
-        Some(revision) if !revision.is_empty() => format!("{version}@[{revision}]"),
-        _ => version.to_owned(),
-    }
-}
-
 fn format_relay_ingest_path_entry(
     version: &str,
     git_revision: Option<&str>,
     public_key: Option<&str>,
 ) -> String {
-    let prefix = format_relay_ingest_path_prefix(version, git_revision);
+    let prefix = match git_revision {
+        Some(revision) if !revision.is_empty() => format!("{version}@[{revision}]"),
+        _ => version.to_owned(),
+    };
     format!("{prefix}:{}", public_key.unwrap_or_default())
 }
 
@@ -34,18 +28,11 @@ fn relay_info_path_entry(relay_info: &RelayInfo) -> Option<String> {
 }
 
 fn current_relay_ingest_path_entry(config: &Config) -> String {
-    static PREFIX: OnceLock<String> = OnceLock::new();
-
-    let prefix = PREFIX.get_or_init(|| {
-        format_relay_ingest_path_prefix(&RelayVersion::current().to_string(), GIT_REVISION_SHORT)
-    });
-
-    format!(
-        "{prefix}:{}",
-        config
-            .public_key()
-            .map(|key| key.to_string())
-            .unwrap_or_default()
+    let public_key = config.public_key().map(|key| key.to_string());
+    format_relay_ingest_path_entry(
+        &RelayVersion::current().to_string(),
+        GIT_REVISION_SHORT,
+        public_key.as_deref(),
     )
 }
 
@@ -53,10 +40,7 @@ fn read_ingest_path_attribute(attributes: &Attributes) -> Option<Vec<String>> {
     match attributes.get_value(SENTRY__RELAY__INGEST_PATH)? {
         Value::Array(values) => values
             .iter()
-            .map(|value| match value.value()? {
-                Value::String(value) => Some(value.clone()),
-                _ => None,
-            })
+            .map(|value| Some(value.as_str()?.to_owned()))
             .collect(),
         _ => None,
     }
@@ -82,10 +66,8 @@ fn normalize_relay_ingest_path_with_base(
     base_path: Vec<String>,
     current_entry: &str,
 ) {
-    let mut ingest_path = attributes
-        .value()
-        .and_then(read_ingest_path_attribute)
-        .unwrap_or(base_path);
+    let attributes = attributes.get_or_insert_with(Default::default);
+    let mut ingest_path = read_ingest_path_attribute(attributes).unwrap_or(base_path);
 
     if ingest_path
         .last()
@@ -94,7 +76,6 @@ fn normalize_relay_ingest_path_with_base(
         ingest_path.push(current_entry.to_owned());
     }
 
-    let attributes = attributes.get_or_insert_with(Default::default);
     write_ingest_path_attribute(attributes, ingest_path);
 }
 
