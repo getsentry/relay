@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use relay_config::ByteSize;
 use relay_conventions::attributes::SENTRY__SEGMENT__ID;
 use relay_event_normalization::eap::{Ingress, Pipeline};
-use relay_event_normalization::{GeoIpLookup, RequiredMode, SchemaProcessor, eap};
+use relay_event_normalization::{
+    GeoIpLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
+};
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2};
 use relay_protocol::Annotated;
@@ -26,6 +29,7 @@ use crate::services::outcome::DiscardReason;
 pub fn expand(
     spans: Managed<SerializedSpans>,
     max_ops: usize,
+    max_spans_bytes: ByteSize,
 ) -> Result<Managed<ExpandedSpans>, Rejected<Error>> {
     spans.try_map(|spans, records| {
         let SerializedSpans {
@@ -50,7 +54,9 @@ pub fn expand(
         let (settings, spans) = match items {
             SpanItems::Container(item) => expand_span_container(&item, max_ops)?,
             SpanItems::Legacy(items) => expand_legacy_spans(items, records),
-            SpanItems::Integration(item) => spans::integrations::expand(records, &[item]),
+            SpanItems::Integration(item) => {
+                spans::integrations::expand(records, &[item], max_ops, max_spans_bytes)
+            }
             SpanItems::None => (Default::default(), Vec::new()),
         };
 
@@ -307,6 +313,11 @@ fn normalize_span(
         );
         eap::normalize_pipeline_attributes(&mut span.attributes, ingress, Some(&Pipeline::SpanV2));
     };
+
+    // Remove unknown / untrusted fields.
+    if ctx.is_processing() {
+        let _ = process_value(span, &mut RemoveOtherProcessor, ProcessingState::root());
+    }
 
     if let Annotated(None, meta) = span {
         relay_log::debug!("empty span: {meta:?}");

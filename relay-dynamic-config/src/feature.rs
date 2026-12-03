@@ -101,16 +101,16 @@ pub enum Feature {
     /// Serialized as `projects:trace-attachment-processing`.
     #[serde(rename = "projects:trace-attachment-processing")]
     TraceAttachmentProcessing,
+    /// Enrich spans and errors with ASN data from the client IP address.
+    ///
+    /// Serialized as `projects:relay-client-asn-lookup`.
+    #[serde(rename = "projects:relay-client-asn-lookup")]
+    ClientAsnLookup,
     /// Upload non-prosperodmp playstation attachments via the upload endpoint.
     ///
     /// Serialized as `projects:relay-playstation-uploads`.
     #[serde(rename = "projects:relay-playstation-uploads")]
     PlaystationUploads,
-    /// Enable Nintendo event rewrite.
-    ///
-    /// Serialized as `projects:relay-nintendo-event-rewrite`.
-    #[serde(rename = "projects:relay-nintendo-event-rewrite")]
-    NintendoEventRewrite,
     /// Add a stack trace from the Unreal crash context to crashes without a minidump.
     ///
     /// Serialized as `projects:relay-unreal-crash-context-stacktrace`.

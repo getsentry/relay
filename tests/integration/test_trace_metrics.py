@@ -99,7 +99,7 @@ def test_trace_metric_multiple_containers_not_allowed(
         # If an external Relay/Client makes modifications, sizes can change,
         # this is fuzzy due to slight changes in sizes due to added timestamps
         # and may need to be adjusted when changing normalization.
-        ("managed", 222),
+        ("managed", 172),
     ],
 )
 def test_trace_metric_extraction(
@@ -179,14 +179,6 @@ def test_trace_metric_extraction(
                     precision="us",
                 )
             },
-            "sentry.observed_timestamp_nanos": {
-                "stringValue": time_within_delta(
-                    start,
-                    delta=timedelta(seconds=2),
-                    expect_resolution="ns",
-                    precision="us",
-                )
-            },
             "sentry.payload_size_bytes": {
                 # This is the size of the payload as sent, i.e. before normalization
                 "intValue": f"{expected_byte_size}",
@@ -199,8 +191,6 @@ def test_trace_metric_extraction(
             "sentry._internal.cooccuring.name.http.request.duration_seconds": {
                 "boolValue": True
             },
-            "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
-            "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
         },
         "clientSampleRate": 0.25,
         "downsampledRetentionDays": 390,
@@ -406,16 +396,8 @@ def test_trace_metric_pii_scrubbing(
                     precision="us",
                 )
             },
-            "sentry.observed_timestamp_nanos": {
-                "stringValue": time_within_delta(
-                    start,
-                    delta=timedelta(seconds=2),
-                    expect_resolution="ns",
-                    precision="us",
-                )
-            },
             "sentry.payload_size_bytes": {
-                "intValue": "99",
+                "intValue": "49",
             },
             "safe.attribute": {"stringValue": "keep this"},
             "user.ip": {"stringValue": ""},
@@ -423,7 +405,6 @@ def test_trace_metric_pii_scrubbing(
                 "stringValue": '{"meta":{"value":{"":{"rem":[["strip_ips","x",0,0]],"len":11}}}}'
             },
             "sentry._internal.cooccuring.name.test.metric": {"boolValue": True},
-            "sentry._internal.cooccuring.type.counter": {"boolValue": True},
         },
         "clientSampleRate": 1.0,
         "downsampledRetentionDays": 90,
@@ -444,7 +425,7 @@ def test_trace_metric_pii_scrubbing(
                 },
                 {
                     "dataCategory": DataCategory.TRACE_METRIC_BYTE,
-                    "quantity": "99",
+                    "quantity": "49",
                 },
             ],
             "keyId": "123",
@@ -496,10 +477,6 @@ def test_trace_metric_string_pii_scrubbing(
         "value": 1.0,
         "attributes": {
             "test_pii": {"type": "string", "value": expected_scrubbed},
-            "sentry.observed_timestamp_nanos": {
-                "type": "string",
-                "value": time_within(start, expect_resolution="ns"),
-            },
         },
         "__header": {"byte_size": matches_any()},
         "_meta": {
@@ -571,10 +548,6 @@ def test_trace_metric_default_pii_scrubbing_attributes(
         "value": 1.0,
         "attributes": {
             attribute_key: {"type": "string", "value": expected_value},
-            "sentry.observed_timestamp_nanos": {
-                "type": "string",
-                "value": time_within(start, expect_resolution="ns"),
-            },
         },
         "__header": {"byte_size": matches_any()},
     }
@@ -642,10 +615,6 @@ def test_trace_metric_default_pii_scrubbing_does_not_scrub_default_attributes(
         "value": 1.0,
         "attributes": {
             "custom_field": {"type": "string", "value": "[REDACTED]"},
-            "sentry.observed_timestamp_nanos": {
-                "type": "string",
-                "value": time_within(start, expect_resolution="ns"),
-            },
         },
         "__header": {"byte_size": matches_any()},
         "_meta": {
@@ -840,12 +809,6 @@ def test_time_sequence_shift(mini_sentry, relay_with_processing, items_consumer)
             "sentry._internal.cooccuring.name.http.request.duration": {
                 "boolValue": True,
             },
-            "sentry._internal.cooccuring.type.distribution": {
-                "boolValue": True,
-            },
-            "sentry._internal.cooccuring.unit.millisecond": {
-                "boolValue": True,
-            },
             "sentry._meta.fields.timestamp": {
                 "stringValue": '{"meta":{"":{"rem":[["timestamp.sequence","s"]]}}}',
             },
@@ -857,9 +820,6 @@ def test_time_sequence_shift(mini_sentry, relay_with_processing, items_consumer)
             },
             "sentry.metric_unit": {
                 "stringValue": "millisecond",
-            },
-            "sentry.observed_timestamp_nanos": {
-                "stringValue": time_within_delta(ts, expect_resolution="ns")
             },
             "sentry.payload_size_bytes": matches_any(),
             "sentry.span_id": {
@@ -997,10 +957,6 @@ def test_trace_metric_container_metadata(
                     },
                 },
             ),
-            "sentry.observed_timestamp_nanos": {
-                "type": "string",
-                "value": time_within(ts, expect_resolution="ns"),
-            },
         },
         "__header": matches_any(),
         "name": "test.metric",

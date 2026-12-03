@@ -284,13 +284,13 @@ def test_metrics_backdated(mini_sentry, relay):
     "metrics_partitions,expected_header",
     [
         # With no partitions defined, partition count is auto assigned.
-        (None, "15"),
+        (None, "46"),
         # With zero partitions defined, all the buckets will be forwarded to a single partition.
         (0, "0"),
         # With zero partitions defined, all the buckets will be forwarded to a single partition.
         (1, "0"),
         # With more than zero partitions defined, the buckets will be forwarded to one of the partitions.
-        (128, "79"),
+        (128, "46"),
     ],
 )
 def test_metrics_partition_key(mini_sentry, relay, metrics_partitions, expected_header):

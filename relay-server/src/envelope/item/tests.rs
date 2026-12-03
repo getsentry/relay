@@ -4,7 +4,6 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::constants::{NNSWITCH_DYING_MESSAGE_FILENAME, NNSWITCH_SENTRY_MAGIC};
 use crate::integrations::LogsIntegration;
 use crate::integrations::OtelFormat;
 use crate::managed::Counted;
@@ -213,18 +212,18 @@ fn test_item_quantities_preserve_order_and_zero_counts() {
         .data_mut()
         .set_payload(ContentType::TraceAttachment, "{}body");
     trace_attachment.set_meta_length(2);
-    let mut nintendo = AttachmentItem::new();
-    nintendo.set_attachment_type(AttachmentType::NintendoSwitchDyingMessage);
-    nintendo
+    let mut item_bundle = AttachmentItem::new();
+    item_bundle.set_attachment_type(AttachmentType::ItemBundle);
+    item_bundle
         .data_mut()
-        .set_payload(ContentType::OctetStream, "dying message");
+        .set_payload(ContentType::OctetStream, "item bundle");
     let mut misplaced = UserReportItem::new();
     misplaced.data_mut().set_test_header(
         crate::envelope::ItemHeaderKey::AttachmentType,
-        Some(AttachmentType::NintendoSwitchDyingMessage),
+        Some(AttachmentType::ItemBundle),
     );
     let cases: [(Item, Vec<_>); 11] = [
-        (nintendo.into(), vec![]),
+        (item_bundle.into(), vec![]),
         (misplaced.into(), vec![(DataCategory::UserReportV2, 1)]),
         (UnknownItem::new("future".into()).into(), vec![]),
         (attachment.into(), vec![]),
@@ -507,39 +506,5 @@ fn test_attachment_type_default_wire_headers() {
         assert_eq!(attachment.attachment_type(), expected, "{header}");
         assert_eq!(item.is_unknown(), unknown, "{header}");
         assert_eq!(serde_json::to_value(item.wire_headers()).unwrap(), header);
-    }
-}
-
-#[test]
-fn test_attachment_type_default_nintendo_detection() {
-    for (declared, expected) in [
-        (None, AttachmentType::NintendoSwitchDyingMessage),
-        (
-            Some("future.attachment"),
-            AttachmentType::NintendoSwitchDyingMessage,
-        ),
-        (Some("event.attachment"), AttachmentType::Attachment),
-    ] {
-        let mut attachment = AttachmentItem::new();
-        attachment.set_filename(NNSWITCH_DYING_MESSAGE_FILENAME);
-        attachment
-            .data_mut()
-            .set_payload_without_content_type(NNSWITCH_SENTRY_MAGIC);
-        attachment
-            .data_mut()
-            .set_test_header(ItemHeaderKey::AttachmentType, declared);
-        assert_eq!(attachment.attachment_type(), expected, "{declared:?}");
-    }
-
-    for (filename, payload) in [
-        (NNSWITCH_DYING_MESSAGE_FILENAME, &b"not a dying message"[..]),
-        ("ordinary.dat", NNSWITCH_SENTRY_MAGIC),
-    ] {
-        let mut attachment = AttachmentItem::new();
-        attachment.set_filename(filename);
-        attachment
-            .data_mut()
-            .set_payload_without_content_type(payload);
-        assert_eq!(attachment.attachment_type(), AttachmentType::Attachment);
     }
 }

@@ -53,6 +53,12 @@ pub const UPLOAD_MIN_CHUNK_SIZE: &str = "Upload-Min-Chunk-Size";
 /// Sentry-specific extension to the TUS upload protocol.
 pub const UPLOAD_MAX_CHUNK_SIZE: &str = "Upload-Max-Chunk-Size";
 
+/// Fall back to 10 GiB if there's no configured size.
+const DEFAULT_MAX_CHUNK_SIZE: usize = 10 * 1024 * 1024 * 1024;
+
+/// If the upstream does not specify a granularity, any chunk size is allowed.
+const DEFAULT_GRANULARITY: usize = 1;
+
 pub fn route_post(config: &ConfigSnapshot) -> MethodRouter<ServiceState> {
     post(handle_post)
         .route_layer(RequestBodyLimitLayer::new(config.max_upload_size()))
@@ -270,22 +276,23 @@ async fn handle_post(
 
     // Communicate desired chunk size to the client, if set.
     let global_config = state.global_config_handle().current().unwrap_or_default();
-    let upload_max_chunk_size = global_config.options.upload_max_chunk_size;
-    if upload_max_chunk_size > 0 {
-        response
-            .headers_mut()
-            .insert(UPLOAD_MAX_CHUNK_SIZE, upload_max_chunk_size.into());
-    }
-    if let Some(granularity) = granularity {
-        response
-            .headers_mut()
-            .insert(UPLOAD_CHUNK_GRANULARITY, granularity.into());
-        // For now the UPLOAD_MIN_CHUNK_SIZE is the same as the granularity but in the future we
-        // might want to increase that.
-        response
-            .headers_mut()
-            .insert(UPLOAD_MIN_CHUNK_SIZE, granularity.into());
-    }
+    let upload_max_chunk_size = match global_config.options.upload_max_chunk_size {
+        0 => DEFAULT_MAX_CHUNK_SIZE,
+        other => other,
+    };
+    response
+        .headers_mut()
+        .insert(UPLOAD_MAX_CHUNK_SIZE, upload_max_chunk_size.into());
+
+    let granularity = granularity.unwrap_or(DEFAULT_GRANULARITY);
+    response
+        .headers_mut()
+        .insert(UPLOAD_CHUNK_GRANULARITY, granularity.into());
+    // For now the UPLOAD_MIN_CHUNK_SIZE is the same as the granularity but in the future we
+    // might want to increase that.
+    response
+        .headers_mut()
+        .insert(UPLOAD_MIN_CHUNK_SIZE, granularity.into());
 
     Ok(response)
 }

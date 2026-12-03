@@ -35,6 +35,16 @@ paths = ["**/*.rs"]
 type = "pull_request"
 actions = ["opened", "synchronize", "reopened"]
 
+# Relay best practices from develop.sentry.dev, as a local skill.
+[[skills]]
+name = "relay-best-practices"
+incremental = true
+paths = ["**/*.rs"]
+
+[[skills.triggers]]
+type = "pull_request"
+actions = ["opened", "synchronize", "reopened"]
+
 # Relay feature flag conventions for the `Feature` enum, from .agents/skills/.
 [[skills]]
 name = "relay-feature-flags"

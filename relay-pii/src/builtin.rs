@@ -43,6 +43,7 @@ declare_builtin_rules! {
                 "@urlauth".into(),
                 "@userpath".into(),
                 "@bearer".into(),
+                "@jwt".into(),
                 "@password".into(),
                 "@usssn".into(),
             ],
@@ -50,7 +51,7 @@ declare_builtin_rules! {
         }),
         redaction: Redaction::Default,
     };
-    // legacy data scrubbing equivalent. Note
+    // legacy data scrubbing equivalent
     "@common:filter" => RuleSpec {
         ty: RuleType::Multiple(MultipleRule {
             rules: vec![
@@ -60,6 +61,7 @@ declare_builtin_rules! {
                 "@urlauth:legacy".into(),
                 "@userpath:filter".into(),
                 "@bearer:filter".into(),
+                "@jwt:filter".into(),
                 "@password:filter".into(),
                 "@usssn:filter".into(),
             ],
@@ -118,6 +120,33 @@ declare_builtin_rules! {
         redaction: Redaction::Remove,
     };
 
+    // jwt
+    "@jwt" => rule_alias!("@jwt:replace");
+    "@jwt:replace" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[jwt]".into(),
+        }),
+    };
+    "@jwt:filter" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[Filtered]".into(),
+        }),
+    };
+    "@jwt:hash" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Hash,
+    };
+    "@jwt:mask" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Mask,
+    };
+    "@jwt:remove" => RuleSpec {
+        ty: RuleType::Jwt,
+        redaction: Redaction::Remove,
+    };
+
     // ip rules
     "@ip" => rule_alias!("@ip:replace");
     "@ip:replace" => RuleSpec {
@@ -153,7 +182,7 @@ declare_builtin_rules! {
     };
     "@imei:mask" => RuleSpec {
         ty: RuleType::Imei,
-        redaction: Redaction::Hash,
+        redaction: Redaction::Mask,
     };
     "@imei:remove" => RuleSpec {
         ty: RuleType::Imei,
@@ -1177,6 +1206,56 @@ mod tests {
     }
 
     #[test]
+    fn test_creditcard_after_decimal_point() {
+        let scrub = |input: &str| {
+            let config = PiiConfig {
+                applications: {
+                    let mut map = BTreeMap::new();
+                    map.insert(ValueType::String.into(), vec!["@creditcard".to_owned()]);
+                    map
+                },
+                ..PiiConfig::default()
+            };
+            let compiled = config.compiled();
+            let mut processor = PiiProcessor::new(compiled);
+            let mut root = Annotated::new(input.to_owned());
+            process_value(&mut root, &mut processor, &processing_state()).unwrap();
+            root.into_value().unwrap()
+        };
+
+        // Fractional digits of a number are not scrubbed.
+        assert_eq!(scrub("1.4111111111111111"), "1.4111111111111111");
+        assert_eq!(
+            scrub("score:1.5330946046173146"),
+            "score:1.5330946046173146"
+        );
+        assert_eq!(scrub("-0.4111111111111111"), "-0.4111111111111111");
+        // The integer part of a number is not scrubbed.
+        assert_eq!(scrub("4111111111111111.5"), "4111111111111111.5");
+        assert_eq!(scrub("4111111111111111."), "[creditcard].");
+        // Numbers directly after a word character are not scrubbed.
+        assert_eq!(scrub("x4111111111111111"), "x4111111111111111");
+        assert_eq!(scrub("_4111111111111111"), "_4111111111111111");
+        // A dot that is not a decimal point does not prevent scrubbing.
+        assert_eq!(scrub("a.4111111111111111"), "a.[creditcard]");
+        assert_eq!(scrub("no.4111111111111111"), "no.[creditcard]");
+        assert_eq!(scrub(".4111111111111111"), ".[creditcard]");
+        assert_eq!(scrub("..4111111111111111"), "..[creditcard]");
+        // The character before the number is kept.
+        assert_eq!(scrub("x 4111111111111111"), "x [creditcard]");
+        assert_eq!(scrub("4111111111111111"), "[creditcard]");
+        assert_eq!(scrub("(4111111111111111)"), "([creditcard])");
+        assert_eq!(
+            scrub("a 4111111111111111 4111111111111111"),
+            "a [creditcard] [creditcard]"
+        );
+        assert_eq!(
+            scrub("4111-1111-1111-1111 and 378282246310005"),
+            "[creditcard] and [creditcard]"
+        );
+    }
+
+    #[test]
     fn test_creditcard() {
         assert_text_rule!(
             rule = "@creditcard";
@@ -1349,6 +1428,102 @@ HdmUCGvfKiF2CodxyLon1XkK8pX+Ap86MbJhluqK
             remarks = vec![
                 Remark::with_range(RemarkType::Pseudonymized, "@usssn:hash", (27, 67)),
             ];
+        );
+    }
+
+    #[test]
+    fn test_jwt() {
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:replace";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt:replace", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:filter";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token [Filtered] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt:filter", (6, 16)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:mask";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token ******************************************************** after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Masked, "@jwt:mask", (6, 62)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:hash";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token FBF694D62483D116F6B033CADA590FECADFAEBEE after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Pseudonymized, "@jwt:hash", (6, 46)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt:remove";
+            input = "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after";
+            output = "token  after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Removed, "@jwt:remove", (6, 6)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "token eyJhbGciOiJub25lIn0.e30. after";
+            output = "token [jwt] after";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@jwt";
+            input = "prefs=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4;";
+            output = "prefs=[jwt];";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@jwt", (6, 11)),
+            ];
+        );
+    }
+
+    #[test]
+    fn test_jwt_not_applied() {
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyes.eyebrows.nose";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9 eyJzdWIiOiI0MiJ9 SflKxwRJSMeKKF2QT4";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "obj.keyJson.data.items";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJh.config.items";
+        );
+        assert_rule_not_applied!(
+            rule = "@jwt";
+            input = "eyJhbGciOiJIUzI1NiJ9.e30x.SflKxwRJSMeKKF2QT4";
         );
     }
 

@@ -655,6 +655,10 @@ pub struct Limits {
     pub max_expanded_span_operations: usize,
     /// The maximum number of operations that can occur in a trace metric expansion.
     pub max_expanded_trace_metric_operations: usize,
+    /// The maximum size in bytes of spans that can result from a span expansion.
+    pub max_expanded_span_bytes: ByteSize,
+    /// The maximum total number of bytes that can result from a log expansion.
+    pub max_expanded_logs_size: ByteSize,
     /// The maximum payload size for a span.
     pub max_span_size: ByteSize,
     /// The maximum amount of standalone transaction spans per envelope.
@@ -702,6 +706,17 @@ pub struct Limits {
     ///
     /// By default, keep-alive is set to 5 seconds.
     pub keepalive_timeout: u64,
+    /// How long Relay waits for a request on an HTTP/1.1 connection, in seconds.
+    ///
+    /// Relay closes the connection if the request headers don't arrive in time. This also
+    /// applies to idle connections waiting for their next request.
+    ///
+    /// Behind a proxy like nginx, set this higher than the proxy's keep-alive timeout.
+    /// Otherwise Relay can close a connection just as the proxy sends a request on it,
+    /// and the client gets an error.
+    ///
+    /// Defaults to 5 seconds.
+    pub header_read_timeout: u64,
     /// Server idle timeout in seconds.
     ///
     /// The idle timeout limits the amount of time a connection is kept open without activity.
@@ -750,6 +765,8 @@ impl Default for Limits {
             max_expanded_log_operations: 3_000_000,
             max_expanded_span_operations: 3_000_000,
             max_expanded_trace_metric_operations: 3_000_000,
+            max_expanded_span_bytes: ByteSize::mebibytes(20),
+            max_expanded_logs_size: ByteSize::mebibytes(100),
             max_span_size: ByteSize::mebibytes(10),
             max_standalone_span_count: 25,
             max_container_size: ByteSize::mebibytes(12),
@@ -762,6 +779,7 @@ impl Default for Limits {
             query_timeout: 30,
             shutdown_timeout: 10,
             keepalive_timeout: 5,
+            header_read_timeout: 5,
             idle_timeout: None,
             max_connections: None,
             tcp_listen_backlog: 1024,
@@ -2653,6 +2671,16 @@ impl ConfigSnapshot {
             .max_expanded_trace_metric_operations
     }
 
+    /// Returns the maximum number of bytes than can be generated from a span expansion.
+    pub fn max_expanded_span_bytes(&self) -> ByteSize {
+        self.inner.values.limits.max_expanded_span_bytes
+    }
+
+    /// Returns the maximum number of bytes that can be generated from a log expansion.
+    pub fn max_expanded_logs_size(&self) -> ByteSize {
+        self.inner.values.limits.max_expanded_logs_size
+    }
+
     /// Returns the maximum payload size of a span in bytes.
     pub fn max_span_size(&self) -> usize {
         self.inner.values.limits.max_span_size.as_bytes()
@@ -2781,6 +2809,13 @@ impl ConfigSnapshot {
     /// By default keep alive is set to a 5 seconds.
     pub fn keepalive_timeout(&self) -> Duration {
         Duration::from_secs(self.inner.values.limits.keepalive_timeout)
+    }
+
+    /// Returns how long Relay waits for a request on an HTTP/1.1 connection.
+    ///
+    /// This also limits how long idle connections stay open.
+    pub fn header_read_timeout(&self) -> Duration {
+        Duration::from_secs(self.inner.values.limits.header_read_timeout)
     }
 
     /// Returns the server idle timeout in seconds.
