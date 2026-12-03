@@ -24,7 +24,7 @@ use relay_event_schema::protocol::{
 };
 use relay_protocol::{Annotated, Value};
 
-use crate::logs::nanos_to_utc;
+use crate::utils::nanos_to_utc;
 use crate::{otel_resource_to_platform, otel_scope_into_attributes, otel_value_to_attribute};
 
 const POINT_ID: &str = "sentry._internal.point_id";

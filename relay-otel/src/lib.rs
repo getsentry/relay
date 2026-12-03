@@ -12,6 +12,7 @@
 pub mod descriptors;
 mod logs;
 mod metrics;
+pub mod utils;
 
 pub use self::logs::otel_to_sentry_log;
 pub use self::metrics::otel_to_sentry_trace_metrics;
