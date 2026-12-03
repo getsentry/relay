@@ -701,6 +701,17 @@ pub struct Limits {
     ///
     /// By default, keep-alive is set to 5 seconds.
     pub keepalive_timeout: u64,
+    /// How long Relay waits for a request on an HTTP/1.1 connection, in seconds.
+    ///
+    /// Relay closes the connection if the request headers don't arrive in time. This also
+    /// applies to idle connections waiting for their next request.
+    ///
+    /// Behind a proxy like nginx, set this higher than the proxy's keep-alive timeout.
+    /// Otherwise Relay can close a connection just as the proxy sends a request on it,
+    /// and the client gets an error.
+    ///
+    /// Defaults to 5 seconds.
+    pub header_read_timeout: u64,
     /// Server idle timeout in seconds.
     ///
     /// The idle timeout limits the amount of time a connection is kept open without activity.
@@ -762,6 +773,7 @@ impl Default for Limits {
             max_pool_concurrency: 1,
             query_timeout: 30,
             keepalive_timeout: 5,
+            header_read_timeout: 5,
             idle_timeout: None,
             max_connections: None,
             tcp_listen_backlog: 1024,
@@ -2779,6 +2791,13 @@ impl ConfigSnapshot {
     /// By default keep alive is set to a 5 seconds.
     pub fn keepalive_timeout(&self) -> Duration {
         Duration::from_secs(self.inner.values.limits.keepalive_timeout)
+    }
+
+    /// Returns how long Relay waits for a request on an HTTP/1.1 connection.
+    ///
+    /// This also limits how long idle connections stay open.
+    pub fn header_read_timeout(&self) -> Duration {
+        Duration::from_secs(self.inner.values.limits.header_read_timeout)
     }
 
     /// Returns the server idle timeout in seconds.

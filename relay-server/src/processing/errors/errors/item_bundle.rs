@@ -40,7 +40,10 @@ impl SentryError for ItemBundle {
 
     fn try_expand(items: &mut Vec<Item>, ctx: Context<'_>) -> Result<Option<Expansion<Self>>> {
         let Some(item_bundle) = utils::take_item_if::<AttachmentItem>(items, |item| {
+            // Not all files with that attachment header actually adhere to the format so only try
+            // expanding the ones that do (the others will fail).
             item.attachment_type() == AttachmentType::ItemBundle
+                && item.data().payload_ref().starts_with(ITEM_BUNDLE_MAGIC)
         }) else {
             return Ok(None);
         };

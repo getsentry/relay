@@ -18,11 +18,11 @@ expression: "SerializableAnnotated(&Annotated::new(event))"
       "unit": "millisecond",
     },
     "score.app_start_warm": {
-      "value": 0.000016961769767009915,
+      "value": 1.6961769767009915e-5,
       "unit": "ratio",
     },
     "score.ratio.app_start_warm": {
-      "value": 0.000050885309301029746,
+      "value": 5.0885309301029746e-5,
       "unit": "ratio",
     },
     "score.ratio.time_to_full_display": {
