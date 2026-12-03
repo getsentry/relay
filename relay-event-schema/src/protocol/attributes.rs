@@ -488,6 +488,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_attribute_value_from_vec() {
+        let value = AttributeValue::from(vec![1.5, 2.5]);
+        assert_eq!(value.ty.value(), Some(&AttributeType::Array));
+        assert_eq!(
+            value.value.value(),
+            Some(&Value::Array(vec![
+                Annotated::new(Value::F64(1.5)),
+                Annotated::new(Value::F64(2.5)),
+            ]))
+        );
+
+        let value = AttributeValue::from(vec![1i64, 2]);
+        assert_eq!(
+            value.value.value(),
+            Some(&Value::Array(vec![
+                Annotated::new(Value::I64(1)),
+                Annotated::new(Value::I64(2)),
+            ]))
+        );
+    }
+
+    #[test]
     fn test_value_size_basic() {
         assert_eq!(value_size(&Value::Bool(true).into()), 1);
         assert_eq!(value_size(&Value::Bool(false).into()), 1);

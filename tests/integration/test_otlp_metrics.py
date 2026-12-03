@@ -205,6 +205,60 @@ def test_otlp_metrics_requires_feature(mini_sentry, relay):
     assert mini_sentry.captured_envelopes.empty()
 
 
+def test_otlp_metrics_expanded_size_limit(mini_sentry, relay):
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = [
+        "organizations:tracemetrics-ingestion",
+        "organizations:relay-otel-metrics-endpoint",
+    ]
+    relay = relay(
+        mini_sentry, options={"limits": {"max_expanded_trace_metrics_size": 1}}
+    )
+
+    ts = datetime.now(timezone.utc)
+    ts_nanos = str(int(ts.timestamp() * 1e6) * 1000)
+
+    otel_metrics_payload = {
+        "resourceMetrics": [
+            {
+                "scopeMetrics": [
+                    {
+                        "metrics": [
+                            {
+                                "name": "queue.size",
+                                "gauge": {
+                                    "dataPoints": [
+                                        {"timeUnixNano": ts_nanos, "asDouble": 1.5}
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    response = relay.send_otel_metrics(project_id, json=otel_metrics_payload)
+
+    assert mini_sentry.get_aggregated_outcomes(n=2) == [
+        {
+            "category": DataCategory.TRACE_METRIC,
+            "outcome": Outcome.INVALID,
+            "reason": "request_too_large",
+            "quantity": 1,
+        },
+        {
+            "category": DataCategory.TRACE_METRIC_BYTE,
+            "outcome": Outcome.INVALID,
+            "reason": "request_too_large",
+            "quantity": len(response.request.body),
+        },
+    ]
+    assert mini_sentry.captured_envelopes.empty()
+
+
 def test_otlp_metrics_conversion(
     mini_sentry, relay, relay_with_processing, relay_credentials, items_consumer
 ):

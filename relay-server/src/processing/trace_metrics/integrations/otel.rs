@@ -214,3 +214,106 @@ fn parse_metrics_data(format: OtelFormat, payload: &[u8], max_ops: usize) -> Res
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use prost::Message;
+    use relay_otel::otel_metrics::{Metric, ResourceMetrics, ScopeMetrics};
+
+    use super::*;
+
+    fn metrics_with_metrics(n: usize) -> MetricsData {
+        MetricsData {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![Metric::default(); n],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn test_basic_protobuf() {
+        let metrics_data = MetricsData {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![Metric {
+                        name: "queue.size".to_owned(),
+                        unit: "By".to_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                schema_url: "http://example.com".to_owned(),
+                ..Default::default()
+            }],
+        };
+
+        let parsed =
+            parse_metrics_data(OtelFormat::Protobuf, &metrics_data.encode_to_vec(), 1000).unwrap();
+        assert_eq!(parsed, metrics_data);
+    }
+
+    #[test]
+    fn test_abusive_json() {
+        let mut abusive_metrics = "{},".repeat(1_001);
+        abusive_metrics.pop();
+
+        let json = r#"{"resourceMetrics": [{"scopeMetrics": [{"metrics": ["#.to_owned()
+            + &abusive_metrics
+            + "]}]}]}";
+
+        assert!(matches!(
+            parse_metrics_data(OtelFormat::Json, json.as_bytes(), 1000),
+            Err(Error::Invalid(DiscardReason::RequestTooLarge))
+        ));
+    }
+
+    #[test]
+    fn test_abusive_protobuf() {
+        // resource_metrics + scope_metrics + one op per metric.
+        let payload = metrics_with_metrics(1_001).encode_to_vec();
+
+        assert!(matches!(
+            parse_metrics_data(OtelFormat::Protobuf, &payload, 1000),
+            Err(Error::Invalid(DiscardReason::RequestTooLarge))
+        ));
+        assert!(parse_metrics_data(OtelFormat::Protobuf, &payload, 1003).is_ok());
+    }
+
+    #[test]
+    fn test_protobuf_and_json_limits_agree() {
+        // The same logical payload is accepted or rejected regardless of its encoding.
+        let small = metrics_with_metrics(10);
+        let large = metrics_with_metrics(2_000);
+
+        for (metrics, ok) in [(small, true), (large, false)] {
+            let proto = parse_metrics_data(OtelFormat::Protobuf, &metrics.encode_to_vec(), 1000);
+            let json = parse_metrics_data(
+                OtelFormat::Json,
+                serde_json::to_string(&metrics).unwrap().as_bytes(),
+                1000,
+            );
+            assert_eq!(proto.is_ok(), ok);
+            assert_eq!(json.is_ok(), ok);
+        }
+    }
+
+    #[test]
+    fn test_invalid_json() {
+        assert!(matches!(
+            parse_metrics_data(OtelFormat::Json, b"{", 1000),
+            Err(Error::Invalid(DiscardReason::InvalidJson))
+        ));
+    }
+
+    #[test]
+    fn test_invalid_protobuf() {
+        assert!(matches!(
+            parse_metrics_data(OtelFormat::Protobuf, b"\xff\xff\xff", 1000),
+            Err(Error::Invalid(DiscardReason::InvalidProtobuf))
+        ));
+    }
+}

@@ -12,3 +12,18 @@ pub fn nanos_to_utc(ts: u64) -> Option<DateTime<Utc>> {
         .filter(|&ts| ts > 0)
         .map(DateTime::from_timestamp_nanos)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nanos_to_utc() {
+        assert_eq!(
+            nanos_to_utc(1_544_712_660_300_000_000),
+            DateTime::from_timestamp(1_544_712_660, 300_000_000)
+        );
+        assert_eq!(nanos_to_utc(0), None);
+        assert_eq!(nanos_to_utc(u64::MAX), None);
+    }
+}
