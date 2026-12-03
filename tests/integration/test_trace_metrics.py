@@ -148,7 +148,7 @@ def test_trace_metric_extraction(
         "type": "distribution",
         "value": 123.45,
         "unit": "millisecond",
-        # Unknown fields and their metadata must not reach storage.
+        # Storage drops top-level unknown fields and preserves attribute metadata.
         "unknown_field": 666,
         "_meta": {
             "unknown_field": {"": {"err": ["invalid_data"]}},
@@ -196,6 +196,9 @@ def test_trace_metric_extraction(
             "sentry.span_id": {"stringValue": "eee19b7ec3c1b175"},
             "sentry.client_sample_rate": {"doubleValue": 0.25},
             "http.request.method": {"stringValue": "GET"},
+            "sentry._meta.fields.attributes.http.request.method": {
+                "stringValue": '{"meta":{"unknown":{"":{"err":["invalid_data"]}}}}'
+            },
             "http.status_code": {"intValue": "200"},
             "http.response.status_code": {"intValue": "200"},
             "sentry._internal.cooccuring.name.http.request.duration_seconds": {

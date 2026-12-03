@@ -1,4 +1,4 @@
-use relay_event_normalization::{RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap};
+use relay_event_normalization::{RequiredMode, SchemaProcessor, eap};
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{TraceMetric, TraceMetricHeader};
 use relay_protocol::Annotated;
@@ -177,11 +177,6 @@ fn normalize_trace_metric(
         }
         user_agent.normalize(&mut metric_value.attributes);
     };
-
-    // Remove unknown / untrusted fields.
-    if ctx.is_processing() {
-        let _ = process_value(metric, &mut RemoveOtherProcessor, ProcessingState::root());
-    }
 
     if let Annotated(None, meta) = metric {
         relay_log::debug!("empty metric: {meta:?}");

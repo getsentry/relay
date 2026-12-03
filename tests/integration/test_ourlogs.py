@@ -247,7 +247,7 @@ def test_ourlog_extraction_with_sentry_logs(
             "span_id": "eee19b7ec3c1b174",
             "level": "info",
             "body": "Example log record",
-            # Retained top-level fields survive; unknown Attribute fields are removed.
+            # Storage drops top-level unknown fields and preserves attribute metadata.
             "unknown_field": 666,
             "_meta": {
                 "unknown_field": {"": {"err": ["invalid_data"]}},
@@ -329,8 +329,8 @@ def test_ourlog_extraction_with_sentry_logs(
         },
         {
             "attributes": {
-                "sentry._meta.fields.unknown_field": {
-                    "stringValue": '{"meta":{"":{"err":["invalid_data"]}}}'
+                "sentry._meta.fields.attributes.valid_string_with_other": {
+                    "stringValue": '{"meta":{"some_other_field":{"":{"err":["invalid_data"]}}}}'
                 },
                 "sentry._meta.fields.attributes.broken_type": {
                     "stringValue": '{"meta":{"":{"err":["invalid_data"],"val":{"type":"not_a_real_type","value":"info"}}}}'

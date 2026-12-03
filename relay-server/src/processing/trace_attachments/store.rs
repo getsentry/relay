@@ -78,7 +78,9 @@ fn attachment_to_trace_item(
     quantities: Quantities,
     ctx: Context,
 ) -> Option<TraceItem> {
-    let meta = meta.into_value()?;
+    let mut meta = meta.into_value()?;
+    meta.other.clear(); // deliberately drop unknown / untrusted fields.
+
     let annotated_meta = extract_meta_attributes(&meta, &meta.attributes);
     let TraceAttachmentMeta {
         trace_id,

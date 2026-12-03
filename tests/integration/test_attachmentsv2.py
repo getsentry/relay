@@ -110,7 +110,7 @@ def test_standalone_attachment_store(
     relay = relay_with_processing()
 
     attachment_metadata = create_attachment_metadata()
-    # Unknown fields and their metadata must not reach storage.
+    # Storage drops top-level unknown fields and preserves attribute metadata.
     attachment_metadata["unknown_field"] = 666
     attachment_metadata["attributes"]["foo"]["unknown"] = 666
     attachment_metadata["_meta"] = {
@@ -147,6 +147,9 @@ def test_standalone_attachment_store(
         "attributes": {
             "file.name": {"stringValue": "myfile.txt"},
             "foo": {"stringValue": "bar"},
+            "sentry._meta.fields.attributes.foo": {
+                "stringValue": '{"meta":{"unknown":{"":{"err":["invalid_data"]}}}}'
+            },
             "sentry.content-type": {"stringValue": "text/plain"},
         },
         "clientSampleRate": 1.0,

@@ -76,7 +76,9 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         .and_then(|h| h.byte_size)
         .unwrap_or_default();
 
-    let metric = required!(metric.value);
+    let mut metric = required!(metric.value);
+    metric.other.clear(); // deliberately drop unknown / untrusted fields.
+
     let timestamp = required!(metric.timestamp);
 
     let meta = extract_meta_attributes(&metric, &metric.attributes);

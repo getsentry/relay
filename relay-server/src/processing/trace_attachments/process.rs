@@ -2,8 +2,7 @@ use crate::envelope::AttachmentItem;
 use std::time::Instant;
 
 use bytes::Bytes;
-use relay_event_normalization::RemoveOtherProcessor;
-use relay_event_schema::processor::{ProcessingAction, ProcessingState, ValueType, process_value};
+use relay_event_schema::processor::{ProcessingAction, ValueType};
 use relay_pii::PiiAttachmentsProcessor;
 use relay_protocol::Annotated;
 use relay_statsd::metric;
@@ -130,11 +129,6 @@ pub fn scrub_attachment<'a>(
         meta,
         body,
     } = attachment;
-
-    // Remove unknown / untrusted fields, including metadata on span-owned attachments.
-    if ctx.is_processing() {
-        let _ = process_value(meta, &mut RemoveOtherProcessor, ProcessingState::root());
-    }
 
     relay_pii::eap::scrub(
         ValueType::Object, // we may want to introduce a dedicated $attachment_meta type at some point.

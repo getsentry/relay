@@ -50,7 +50,9 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         .and_then(|h| h.byte_size)
         .unwrap_or_default();
 
-    let log = required!(log.value);
+    let mut log = required!(log.value);
+    log.other.clear(); // deliberately drop unknown / untrusted fields.
+
     let timestamp = required!(log.timestamp);
 
     let meta = extract_meta_attributes(&log, &log.attributes);
