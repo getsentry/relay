@@ -31,7 +31,7 @@
 <a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">let </span><span class="kw-2">mut </span>result = String::with_capacity(<span class="number">2048</span>);
 <a href=#32 id=32 data-nosnippet>32</a>
 <a href=#33 id=33 data-nosnippet>33</a>    append_data_row(<span class="kw-2">&amp;mut </span>result, <span class="string">"memory_usage"</span>, data.memory_usage, <span class="kw-2">&amp;</span>[]);
-<a href=#34 id=34 data-nosnippet>34</a>    append_data_row(<span class="kw-2">&amp;mut </span>result, <span class="string">"up"</span>, data.up, <span class="kw-2">&amp;</span>[]);
+<a href=#34 id=34 data-nosnippet>34</a>    append_data_row(<span class="kw-2">&amp;mut </span>result, <span class="string">"up"</span>, <span class="number">1</span>, <span class="kw-2">&amp;</span>[]);
 <a href=#35 id=35 data-nosnippet>35</a>    append_data_row(<span class="kw-2">&amp;mut </span>result, <span class="string">"spool_item_count"</span>, data.item_count, <span class="kw-2">&amp;</span>[]);
 <a href=#36 id=36 data-nosnippet>36</a>    append_data_row(<span class="kw-2">&amp;mut </span>result, <span class="string">"spool_total_size"</span>, data.total_size, <span class="kw-2">&amp;</span>[]);
 <a href=#37 id=37 data-nosnippet>37</a>    <span class="kw">for </span>utilization <span class="kw">in </span><span class="kw-2">&amp;</span>data.services_metrics {
@@ -140,43 +140,42 @@
 <a href=#140 id=140 data-nosnippet>140</a>    </span><span class="kw">fn </span>test_prometheus_serialize() {
 <a href=#141 id=141 data-nosnippet>141</a>        <span class="kw">let </span>data = AutoscalingData {
 <a href=#142 id=142 data-nosnippet>142</a>            memory_usage: <span class="number">0.75</span>,
-<a href=#143 id=143 data-nosnippet>143</a>            up: <span class="number">1</span>,
-<a href=#144 id=144 data-nosnippet>144</a>            item_count: <span class="number">10</span>,
-<a href=#145 id=145 data-nosnippet>145</a>            total_size: <span class="number">30</span>,
-<a href=#146 id=146 data-nosnippet>146</a>            services_metrics: <span class="macro">vec!</span>[
-<a href=#147 id=147 data-nosnippet>147</a>                ServiceUtilization {
-<a href=#148 id=148 data-nosnippet>148</a>                    name: <span class="string">"test"</span>,
-<a href=#149 id=149 data-nosnippet>149</a>                    instance_id: <span class="number">0</span>,
-<a href=#150 id=150 data-nosnippet>150</a>                    utilization: <span class="number">10</span>,
-<a href=#151 id=151 data-nosnippet>151</a>                },
-<a href=#152 id=152 data-nosnippet>152</a>                ServiceUtilization {
-<a href=#153 id=153 data-nosnippet>153</a>                    name: <span class="string">"test"</span>,
-<a href=#154 id=154 data-nosnippet>154</a>                    instance_id: <span class="number">1</span>,
-<a href=#155 id=155 data-nosnippet>155</a>                    utilization: <span class="number">30</span>,
-<a href=#156 id=156 data-nosnippet>156</a>                },
-<a href=#157 id=157 data-nosnippet>157</a>                ServiceUtilization {
-<a href=#158 id=158 data-nosnippet>158</a>                    name: <span class="string">"envelope"</span>,
-<a href=#159 id=159 data-nosnippet>159</a>                    instance_id: <span class="number">1</span>,
-<a href=#160 id=160 data-nosnippet>160</a>                    utilization: <span class="number">50</span>,
-<a href=#161 id=161 data-nosnippet>161</a>                },
-<a href=#162 id=162 data-nosnippet>162</a>            ],
-<a href=#163 id=163 data-nosnippet>163</a>            worker_pool_utilization: <span class="number">61</span>,
-<a href=#164 id=164 data-nosnippet>164</a>            runtime_utilization: <span class="number">41</span>,
-<a href=#165 id=165 data-nosnippet>165</a>        };
-<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">let </span>result = <span class="kw">super</span>::to_prometheus_string(<span class="kw-2">&amp;</span>data);
-<a href=#167 id=167 data-nosnippet>167</a>        <span class="macro">assert_eq!</span>(
-<a href=#168 id=168 data-nosnippet>168</a>            result,
-<a href=#169 id=169 data-nosnippet>169</a>            <span class="string">r#"relay_memory_usage 0.75
-<a href=#170 id=170 data-nosnippet>170</a>relay_up 1
-<a href=#171 id=171 data-nosnippet>171</a>relay_spool_item_count 10
-<a href=#172 id=172 data-nosnippet>172</a>relay_spool_total_size 30
-<a href=#173 id=173 data-nosnippet>173</a>relay_service_utilization{relay_service="test", instance_id="0"} 10
-<a href=#174 id=174 data-nosnippet>174</a>relay_service_utilization{relay_service="test", instance_id="1"} 30
-<a href=#175 id=175 data-nosnippet>175</a>relay_service_utilization{relay_service="envelope", instance_id="1"} 50
-<a href=#176 id=176 data-nosnippet>176</a>relay_worker_pool_utilization 61
-<a href=#177 id=177 data-nosnippet>177</a>relay_runtime_utilization 41
-<a href=#178 id=178 data-nosnippet>178</a>"#
-<a href=#179 id=179 data-nosnippet>179</a>        </span>);
-<a href=#180 id=180 data-nosnippet>180</a>    }
-<a href=#181 id=181 data-nosnippet>181</a>}
+<a href=#143 id=143 data-nosnippet>143</a>            item_count: <span class="number">10</span>,
+<a href=#144 id=144 data-nosnippet>144</a>            total_size: <span class="number">30</span>,
+<a href=#145 id=145 data-nosnippet>145</a>            services_metrics: <span class="macro">vec!</span>[
+<a href=#146 id=146 data-nosnippet>146</a>                ServiceUtilization {
+<a href=#147 id=147 data-nosnippet>147</a>                    name: <span class="string">"test"</span>,
+<a href=#148 id=148 data-nosnippet>148</a>                    instance_id: <span class="number">0</span>,
+<a href=#149 id=149 data-nosnippet>149</a>                    utilization: <span class="number">10</span>,
+<a href=#150 id=150 data-nosnippet>150</a>                },
+<a href=#151 id=151 data-nosnippet>151</a>                ServiceUtilization {
+<a href=#152 id=152 data-nosnippet>152</a>                    name: <span class="string">"test"</span>,
+<a href=#153 id=153 data-nosnippet>153</a>                    instance_id: <span class="number">1</span>,
+<a href=#154 id=154 data-nosnippet>154</a>                    utilization: <span class="number">30</span>,
+<a href=#155 id=155 data-nosnippet>155</a>                },
+<a href=#156 id=156 data-nosnippet>156</a>                ServiceUtilization {
+<a href=#157 id=157 data-nosnippet>157</a>                    name: <span class="string">"envelope"</span>,
+<a href=#158 id=158 data-nosnippet>158</a>                    instance_id: <span class="number">1</span>,
+<a href=#159 id=159 data-nosnippet>159</a>                    utilization: <span class="number">50</span>,
+<a href=#160 id=160 data-nosnippet>160</a>                },
+<a href=#161 id=161 data-nosnippet>161</a>            ],
+<a href=#162 id=162 data-nosnippet>162</a>            worker_pool_utilization: <span class="number">61</span>,
+<a href=#163 id=163 data-nosnippet>163</a>            runtime_utilization: <span class="number">41</span>,
+<a href=#164 id=164 data-nosnippet>164</a>        };
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">let </span>result = <span class="kw">super</span>::to_prometheus_string(<span class="kw-2">&amp;</span>data);
+<a href=#166 id=166 data-nosnippet>166</a>        <span class="macro">assert_eq!</span>(
+<a href=#167 id=167 data-nosnippet>167</a>            result,
+<a href=#168 id=168 data-nosnippet>168</a>            <span class="string">r#"relay_memory_usage 0.75
+<a href=#169 id=169 data-nosnippet>169</a>relay_up 1
+<a href=#170 id=170 data-nosnippet>170</a>relay_spool_item_count 10
+<a href=#171 id=171 data-nosnippet>171</a>relay_spool_total_size 30
+<a href=#172 id=172 data-nosnippet>172</a>relay_service_utilization{relay_service="test", instance_id="0"} 10
+<a href=#173 id=173 data-nosnippet>173</a>relay_service_utilization{relay_service="test", instance_id="1"} 30
+<a href=#174 id=174 data-nosnippet>174</a>relay_service_utilization{relay_service="envelope", instance_id="1"} 50
+<a href=#175 id=175 data-nosnippet>175</a>relay_worker_pool_utilization 61
+<a href=#176 id=176 data-nosnippet>176</a>relay_runtime_utilization 41
+<a href=#177 id=177 data-nosnippet>177</a>"#
+<a href=#178 id=178 data-nosnippet>178</a>        </span>);
+<a href=#179 id=179 data-nosnippet>179</a>    }
+<a href=#180 id=180 data-nosnippet>180</a>}
 </code></pre></div></section></main></body></html>
