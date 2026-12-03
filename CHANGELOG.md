@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Breaking Changes**:
+
+- Remove `shutdown_timeout` config parameter. Users should send an external kill signal as hard shutdown instead. ([#6777](https://github.com/getsentry/relay/pull/6777))
+
 **Features**:
 
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
@@ -10,6 +14,7 @@
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
 - Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
+- Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data.  ([#6777](https://github.com/getsentry/relay/pull/6777)
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
 
 **Bug Fixes**:
