@@ -9,7 +9,7 @@
   "files.insertFinalNewline": true,
 
   // Python configuration
-  "python.defaultInterpreterPath": ".venv/bin/python",
+  "python.defaultInterpreterPath": ".relay/bin/python",
   "python.linting.enabled": true,
   "python.formatting.provider": "black",
 
