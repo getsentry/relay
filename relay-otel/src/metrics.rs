@@ -37,7 +37,8 @@ const HISTOGRAM_SUM: &str = "sentry._internal.histogram_sum";
 const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
 const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
 
-/// The maximum amount of buckets of a histogram data point, larger data points are rejected.
+/// The maximum amount of buckets of a histogram data point, or of each side of an exponential
+/// histogram data point, larger data points are rejected.
 const MAX_HISTOGRAM_BUCKETS: usize = 160;
 
 /// The maximum amount of non-empty buckets stored for a histogram data point.
@@ -353,7 +354,7 @@ where
     let buckets = histogram
         .bounds()
         .filter(|_| zero_threshold.is_finite())
-        .map(|(min, max)| {
+        .and_then(|(min, max)| {
             exponential_buckets(
                 min,
                 max,
@@ -532,7 +533,8 @@ fn histogram_buckets(
     }
 }
 
-/// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest.
+/// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest,
+/// `None` if a side has more than [`MAX_HISTOGRAM_BUCKETS`] buckets.
 ///
 /// OTLP indexes the buckets of negative values by their absolute value, so their bounds are
 /// negated and their order reversed to put all buckets on one axis. The zero bucket holds all
@@ -545,9 +547,9 @@ fn exponential_buckets(
     (zero_count, zero_threshold): (u64, f64),
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
-) -> Vec<Bucket> {
-    let negative = exponential_side(scale, negative);
-    let positive = exponential_side(scale, positive);
+) -> Option<Vec<Bucket>> {
+    let negative = exponential_side(scale, negative)?;
+    let positive = exponential_side(scale, positive)?;
     // Both sides share the scale, the zero bucket can not be merged.
     let shift = downscale_shift(&[&negative, &positive], usize::from(zero_count > 0));
 
@@ -579,23 +581,27 @@ fn exponential_buckets(
         last.upper = max;
     }
 
-    buckets
+    Some(buckets)
 }
 
 /// Returns the indexed non-empty buckets of one side of an exponential histogram with positive
-/// bounds.
+/// bounds, `None` if it has more than [`MAX_HISTOGRAM_BUCKETS`] buckets.
 fn exponential_side(
     scale: i32,
     buckets: exponential_histogram_data_point::Buckets,
-) -> Vec<(i64, Bucket)> {
+) -> Option<Vec<(i64, Bucket)>> {
     let exponential_histogram_data_point::Buckets {
         offset,
         bucket_counts,
     } = buckets;
 
+    if bucket_counts.len() > MAX_HISTOGRAM_BUCKETS {
+        return None;
+    }
+
     // Bucket `index` covers `(base^index, base^(index + 1)]` with `base = 2^(2^-scale)`.
     let factor = 2f64.powf(-f64::from(scale));
-    bucket_counts
+    let buckets = bucket_counts
         .into_iter()
         .enumerate()
         .filter(|(_, count)| *count > 0)
@@ -608,7 +614,9 @@ fn exponential_side(
             };
             (index, bucket)
         })
-        .collect()
+        .collect();
+
+    Some(buckets)
 }
 
 /// Returns the smallest shift which downscales all sides to at most [`MAX_STORED_BUCKETS`] in
@@ -651,5 +659,29 @@ fn otel_attributes_into(attributes: &mut Attributes, otel_attributes: Vec<KeyVal
         {
             attributes.0.insert(attribute.key, Annotated::new(attr));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side(len: usize) -> exponential_histogram_data_point::Buckets {
+        exponential_histogram_data_point::Buckets {
+            offset: 0,
+            bucket_counts: vec![1; len],
+        }
+    }
+
+    #[test]
+    fn test_exponential_buckets_max_buckets() {
+        let zero = (0, 0.0);
+        let max = MAX_HISTOGRAM_BUCKETS;
+        let buckets = exponential_buckets(None, None, 0, zero, side(max), side(max));
+        assert!(buckets.is_some_and(|b| b.len() <= MAX_STORED_BUCKETS));
+
+        let too_many = MAX_HISTOGRAM_BUCKETS + 1;
+        assert!(exponential_buckets(None, None, 0, zero, side(too_many), side(0)).is_none());
+        assert!(exponential_buckets(None, None, 0, zero, side(0), side(too_many)).is_none());
     }
 }
