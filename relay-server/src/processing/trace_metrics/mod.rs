@@ -156,7 +156,7 @@ impl processing::Processor for TraceMetricsProcessor {
         let mut metrics =
             process::expand(metrics, ctx.config.max_expanded_trace_metric_operations());
         validate::size(&mut metrics, ctx);
-        validate::validate(&mut metrics, ctx);
+        validate::validate(&mut metrics);
         process::normalize(&mut metrics, ctx);
         filter::filter(&mut metrics, ctx);
         process::scrub(&mut metrics, ctx);

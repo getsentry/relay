@@ -11,7 +11,6 @@ use crate::Envelope;
 use crate::envelope::{
     EnvelopeHeaders, IntegrationItem, ItemContainer, TraceMetricItem, WithHeader,
 };
-use crate::extractors::RequestTrust;
 use crate::integrations::{Integration, OtelFormat, TraceMetricsIntegration};
 use crate::managed::{Counted, Managed, ManagedEnvelope, Quantities, RecordKeeper, Rejected};
 use crate::processing::trace_metrics::utils::{calculate_memory_size, calculate_size};
@@ -172,11 +171,7 @@ fn create_intermediates(
         .write_to(&mut container)
         .map_err(|_| Error::Invalid(DiscardReason::Internal))?;
 
-    // Only Relay may create histograms for otel, sdks may NOT send them, using trust here to signify this is allowed.
-    let mut meta = headers.meta().clone();
-    meta.set_request_trust(RequestTrust::Trusted);
-
-    let mut envelope = Envelope::from_request(None, meta);
+    let mut envelope = Envelope::from_request(None, headers.meta().clone());
     envelope.add_item(container);
 
     Ok(Intermediates::from_envelope(envelope))
