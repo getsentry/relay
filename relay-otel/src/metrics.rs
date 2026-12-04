@@ -658,7 +658,6 @@ fn exponential_side(
         return None;
     }
 
-    // Bucket `index` covers `(base^index, base^(index + 1)]` with `base = 2^(2^-scale)`.
     let factor = 2f64.powf(-f64::from(scale));
     let buckets = bucket_counts
         .into_iter()
