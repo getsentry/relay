@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.4
 
 - Add the `jwt` PII rule type. ([#6786](https://github.com/getsentry/relay/pull/6786))
 
