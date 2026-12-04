@@ -64,7 +64,7 @@ impl Images {
         };
 
         let hash = do_hash(Some(code_file), image_addr);
-        if let Some(&idx) = self.image_index.find(hash, |idx| {
+        let existing = self.image_index.find(hash, |idx| {
             self.images.get(*idx).is_some_and(|image| {
                 image
                     .code_file
@@ -72,26 +72,35 @@ impl Images {
                     .is_some_and(|path| path.as_str() == code_file)
                     && image.image_addr == image_addr
             })
-        }) {
-            // Multiple segments may refer to the same loaded image, in any order.
-            let image = self.images.get_mut(idx).expect("indexed image exists");
+        });
+        let debug_id = || {
+            tables
+                .resolve_build_id(mapping.build_id)
+                .and_then(utils::build_id_to_debug_id)
+        };
+        if let Some(image) = existing.and_then(|&idx| self.images.get_mut(idx)) {
             image.image_size = image.image_size.max(image_size);
+            if image.debug_id.is_none()
+                && let Some(id) = debug_id()
+            {
+                image.debug_id = Some(id);
+                image.image_vmaddr = mapping.load_bias.map(Addr);
+            }
             return Ok(());
         }
 
-        let Some(debug_id) = tables
-            .resolve_build_id(mapping.build_id)
-            .and_then(utils::build_id_to_debug_id)
-        else {
+        let debug_id = debug_id();
+        // A later segment of the same image may supply the build ID.
+        if debug_id.is_none() && image_size == 0 {
             return Ok(());
-        };
+        }
 
         let image_vmaddr = mapping.load_bias.map(Addr);
 
         let idx = self.images.len();
         self.images.push(DebugImage {
             code_file: Some(code_file.to_owned().into()),
-            debug_id: Some(debug_id),
+            debug_id,
             image_type: ImageType::Symbolic,
             image_addr,
             image_vmaddr,
@@ -110,7 +119,9 @@ impl Images {
     }
 
     pub fn into_images(self) -> Vec<DebugImage> {
-        self.images.into_inner()
+        let mut images = self.images.into_inner();
+        images.retain(|image| image.debug_id.is_some());
+        images
     }
 }
 
@@ -142,6 +153,8 @@ impl Frames {
                 let file_offset = pc.checked_sub(m.load_bias.unwrap_or(0))?;
                 m.image_start()?.checked_add(file_offset)
             }
+            // Without the exact segment offset (Android 10), the ELF base is unknown.
+            // Preserve the legacy approximation, including for nonzero load bias.
             _ => pc.checked_add(mapping.and_then(|m| m.start).unwrap_or(0)),
         });
         let fr = FrameRef::new(function_name, mapping_path, instruction_addr);
