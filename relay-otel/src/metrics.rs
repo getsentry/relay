@@ -517,12 +517,6 @@ impl Histogram {
 }
 
 /// Returns all non-empty buckets of a histogram, `None` if the buckets are invalid.
-///
-/// If both the minimum and maximum are known, they bound the lowest and highest non-empty bucket
-/// when they fall within it. Otherwise the open-ended first and last bucket collapse onto their
-/// finite bound. Without explicit bounds, the histogram is a single bucket spanning minimum to
-/// maximum, or the average if they are unknown.
-///
 /// Buckets are downscaled like those of an exponential histogram.
 fn histogram_buckets(
     count: u64,
@@ -554,7 +548,6 @@ fn histogram_buckets(
     let lowest = counts.iter().position(|&count| count > 0);
     let highest = counts.iter().rposition(|&count| count > 0);
 
-    // Bucket `i` covers `(bounds[i - 1], bounds[i]]`, the first and last bucket are open-ended.
     let lowers = std::iter::once(None).chain(bounds.iter().copied().map(Some));
     let uppers = bounds
         .iter()
