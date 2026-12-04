@@ -18,7 +18,6 @@ use sentry_arroyo::backends::kafka::reload::{ReloadConfig, ReloadError};
 use sentry_arroyo::backends::kafka::reloading_producer::ReloadingKafkaProducer;
 use sentry_arroyo::types::Topic;
 use thiserror::Error;
-use tokio::task::JoinError;
 
 use crate::KafkaTopicConfig;
 use crate::config::{KafkaParams, KafkaTopic};
@@ -363,11 +362,12 @@ impl KafkaClient {
 
     /// Await until all messages have been delivered.
     pub async fn wait_empty(&self) {
-        loop {
-            let mut has_data = false;
+        let mut has_data = true;
+        while has_data {
             // Flush producers one at a time, with a short flush attempt.
             //
             // Other producers can still make progress while the current producer flushes.
+            has_data = false;
             for producer in self.producers.values() {
                 for topic_producer in &producer.topic_producers.producers {
                     let producer = &topic_producer.producer;
@@ -395,9 +395,6 @@ impl KafkaClient {
                         }
                     }
                 }
-            }
-            if !has_data {
-                return;
             }
         }
     }
@@ -609,6 +606,40 @@ mod tests {
             .iter()
             .map(|tp| &tp.producer)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn test_wait_empty_waits_for_inflight_messages() {
+        let cluster = MockCluster::new(1).unwrap();
+        cluster.create_topic("ingest-events", 1, 1).unwrap();
+        cluster.broker_down(1).unwrap();
+        let servers = cluster.bootstrap_servers();
+        let blob = blob(&servers, &["ingest-events"]);
+        let params = params(&servers);
+        let secondary = BTreeMap::new();
+        let assignment = TopicAssignment::from("ingest-events".to_owned());
+        let configs = assignment.kafka_configs(&params, &secondary).unwrap();
+        let client = KafkaClient::builder()
+            .add_kafka_topic_config(KafkaTopic::Events, &configs, false, &source(&blob))
+            .unwrap()
+            .build();
+        let producer = producers(&client, KafkaTopic::Events)[0];
+
+        client
+            .send(KafkaTopic::Events, None, None, "event", b"payload")
+            .unwrap();
+        assert_eq!(producer.in_flight_count(), 1);
+
+        let mut drain = std::pin::pin!(client.wait_empty());
+        let first_poll =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(drain.as_mut().poll(cx))).await;
+        assert!(first_poll.is_pending());
+
+        cluster.broker_up(1).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), drain)
+            .await
+            .expect("the drain should finish once the broker is back up");
+        assert_eq!(producer.in_flight_count(), 0);
     }
 
     /// Every shard needs its own producer, since each is a separate physical
