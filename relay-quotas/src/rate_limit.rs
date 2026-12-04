@@ -1,3 +1,4 @@
+use std::collections::btree_set::Iter;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
 use std::ops::Deref;
@@ -276,6 +277,51 @@ struct RateLimitKey {
     dimension_hashes: u64,
 }
 
+/// A set of dimensions, along with an associated expiry
+#[derive(Clone, Debug, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct DimensionSet {
+    dimensions: BTreeSet<Dimension>,
+
+    #[cfg_attr(test, serde(skip))]
+    expiration: Instant,
+}
+
+impl DimensionSet {
+    /// Returns true if this dimension set contains no dimensions.
+    pub fn is_empty(&self) -> bool {
+        self.dimensions.is_empty()
+    }
+
+    /// Returns an iterator over the contained dimensions.
+    pub fn dimensions(&self) -> Iter<'_, Dimension> {
+        self.dimensions.iter()
+    }
+
+    /// Returns true iff this dimension has expired, relative to the supplied time.
+    pub fn expired(&self, t: &Instant) -> bool {
+        self.expiration <= *t
+    }
+}
+
+impl Ord for DimensionSet {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.dimensions.cmp(&other.dimensions)
+    }
+}
+
+impl PartialOrd for DimensionSet {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for DimensionSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.dimensions == other.dimensions
+    }
+}
+
 /// A collection of scoped rate limits.
 ///
 /// [`RateLimits`] manages a set of active rate limits that can be checked against
@@ -288,7 +334,7 @@ struct RateLimitKey {
 pub struct RateLimits {
     limits: BTreeMap<RateLimitKey, Vec<RateLimit>>,
 
-    dimension_sets: BTreeSet<BTreeSet<Dimension>>,
+    dimension_sets: BTreeSet<DimensionSet>,
 
     expiry_heap: BinaryHeap<HeapItem>,
 }
@@ -330,7 +376,7 @@ impl RateLimits {
             categories,
             scope,
             reason_code: _,
-            retry_after: _,
+            retry_after,
             namespaces,
             dimensions,
         } = &limit;
@@ -340,8 +386,19 @@ impl RateLimits {
             dimension_hashes: dimensions.dimension_hashes(),
         };
 
-        self.dimension_sets
-            .insert(dimensions.keys().copied().collect());
+        let set = DimensionSet {
+            dimensions: dimensions.keys().copied().collect(),
+            expiration: retry_after.when,
+        };
+
+        if let Some(existing) = self.dimension_sets.get(&set) {
+            // Always update an existing dimension if it has an earlier expiry.
+            if existing.expiration < set.expiration {
+                self.dimension_sets.replace(set);
+            }
+        } else {
+            self.dimension_sets.insert(set);
+        }
 
         let dims = self.limits.entry(rate_limit_key).or_default();
 
@@ -463,6 +520,8 @@ impl RateLimits {
             }
             self.expiry_heap.pop();
         }
+
+        self.dimension_sets.retain(|s| !s.expired(&now));
     }
 
     /// Returns `true` if any limit has expired at `now`.
@@ -1058,7 +1117,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1127,7 +1188,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1229,7 +1292,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1322,7 +1387,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1438,7 +1505,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1576,7 +1645,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1664,7 +1735,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1749,7 +1822,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1827,7 +1902,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(

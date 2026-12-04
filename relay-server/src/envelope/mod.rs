@@ -50,6 +50,7 @@ use smallvec::SmallVec;
 
 use crate::constants;
 use crate::extractors::{PartialMeta, RequestMeta};
+use crate::statsd::RelayDistributions;
 
 mod accounting;
 mod attachment;
@@ -659,6 +660,10 @@ impl Envelope {
 
         // Each header is terminated by a UNIX newline.
         require_termination(slice, stream.byte_offset())?;
+
+        relay_statsd::metric!(
+            distribution(RelayDistributions::EnvelopeHeaderSize) = stream.byte_offset() as u64
+        );
 
         Ok((headers, stream.byte_offset() + 1))
     }

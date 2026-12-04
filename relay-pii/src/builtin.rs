@@ -51,7 +51,7 @@ declare_builtin_rules! {
         }),
         redaction: Redaction::Default,
     };
-    // legacy data scrubbing equivalent. Note
+    // legacy data scrubbing equivalent
     "@common:filter" => RuleSpec {
         ty: RuleType::Multiple(MultipleRule {
             rules: vec![
@@ -182,7 +182,7 @@ declare_builtin_rules! {
     };
     "@imei:mask" => RuleSpec {
         ty: RuleType::Imei,
-        redaction: Redaction::Hash,
+        redaction: Redaction::Mask,
     };
     "@imei:remove" => RuleSpec {
         ty: RuleType::Imei,
