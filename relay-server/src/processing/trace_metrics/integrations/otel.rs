@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
 use relay_event_schema::protocol::trace_metric::container::{
@@ -107,7 +109,6 @@ fn expand(
 
     let mut metrics = Vec::new();
     let mut total_size = 0;
-    let mut too_large = false;
     let mut dropped = 0;
 
     for resource_metrics in parsed.resource_metrics {
@@ -115,12 +116,11 @@ fn expand(
         for scope_metrics in resource_metrics.scope_metrics {
             let scope = scope_metrics.scope.as_ref();
             for metric in scope_metrics.metrics {
-                dropped +=
+                let converted =
                     relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope, |metric| {
                         total_size += calculate_memory_size(&metric);
-                        too_large |= total_size > max_size.as_bytes();
-                        if too_large {
-                            return;
+                        if total_size > max_size.as_bytes() {
+                            return ControlFlow::Break(());
                         }
 
                         records.add([
@@ -131,10 +131,14 @@ fn expand(
                             ),
                         ]);
                         metrics.push(WithHeader::just(metric.into()));
+                        ControlFlow::Continue(())
                     });
 
-                if too_large {
-                    return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+                match converted {
+                    ControlFlow::Continue(count) => dropped += count,
+                    ControlFlow::Break(()) => {
+                        return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+                    }
                 }
             }
         }
