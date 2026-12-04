@@ -16,6 +16,7 @@
 - Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 - Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data.  ([#6777](https://github.com/getsentry/relay/pull/6777)
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
+- Allow generic inbound filters to filter on data type (error, span, log, etc.). ([#6809](https://github.com/getsentry/relay/pull/6809))
 
 **Bug Fixes**:
 
