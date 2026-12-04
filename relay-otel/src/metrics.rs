@@ -32,11 +32,12 @@ const POINT_ID: &str = "sentry._internal.point_id";
 const BUCKET_LOWERS: &str = "sentry._internal.bucket_lowers";
 const BUCKET_UPPERS: &str = "sentry._internal.bucket_uppers";
 const BUCKET_COUNTS: &str = "sentry._internal.bucket_counts";
-const BUCKET_SUM_SHARES: &str = "sentry._internal.bucket_sum_shares";
 const HISTOGRAM_COUNT: &str = "sentry._internal.histogram_count";
 const HISTOGRAM_SUM: &str = "sentry._internal.histogram_sum";
 const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
 const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
+
+const MAX_DOWNSCALE_SHIFT: u32 = i64::BITS - 1;
 
 /// The maximum amount of buckets of a histogram data point, or of each side of an exponential
 /// histogram data point, larger data points are rejected.
@@ -280,10 +281,6 @@ impl Bucket {
     fn mid(&self) -> f64 {
         (self.lower + self.upper) / 2.0
     }
-
-    fn half_width(&self) -> f64 {
-        (self.upper - self.lower) / 2.0
-    }
 }
 
 /// Converts a histogram data point and returns the amount of dropped data.
@@ -315,9 +312,7 @@ fn histogram_point(
         max,
         exemplars,
     };
-    let buckets = histogram.bounds().and_then(|(min, max)| {
-        histogram_buckets(count, sum, min, max, &bucket_counts, &explicit_bounds)
-    });
+    let buckets = histogram_buckets(count, sum, min, max, &bucket_counts, &explicit_bounds);
     histogram.convert(metric, buckets, metrics)
 }
 
@@ -353,19 +348,14 @@ fn exponential_histogram_point(
         max,
         exemplars,
     };
-    let buckets = histogram
-        .bounds()
-        .filter(|_| zero_threshold.is_finite())
-        .and_then(|(min, max)| {
-            exponential_buckets(
-                min,
-                max,
-                scale,
-                (zero_count, zero_threshold),
-                positive.unwrap_or_default(),
-                negative.unwrap_or_default(),
-            )
-        });
+    let buckets = exponential_buckets(
+        min,
+        max,
+        scale,
+        (zero_count, zero_threshold),
+        positive.unwrap_or_default(),
+        negative.unwrap_or_default(),
+    );
     histogram.convert(metric, buckets, metrics)
 }
 
@@ -381,18 +371,6 @@ struct Histogram {
 }
 
 impl Histogram {
-    /// Returns the minimum and maximum to bound the buckets with, `None` if they are invalid.
-    ///
-    /// A single bound can not be used to bound the open-ended buckets, so both bounds are only
-    /// used if both are known.
-    fn bounds(&self) -> Option<(Option<f64>, Option<f64>)> {
-        let finite = [self.sum, self.min, self.max]
-            .into_iter()
-            .flatten()
-            .all(f64::is_finite);
-        finite.then(|| self.min.zip(self.max).unzip())
-    }
-
     /// Converts the histogram with its non-empty buckets and returns the amount of dropped data.
     fn convert(
         self,
@@ -411,7 +389,8 @@ impl Histogram {
         } = self;
 
         let dropped = 1 + exemplars.len();
-        if count == 0 {
+        let finite = |value: Option<f64>| value.is_none_or(f64::is_finite);
+        if count == 0 || !(finite(sum) && finite(min) && finite(max)) {
             return dropped;
         }
         let Some(buckets) = buckets.filter(|buckets| {
@@ -424,9 +403,11 @@ impl Histogram {
 
         let mut attributes = point.attributes.clone();
         attributes.insert(HISTOGRAM_COUNT, i64::try_from(count).unwrap_or(i64::MAX));
+        // Sum doesn't need to be added since value is mean and count exists.
         if let Some(sum) = sum {
             attributes.insert(HISTOGRAM_SUM, sum);
         }
+        // Below are optional inserts as per the spec, min/max are unknowable.
         if let Some(min) = min {
             attributes.insert(HISTOGRAM_MIN, min);
         }
@@ -438,23 +419,14 @@ impl Histogram {
             .iter()
             .fold(0u64, |sum, b| sum.saturating_add(b.count));
 
-        // Every bucket is estimated at its midpoint, the difference to the sum is spread across
-        // buckets proportionally to their width, but not beyond their bounds.
-        let estimate: f64 = buckets.iter().map(|b| b.count as f64 * b.mid()).sum();
-        let room: f64 = buckets
-            .iter()
-            .map(|b| b.count as f64 * b.half_width())
-            .sum();
-        let spread = match sum {
-            Some(sum) if room > 0.0 => ((sum - estimate) / room).clamp(-1.0, 1.0),
-            _ => 0.0,
-        };
-        let sum_shares: Vec<f64> = buckets
-            .iter()
-            .map(|b| b.count as f64 * (b.mid() + spread * b.half_width()))
-            .collect();
+        let sum_shares: Vec<f64> = buckets.iter().map(|b| b.count as f64 * b.mid()).collect();
 
-        let value = sum_shares.iter().sum::<f64>() / total as f64;
+        // The approximate mean of the histogram
+        let value = match sum {
+            Some(sum) => sum / count as f64,
+            None => sum_shares.iter().sum::<f64>() / total as f64,
+        };
+
         if !value.is_finite() {
             return dropped;
         }
@@ -468,7 +440,6 @@ impl Histogram {
         attributes.insert(BUCKET_LOWERS, lowers);
         let uppers: Vec<_> = buckets.iter().map(|b| b.upper).collect();
         attributes.insert(BUCKET_UPPERS, uppers);
-        attributes.insert(BUCKET_SUM_SHARES, sum_shares);
 
         metrics.push(point.trace_metric(MetricType::Histogram, value, attributes));
         point.exemplars(exemplars, metrics)
@@ -477,11 +448,12 @@ impl Histogram {
 
 /// Returns all non-empty buckets of a histogram, `None` if the buckets are invalid.
 ///
-/// The lowest and highest non-empty bucket are bounded by the minimum and maximum, if they are
-/// within the bucket. The unbounded first and last bucket otherwise collapse onto their only
-/// finite bound. A histogram without explicit buckets is a single bucket from minimum to maximum.
+/// If both the minimum and maximum are known, they bound the lowest and highest non-empty bucket
+/// when they fall within it. Otherwise the open-ended first and last bucket collapse onto their
+/// finite bound. Without explicit bounds, the histogram is a single bucket spanning minimum to
+/// maximum, or the average if they are unknown.
 ///
-/// The buckets are downscaled like the buckets of an exponential histogram.
+/// Buckets are downscaled like those of an exponential histogram.
 fn histogram_buckets(
     count: u64,
     sum: Option<f64>,
@@ -490,50 +462,58 @@ fn histogram_buckets(
     counts: &[u64],
     bounds: &[f64],
 ) -> Option<Vec<Bucket>> {
-    match (counts.len(), bounds.len()) {
-        (0 | 1, 0) => {
-            let avg = sum.map(|sum| sum / count as f64);
-            Some(vec![Bucket {
-                lower: min.or(avg)?,
-                upper: max.or(avg)?,
-                count,
-            }])
-        }
-        (len, bounds_len) if len == bounds_len + 1 && len <= MAX_HISTOGRAM_BUCKETS => {
-            let lowest = counts.iter().position(|&count| count > 0);
-            let highest = counts.iter().rposition(|&count| count > 0);
+    // A single bound can not bound both open-ended buckets, so both are needed.
+    let (min, max) = min.zip(max).unzip();
 
-            let buckets: Vec<_> = counts
-                .iter()
-                .enumerate()
-                .filter(|(_, count)| **count > 0)
-                .map(|(i, &count)| {
-                    let lower = i.checked_sub(1).map_or(f64::NEG_INFINITY, |i| bounds[i]);
-                    let upper = bounds.get(i).copied().unwrap_or(f64::INFINITY);
-                    let within = |value: f64| lower <= value && value <= upper;
-
-                    let bucket = Bucket {
-                        lower: match min.filter(|&min| Some(i) == lowest && within(min)) {
-                            Some(min) => min,
-                            None if i == 0 => upper,
-                            None => lower,
-                        },
-                        upper: match max.filter(|&max| Some(i) == highest && within(max)) {
-                            Some(max) => max,
-                            None if i == bounds_len => lower,
-                            None => upper,
-                        },
-                        count,
-                    };
-                    (i as i64, bucket)
-                })
-                .collect();
-
-            let shift = downscale_shift(&[&buckets], 0);
-            Some(downscale(&buckets, shift).collect())
-        }
-        _ => None,
+    if bounds.is_empty() && counts.len() <= 1 {
+        let avg = sum.map(|sum| sum / count as f64);
+        return Some(vec![Bucket {
+            lower: min.or(avg)?,
+            upper: max.or(avg)?,
+            count,
+        }]);
     }
+    if counts.len() != bounds.len() + 1 || counts.len() > MAX_HISTOGRAM_BUCKETS {
+        return None;
+    }
+
+    let lowest = counts.iter().position(|&count| count > 0);
+    let highest = counts.iter().rposition(|&count| count > 0);
+
+    // Bucket `i` covers `(bounds[i - 1], bounds[i]]`, the first and last bucket are open-ended.
+    let lowers = std::iter::once(None).chain(bounds.iter().copied().map(Some));
+    let uppers = bounds
+        .iter()
+        .copied()
+        .map(Some)
+        .chain(std::iter::once(None));
+
+    let buckets = counts
+        .iter()
+        .copied()
+        .zip(lowers.zip(uppers))
+        .enumerate()
+        .filter(|&(_, (count, _))| count > 0)
+        .map(|(i, (count, (lower, upper)))| {
+            let within = |value: &f64| {
+                lower.is_none_or(|lower| lower <= *value)
+                    && upper.is_none_or(|upper| *value <= upper)
+            };
+            let min = min.filter(|min| Some(i) == lowest && within(min));
+            let max = max.filter(|max| Some(i) == highest && within(max));
+
+            // Without a bound, an open-ended bucket collapses onto its finite edge.
+            let bucket = Bucket {
+                lower: min.or(lower).or(upper)?,
+                upper: max.or(upper).or(lower)?,
+                count,
+            };
+            Some((i as i64, bucket))
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    let shift = downscale_shift(&[&buckets], 0);
+    Some(downscale(&buckets, shift).collect())
 }
 
 /// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest,
@@ -551,6 +531,10 @@ fn exponential_buckets(
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
 ) -> Option<Vec<Bucket>> {
+    if !zero_threshold.is_finite() {
+        return None;
+    }
+
     let negative = exponential_side(scale, negative)?;
     let positive = exponential_side(scale, positive)?;
     // Both sides share the scale, the zero bucket can not be merged.
@@ -626,9 +610,9 @@ fn exponential_side(
 /// total, including `reserved` buckets which are not downscaled.
 fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize) -> u32 {
     let count = |shift| -> usize { sides.iter().map(|s| downscale(s, shift).count()).sum() };
-    (0..63)
+    (0..=MAX_DOWNSCALE_SHIFT)
         .find(|&shift| reserved + count(shift) <= MAX_STORED_BUCKETS)
-        .unwrap_or(63)
+        .unwrap_or(MAX_DOWNSCALE_SHIFT)
 }
 
 /// Merges all buckets with the same index after shifting it by `shift`.
@@ -692,6 +676,18 @@ mod tests {
 
     fn array(values: Vec<i64>) -> Option<Value> {
         AttributeValue::from(values).value.into_value()
+    }
+
+    fn bucket_bounds(metrics: &[Annotated<TraceMetric>]) -> Option<(&Value, &Value)> {
+        let attributes = metrics.first()?.value()?.attributes.value()?;
+        Some((
+            attributes.get_value(BUCKET_LOWERS)?,
+            attributes.get_value(BUCKET_UPPERS)?,
+        ))
+    }
+
+    fn floats(values: Vec<f64>) -> Value {
+        AttributeValue::from(values).value.into_value().unwrap()
     }
 
     #[test]
@@ -900,13 +896,6 @@ mod tests {
                   10.0
                 ]
               },
-              "sentry._internal.bucket_sum_shares": {
-                "type": "array",
-                "value": [
-                  6.666666666666667,
-                  23.333333333333332
-                ]
-              },
               "sentry._internal.bucket_uppers": {
                 "type": "array",
                 "value": [
@@ -989,13 +978,6 @@ mod tests {
                   10.0
                 ]
               },
-              "sentry._internal.bucket_sum_shares": {
-                "type": "array",
-                "value": [
-                  0.0,
-                  20.0
-                ]
-              },
               "sentry._internal.bucket_uppers": {
                 "type": "array",
                 "value": [
@@ -1066,12 +1048,6 @@ mod tests {
                 "type": "array",
                 "value": [
                   4.0
-                ]
-              },
-              "sentry._internal.bucket_sum_shares": {
-                "type": "array",
-                "value": [
-                  10.0
                 ]
               },
               "sentry._internal.bucket_uppers": {
@@ -1187,15 +1163,6 @@ mod tests {
                   2.0
                 ]
               },
-              "sentry._internal.bucket_sum_shares": {
-                "type": "array",
-                "value": [
-                  -1.1428571428571428,
-                  0.0,
-                  1.7142857142857142,
-                  5.428571428571429
-                ]
-              },
               "sentry._internal.bucket_uppers": {
                 "type": "array",
                 "value": [
@@ -1256,6 +1223,78 @@ mod tests {
         assert_eq!(
             bucket_counts(&metrics),
             array([vec![1], vec![2; 16]].concat()).as_ref()
+        );
+    }
+
+    #[test]
+    fn parse_histogram_with_single_bound() {
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "3",
+                    "sum": 9.0,
+                    "min": 0.5,
+                    "bucketCounts": ["1", "1", "1"],
+                    "explicitBounds": [1.0, 5.0]
+                }]
+            }
+        }));
+
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            bucket_bounds(&metrics),
+            Some((&floats(vec![1.0, 1.0, 5.0]), &floats(vec![1.0, 5.0, 5.0])))
+        );
+
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "2",
+                    "sum": 10.0,
+                    "max": 6.0
+                }]
+            }
+        }));
+
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            bucket_bounds(&metrics),
+            Some((&floats(vec![5.0]), &floats(vec![5.0])))
+        );
+    }
+
+    #[test]
+    fn parse_exponential_histogram_with_single_bound() {
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "exponentialHistogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "5",
+                    "sum": 6.0,
+                    "min": -1.5,
+                    "scale": 0,
+                    "zeroCount": "1",
+                    "positive": {"offset": 0, "bucketCounts": ["1", "2"]},
+                    "negative": {"offset": 0, "bucketCounts": ["1"]}
+                }]
+            }
+        }));
+
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            bucket_bounds(&metrics),
+            Some((
+                &floats(vec![-1.5, -0.0, 1.0, 2.0]),
+                &floats(vec![-1.0, 0.0, 2.0, 4.0])
+            ))
         );
     }
 
