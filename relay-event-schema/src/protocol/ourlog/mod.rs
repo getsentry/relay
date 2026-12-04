@@ -47,6 +47,7 @@ impl Getter for OurLog {
     fn get_value(&self, path: &str) -> Option<relay_protocol::Val<'_>> {
         Some(match path.strip_prefix("log.")? {
             "body" => self.body.as_str()?.into(),
+            "level" => self.level.value()?.as_str().into(),
             path => {
                 let key = path.strip_prefix("attributes.")?;
                 let key = key.strip_suffix(".value")?;
@@ -154,7 +155,33 @@ impl Empty for OurLogLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relay_protocol::SerializableAnnotated;
+    use relay_protocol::{SerializableAnnotated, Val};
+
+    #[test]
+    fn test_ourlog_getter() {
+        let log = Annotated::<OurLog>::from_json(
+            r#"{
+                "level": "warn",
+                "body": "Example log record",
+                "attributes": {"foo": {"value": "bar", "type": "string"}}
+            }"#,
+        )
+        .unwrap()
+        .into_value()
+        .unwrap();
+
+        assert_eq!(log.get_value("log.level"), Some(Val::String("warn")));
+        assert_eq!(
+            log.get_value("log.body"),
+            Some(Val::String("Example log record"))
+        );
+        assert_eq!(
+            log.get_value("log.attributes.foo.value"),
+            Some(Val::String("bar"))
+        );
+        assert_eq!(log.get_value("log.unknown"), None);
+        assert_eq!(log.get_value("level"), None);
+    }
 
     #[test]
     fn test_ourlog_serialization() {
