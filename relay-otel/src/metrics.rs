@@ -18,7 +18,7 @@ use opentelemetry_proto::tonic::metrics::v1::{
     number_data_point,
 };
 use opentelemetry_proto::tonic::resource::v1::Resource;
-use relay_base_schema::metrics::{DurationUnit, InformationUnit, MetricUnit};
+use relay_base_schema::metrics::{DurationUnit, FractionUnit, InformationUnit, MetricUnit};
 use relay_conventions::attributes::{SENTRY__ORIGIN, SENTRY__PLATFORM};
 use relay_event_schema::protocol::{
     Attributes, MetricType, SpanId, Timestamp, TraceId, TraceMetric,
@@ -141,13 +141,38 @@ pub fn otel_to_sentry_trace_metrics(
     (metrics, dropped)
 }
 
-/// Maps the OpenTelemetry (UCUM) units, which are not natively understood by Sentry.
+/// Converts an OpenTelemetry (UCUM) unit to a Sentry [`MetricUnit`].
+///
+/// Units without a UCUM mapping fall back to Sentry's unit names.
 fn otel_unit_to_sentry_unit(unit: &str) -> Option<MetricUnit> {
-    match unit {
-        "us" => Some(MetricUnit::Duration(DurationUnit::MicroSecond)),
-        "By" => Some(MetricUnit::Information(InformationUnit::Byte)),
-        unit => unit.parse().ok(),
-    }
+    let unit = match unit {
+        "us" => MetricUnit::Duration(DurationUnit::MicroSecond),
+        "min" => MetricUnit::Duration(DurationUnit::Minute),
+        "h" => MetricUnit::Duration(DurationUnit::Hour),
+        "d" => MetricUnit::Duration(DurationUnit::Day),
+
+        "By" => MetricUnit::Information(InformationUnit::Byte),
+        "kBy" => MetricUnit::Information(InformationUnit::KiloByte),
+        "KiBy" => MetricUnit::Information(InformationUnit::KibiByte),
+        "MBy" => MetricUnit::Information(InformationUnit::MegaByte),
+        "MiBy" => MetricUnit::Information(InformationUnit::MebiByte),
+        "GBy" => MetricUnit::Information(InformationUnit::GigaByte),
+        "GiBy" => MetricUnit::Information(InformationUnit::GibiByte),
+        "TBy" => MetricUnit::Information(InformationUnit::TeraByte),
+        "TiBy" => MetricUnit::Information(InformationUnit::TebiByte),
+        "PBy" => MetricUnit::Information(InformationUnit::PetaByte),
+        "PiBy" => MetricUnit::Information(InformationUnit::PebiByte),
+        "EBy" => MetricUnit::Information(InformationUnit::ExaByte),
+        "EiBy" => MetricUnit::Information(InformationUnit::ExbiByte),
+
+        "1" => MetricUnit::Fraction(FractionUnit::Ratio),
+        "%" => MetricUnit::Fraction(FractionUnit::Percent),
+
+        // Curly braces are UCUM annotations for dimensionless counts, e.g. `{request}`.
+        unit if unit.starts_with('{') && unit.ends_with('}') => MetricUnit::None,
+        unit => return unit.parse().ok(),
+    };
+    Some(unit)
 }
 
 /// Information shared by all data points of a metric.
