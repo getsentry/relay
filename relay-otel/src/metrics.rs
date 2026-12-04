@@ -194,7 +194,6 @@ impl<'a> Point<'a> {
         }
     }
 
-    /// Converts all exemplars and returns the amount of invalid exemplars.
     fn exemplars(&self, exemplars: Vec<Exemplar>, metrics: &mut Vec<TraceMetric>) -> usize {
         let mut dropped = 0;
         for exemplar in exemplars {
