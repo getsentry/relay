@@ -3,11 +3,12 @@
 //! Every data point becomes one trace metric, and every exemplar an additional `exemplar` trace
 //! metric with the same `sentry._internal.point_id`:
 //!
-//!  - Gauges and monotonic delta sums become a `gauge` or `counter`.
+//!  - Gauges and cumulative non-monotonic sums become a `gauge`.
+//!  - Monotonic delta sums become a `counter`.
 //!  - Delta histograms and exponential histograms become a `histogram` with the non-empty
 //!    buckets as arrays, downscaled to at most [`MAX_STORED_BUCKETS`] buckets.
 //!
-//! Cumulative temporality, non-monotonic sums and summaries are not supported.
+//! Other cumulative data, delta non-monotonic sums and summaries are not supported.
 
 use chrono::{DateTime, Utc};
 use opentelemetry_proto::tonic::common::v1::{InstrumentationScope, KeyValue};
@@ -90,6 +91,16 @@ pub fn otel_to_sentry_trace_metrics(
             sum.data_points
                 .into_iter()
                 .map(|point| number_point(&metric, MetricType::Counter, point, &mut metrics))
+                .sum()
+        }
+        // A cumulative up/down counter reports its current value, like a gauge.
+        Some(metric::Data::Sum(sum))
+            if !sum.is_monotonic
+                && sum.aggregation_temporality == AggregationTemporality::Cumulative as i32 =>
+        {
+            sum.data_points
+                .into_iter()
+                .map(|point| number_point(&metric, MetricType::Gauge, point, &mut metrics))
                 .sum()
         }
         Some(metric::Data::Histogram(histogram)) if is_delta(histogram.aggregation_temporality) => {
@@ -1348,6 +1359,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(otel_to_sentry_trace_metrics(nan, None, None).1, 1);
+    }
+
+    #[test]
+    fn parse_cumulative_up_down_counter() {
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.server.active_requests",
+            "sum": {
+                "aggregationTemporality": 2,
+                "isMonotonic": false,
+                "dataPoints": [{"timeUnixNano": "1544712660300000000", "asInt": "-3"}]
+            }
+        }));
+
+        assert_eq!(dropped, 0);
+        let metric = metrics[0].value().unwrap();
+        assert_eq!(metric.ty.value(), Some(&MetricType::Gauge));
+        assert_eq!(metric.value.value(), Some(&Value::F64(-3.0)));
     }
 
     #[test]
