@@ -466,37 +466,35 @@ impl Histogram {
 
         let mut attributes = point.attributes.clone();
         attributes.insert(HISTOGRAM_COUNT, i64::try_from(count).unwrap_or(i64::MAX));
-        // Sum doesn't need to be added since value is mean and count exists.
         if let Some(sum) = sum {
             attributes.insert(HISTOGRAM_SUM, sum);
         }
-        // Below are optional inserts as per the spec, min/max are unknowable.
         if let Some(min) = min {
             attributes.insert(HISTOGRAM_MIN, min);
         }
         if let Some(max) = max {
             attributes.insert(HISTOGRAM_MAX, max);
         }
-        // Lets storage interpolate within exponential buckets on a log scale and rebuild native
-        // exponential histograms. The shift shows how much resolution downscaling lost.
         attributes.insert(HISTOGRAM_KIND, kind.as_str());
         if let HistogramKind::Exponential { scale } = kind {
             attributes.insert(HISTOGRAM_SCALE, scale);
         }
         attributes.insert(HISTOGRAM_MERGE_SHIFT, i64::from(shift));
 
-        let total = buckets
-            .iter()
-            .fold(0u64, |sum, b| sum.saturating_add(b.count));
-
-        let sum_shares: Vec<f64> = buckets.iter().map(|b| b.count as f64 * b.mid()).collect();
-
-        // The approximate mean of the histogram
+        // Without a sum, the mean is approximated from the bucket midpoints.
         let value = match sum {
             Some(sum) => sum / count as f64,
-            None => sum_shares.iter().sum::<f64>() / total as f64,
+            None => {
+                let total = buckets
+                    .iter()
+                    .fold(0u64, |sum, b| sum.saturating_add(b.count));
+                buckets
+                    .iter()
+                    .map(|b| b.count as f64 * b.mid())
+                    .sum::<f64>()
+                    / total as f64
+            }
         };
-
         if !value.is_finite() {
             return dropped;
         }
@@ -688,9 +686,6 @@ fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize) -> u32 {
 
 /// Merges all buckets with the same index after shifting it by `shift`.
 ///
-/// Storage and query cost grow with the amount of buckets, so histograms are downscaled by
-/// default. Projects may be allowed to opt into high resolution buckets, and their cost, later.
-///
 /// Every step of the shift merges two neighbouring buckets, the merged bucket spans from the
 /// lowest to the highest non-empty bucket it contains.
 fn downscale(
@@ -766,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_gauge() {
+    fn test_parse_gauge() {
         let metric = serde_json::from_value(serde_json::json!({
             "name": "queue.size",
             "unit": "By",
@@ -853,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_delta_sum_with_exemplar() {
+    fn test_parse_delta_sum_with_exemplar() {
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.requests",
             "sum": {
@@ -925,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_histogram() {
+    fn test_parse_histogram() {
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
             "unit": "ms",
@@ -1017,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_histogram_without_min_max() {
+    fn test_parse_histogram_without_min_max() {
         // The open-ended first and last bucket collapse onto their finite bound.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
@@ -1099,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_histogram_without_buckets() {
+    fn test_parse_histogram_without_buckets() {
         // A histogram without explicit buckets is a single bucket from minimum to maximum.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
@@ -1186,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_histogram_downscaled() {
+    fn test_parse_histogram_downscaled() {
         // 33 non-empty buckets are one more than can be stored, neighbouring buckets are merged.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
@@ -1214,7 +1209,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_exponential_histogram() {
+    fn test_parse_exponential_histogram() {
         // Values: -1.5 in the negative bucket, 0 in the zero bucket, 1.5, 3 and 3 in the
         // positive buckets `(1, 2]` and `(2, 4]`.
         let (metrics, dropped) = convert(serde_json::json!({
@@ -1319,7 +1314,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_exponential_histogram_downscaled() {
+    fn test_parse_exponential_histogram_downscaled() {
         // The zero bucket and 32 positive buckets do not fit, only the positive buckets are merged.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
@@ -1349,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_histogram_with_single_bound() {
+    fn test_parse_histogram_with_single_bound() {
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
             "histogram": {
@@ -1392,7 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_exponential_histogram_with_single_bound() {
+    fn test_parse_exponential_histogram_with_single_bound() {
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.duration",
             "exponentialHistogram": {
@@ -1421,7 +1416,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_unsupported_metrics() {
+    fn test_parse_unsupported_metrics() {
         let cumulative_sum = convert(serde_json::json!({
             "name": "http.requests",
             "sum": {
@@ -1465,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_invalid_data_points() {
+    fn test_parse_invalid_data_points() {
         // A data point without a value is dropped with all its exemplars.
         let missing_value = convert(serde_json::json!({
             "name": "queue.size",
@@ -1542,7 +1537,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_cumulative_up_down_counter() {
+    fn test_parse_cumulative_up_down_counter() {
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "http.server.active_requests",
             "sum": {
@@ -1559,7 +1554,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_invalid_exemplars() {
+    fn test_parse_invalid_exemplars() {
         // Only the exemplar without a value is dropped, the data point is kept.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "queue.size",
@@ -1577,7 +1572,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_exponential_histogram_max_buckets() {
+    fn test_parse_exponential_histogram_max_buckets() {
         // 160 buckets per side are accepted and merged into buckets of 16.
         let side = serde_json::json!({
             "offset": 0,

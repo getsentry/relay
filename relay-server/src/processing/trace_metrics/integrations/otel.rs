@@ -4,6 +4,7 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
+use relay_event_schema::protocol::TraceMetric;
 use relay_event_schema::protocol::trace_metric::container::{
     ContainerMetadata, InferIp, InferUserAgent, IngestSettings,
 };
@@ -221,7 +222,7 @@ fn estimate_expanded_size(
 
 fn create_intermediates(
     headers: EnvelopeHeaders,
-    metrics: Vec<WithHeader<relay_event_schema::protocol::TraceMetric>>,
+    metrics: Vec<WithHeader<TraceMetric>>,
 ) -> Result<Intermediates> {
     let metadata = ContainerMetadata {
         version: Some(2),
@@ -348,22 +349,21 @@ mod tests {
         assert!(parse_metrics_data(OtelFormat::Protobuf, &payload, 1003).is_ok());
     }
 
-    #[test]
-    fn test_protobuf_and_json_limits_agree() {
-        // The same logical payload is accepted or rejected regardless of its encoding.
-        let small = metrics_with_metrics(10);
-        let large = metrics_with_metrics(2_000);
+    fn parse_both(metrics: &MetricsData) -> (bool, bool) {
+        let proto = parse_metrics_data(OtelFormat::Protobuf, &metrics.encode_to_vec(), 1000);
+        let json = serde_json::to_string(metrics).unwrap();
+        let json = parse_metrics_data(OtelFormat::Json, json.as_bytes(), 1000);
+        (proto.is_ok(), json.is_ok())
+    }
 
-        for (metrics, ok) in [(small, true), (large, false)] {
-            let proto = parse_metrics_data(OtelFormat::Protobuf, &metrics.encode_to_vec(), 1000);
-            let json = parse_metrics_data(
-                OtelFormat::Json,
-                serde_json::to_string(&metrics).unwrap().as_bytes(),
-                1000,
-            );
-            assert_eq!(proto.is_ok(), ok);
-            assert_eq!(json.is_ok(), ok);
-        }
+    #[test]
+    fn test_protobuf_and_json_accept_small() {
+        assert_eq!(parse_both(&metrics_with_metrics(10)), (true, true));
+    }
+
+    #[test]
+    fn test_protobuf_and_json_reject_large() {
+        assert_eq!(parse_both(&metrics_with_metrics(2_000)), (false, false));
     }
 
     #[test]
@@ -389,25 +389,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_estimate_expanded_size_unconverted() {
+    fn estimate_unconverted(mut metric: serde_json::Value) -> usize {
         let resource: Resource = serde_json::from_value(serde_json::json!({
             "attributes": [{"key": "large", "value": {"stringValue": "x".repeat(10_000)}}]
         }))
         .unwrap();
-        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
+        metric["name"] = serde_json::json!("queue.size");
+        let metric: Metric = serde_json::from_value(metric).unwrap();
+        estimate_expanded_size(&metric, Some(&resource), None)
+    }
 
-        for data in [
-            serde_json::json!({"sum": {"dataPoints": points, "aggregationTemporality": 2, "isMonotonic": true}}),
-            serde_json::json!({"sum": {"dataPoints": points, "aggregationTemporality": 1, "isMonotonic": false}}),
-            serde_json::json!({"histogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}}),
-            serde_json::json!({"exponentialHistogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}}),
-        ] {
-            let mut metric = data;
-            metric["name"] = serde_json::json!("queue.size");
-            let metric: Metric = serde_json::from_value(metric).unwrap();
-            assert_eq!(estimate_expanded_size(&metric, Some(&resource), None), 0);
-        }
+    #[test]
+    fn test_estimate_expanded_size_cumulative_monotonic_sum() {
+        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
+        let metric = serde_json::json!({
+            "sum": {"dataPoints": points, "aggregationTemporality": 2, "isMonotonic": true}
+        });
+        assert_eq!(estimate_unconverted(metric), 0);
+    }
+
+    #[test]
+    fn test_estimate_expanded_size_delta_non_monotonic_sum() {
+        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
+        let metric = serde_json::json!({
+            "sum": {"dataPoints": points, "aggregationTemporality": 1, "isMonotonic": false}
+        });
+        assert_eq!(estimate_unconverted(metric), 0);
+    }
+
+    #[test]
+    fn test_estimate_expanded_size_cumulative_histogram() {
+        let metric = serde_json::json!({
+            "histogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}
+        });
+        assert_eq!(estimate_unconverted(metric), 0);
+    }
+
+    #[test]
+    fn test_estimate_expanded_size_cumulative_exponential_histogram() {
+        let metric = serde_json::json!({
+            "exponentialHistogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}
+        });
+        assert_eq!(estimate_unconverted(metric), 0);
     }
 
     #[test]

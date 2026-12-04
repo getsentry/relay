@@ -1,4 +1,4 @@
-use relay_event_schema::protocol::TraceMetric;
+use relay_event_schema::protocol::{TraceMetric, attributes_memory_size, value_memory_size};
 
 use crate::envelope::WithHeader;
 
@@ -47,13 +47,13 @@ pub fn calculate_memory_size(metric: &TraceMetric) -> usize {
     memory_size += metric.name.value().map_or(0, |s| s.len());
 
     if let Some(attributes) = metric.attributes.value() {
-        memory_size += relay_event_schema::protocol::attributes_memory_size(attributes);
+        memory_size += attributes_memory_size(attributes);
     }
 
     memory_size += metric
         .other
         .iter()
-        .map(|(k, v)| k.len() + relay_event_schema::protocol::value_memory_size(v))
+        .map(|(k, v)| k.len() + value_memory_size(v))
         .sum::<usize>();
 
     memory_size
