@@ -634,7 +634,7 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
                                     ],
                                 },
                             },
-                            # Non-monotonic sums are not supported.
+                            # Delta non-monotonic sums are not supported.
                             {
                                 "name": "queue.delta",
                                 "sum": {
