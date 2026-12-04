@@ -311,7 +311,6 @@ def test_trace_metric_validation(
     relay = relay(relay_with_processing(options=config), options=config)
     start = datetime.now(timezone.utc)
 
-    # Missing required field type
     invalid_payload = {
         "timestamp": start.timestamp(),
         "trace_id": "5b8efff798038103d269b633813fc60c",

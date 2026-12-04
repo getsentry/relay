@@ -107,11 +107,14 @@ impl From<&str> for AttributeValue {
     }
 }
 
-impl From<Vec<String>> for AttributeValue {
-    fn from(value: Vec<String>) -> Self {
+impl<T> From<Vec<T>> for AttributeValue
+where
+    Value: From<T>,
+{
+    fn from(value: Vec<T>) -> Self {
         let values = value
             .into_iter()
-            .map(|value| Annotated::new(Value::String(value)))
+            .map(|value| Annotated::new(value.into()))
             .collect();
 
         Self {

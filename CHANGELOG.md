@@ -16,6 +16,7 @@
 - Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
 - Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data.  ([#6777](https://github.com/getsentry/relay/pull/6777)
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
+- Add the OTLP `/v1/metrics` endpoint for trace metrics, supporting gauges, monotonic delta sums, cumulative non-monotonic sums and delta histograms. This is behind the `organizations:relay-otel-metrics-endpoint` feature. ([#6790](https://github.com/getsentry/relay/pull/6790))
 
 **Bug Fixes**:
 
