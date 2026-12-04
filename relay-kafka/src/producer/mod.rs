@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use rdkafka::error::KafkaError;
 use rdkafka::message::Header;
 use rdkafka::producer::BaseRecord;
+use rdkafka_sys::RDKafkaErrorCode;
 use relay_statsd::metric;
 use sentry_arroyo::backends::ProducerError;
 use sentry_arroyo::backends::kafka::config_blob::ProducerSelector;
@@ -16,6 +18,7 @@ use sentry_arroyo::backends::kafka::reload::{ReloadConfig, ReloadError};
 use sentry_arroyo::backends::kafka::reloading_producer::ReloadingKafkaProducer;
 use sentry_arroyo::types::Topic;
 use thiserror::Error;
+use tokio::task::JoinSet;
 
 use crate::KafkaTopicConfig;
 use crate::config::{KafkaParams, KafkaTopic};
@@ -163,12 +166,6 @@ struct TopicProducer {
     pub rate_limiter: Option<KafkaRateLimits>,
 }
 
-impl TopicProducer {
-    async fn wait_empty(&self) {
-        self.producer.context().inflight().wait_empty().await
-    }
-}
-
 /// Where producers take their initial Kafka config from, and how they reload it.
 #[derive(Debug, Clone, Copy)]
 pub struct KafkaConfigSource<'a> {
@@ -291,14 +288,9 @@ impl Producer {
             record = record.headers(headers);
         }
 
-        // In theory the delivery callback can run before `produce_record` returns, so increment
-        // the reference counter before:
-        producer.context().inflight().increment();
-
         producer
             .produce_record(record)
-            .map_err(ClientError::SendFailed)
-            .inspect_err(|_| producer.context().inflight().decrement())?;
+            .map_err(ClientError::SendFailed)?;
 
         Ok(topic_name)
     }
@@ -374,11 +366,24 @@ impl KafkaClient {
 
     /// Await until all messages have been delivered.
     pub async fn wait_empty(&self) {
+        let mut joins = JoinSet::new();
         for producer in self.producers.values() {
             for topic_producer in &producer.topic_producers.producers {
-                topic_producer.wait_empty().await;
+                let producer = Arc::clone(&topic_producer.producer);
+                joins.spawn_blocking(move || {
+                    while producer.in_flight_count() > 0 {
+                        match producer.flush_for(Duration::from_secs(1)) {
+                            Ok(())
+                            | Err(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut)) => {}
+                            Err(e) => {
+                                relay_log::error!("error flushing topic: {e}");
+                            }
+                        }
+                    }
+                });
             }
         }
+        joins.join_all().await;
     }
 
     /// Sends the payload to the correct producer for the current topic.
@@ -588,35 +593,6 @@ mod tests {
             .iter()
             .map(|tp| &tp.producer)
             .collect()
-    }
-
-    #[tokio::test]
-    async fn test_waits_for_inflight_messages() {
-        let cluster = MockCluster::new(1).unwrap();
-        cluster
-            .broker_round_trip_time(1, Duration::from_millis(100))
-            .unwrap();
-        let servers = cluster.bootstrap_servers();
-        let blob = blob(&servers, &["ingest-events"]);
-        let params = params(&servers);
-        let secondary = BTreeMap::new();
-        let assignment = TopicAssignment::from("ingest-events".to_owned());
-        let configs = assignment.kafka_configs(&params, &secondary).unwrap();
-        let client = KafkaClient::builder()
-            .add_kafka_topic_config(KafkaTopic::Events, &configs, false, &source(&blob))
-            .unwrap()
-            .build();
-
-        // Keep the underlying producer alive so its own drop cannot drain the message.
-        let producer = Arc::clone(producers(&client, KafkaTopic::Events)[0]);
-        client
-            .send(KafkaTopic::Events, None, None, "event", b"payload")
-            .unwrap();
-        assert_eq!(producer.context().inflight().get(), 1);
-
-        producer.context().inflight().wait_empty().await;
-
-        assert_eq!(producer.context().inflight().get(), 0);
     }
 
     /// Every shard needs its own producer, since each is a separate physical
