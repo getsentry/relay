@@ -376,12 +376,11 @@ impl Histogram {
     /// A single bound can not be used to bound the open-ended buckets, so both bounds are only
     /// used if both are known.
     fn bounds(&self) -> Option<(Option<f64>, Option<f64>)> {
-        let (min, max) = self.min.zip(self.max).unzip();
-        let finite = [self.sum, min, max]
+        let finite = [self.sum, self.min, self.max]
             .into_iter()
             .flatten()
             .all(f64::is_finite);
-        finite.then_some((min, max))
+        finite.then(|| self.min.zip(self.max).unzip())
     }
 
     /// Converts the histogram with its non-empty buckets and returns the amount of dropped data.
@@ -658,7 +657,7 @@ fn otel_attributes_into(attributes: &mut Attributes, otel_attributes: Vec<KeyVal
 
 #[cfg(test)]
 mod tests {
-    use opentelemetry_proto::tonic::metrics::v1::Gauge;
+    use opentelemetry_proto::tonic::metrics::v1::{Gauge, Histogram as OtelHistogram};
     use relay_event_schema::protocol::AttributeValue;
     use relay_protocol::SerializableAnnotated;
 
@@ -1348,6 +1347,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(otel_to_sentry_trace_metrics(nan, None, None).1, 1);
+
+        // A non-finite minimum is invalid, even without a maximum.
+        let infinite_min = OtelMetric {
+            name: "http.server.duration".to_owned(),
+            data: Some(metric::Data::Histogram(OtelHistogram {
+                aggregation_temporality: AggregationTemporality::Delta as i32,
+                data_points: vec![HistogramDataPoint {
+                    time_unix_nano: 1544712660300000000,
+                    count: 1,
+                    sum: Some(5.0),
+                    min: Some(f64::INFINITY),
+                    bucket_counts: vec![1, 0],
+                    explicit_bounds: vec![10.0],
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        };
+        let (metrics, dropped) = otel_to_sentry_trace_metrics(infinite_min, None, None);
+        assert!(metrics.is_empty());
+        assert_eq!(dropped, 1);
     }
 
     #[test]
