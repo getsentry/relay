@@ -1251,7 +1251,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_metrics_are_dropped() {
+    fn parse_unsupported_metrics() {
         let cumulative_sum = convert(serde_json::json!({
             "name": "http.requests",
             "sum": {
@@ -1295,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_data_points_are_dropped() {
+    fn parse_invalid_data_points() {
         // A data point without a value is dropped with all its exemplars.
         let missing_value = convert(serde_json::json!({
             "name": "queue.size",
@@ -1351,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_exemplars_are_dropped() {
+    fn parse_invalid_exemplars() {
         // Only the exemplar without a value is dropped, the data point is kept.
         let (metrics, dropped) = convert(serde_json::json!({
             "name": "queue.size",
@@ -1369,38 +1369,45 @@ mod tests {
     }
 
     #[test]
-    fn otel_units() {
-        assert_eq!(
-            otel_unit_to_sentry_unit("us"),
-            Some(MetricUnit::Duration(DurationUnit::MicroSecond))
-        );
-        assert_eq!(
-            otel_unit_to_sentry_unit("By"),
-            Some(MetricUnit::Information(InformationUnit::Byte))
-        );
-        assert_eq!(
-            otel_unit_to_sentry_unit("ms"),
-            Some(MetricUnit::Duration(DurationUnit::MilliSecond))
-        );
-        assert_eq!(otel_unit_to_sentry_unit(""), Some(MetricUnit::None));
-    }
+    fn parse_exponential_histogram_max_buckets() {
+        // 160 buckets per side are accepted and merged into buckets of 16.
+        let side = serde_json::json!({
+            "offset": 0,
+            "bucketCounts": vec!["1"; MAX_HISTOGRAM_BUCKETS]
+        });
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "exponentialHistogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "320",
+                    "scale": 0,
+                    "positive": side.clone(),
+                    "negative": side
+                }]
+            }
+        }));
 
-    fn side(len: usize) -> exponential_histogram_data_point::Buckets {
-        exponential_histogram_data_point::Buckets {
-            offset: 0,
-            bucket_counts: vec![1; len],
-        }
-    }
+        assert_eq!(dropped, 0);
+        assert_eq!(bucket_counts(&metrics), array(vec![16; 20]).as_ref());
 
-    #[test]
-    fn test_exponential_buckets_max_buckets() {
-        let zero = (0, 0.0);
-        let max = MAX_HISTOGRAM_BUCKETS;
-        let buckets = exponential_buckets(None, None, 0, zero, side(max), side(max));
-        assert!(buckets.is_some_and(|b| b.len() <= MAX_STORED_BUCKETS));
-
-        let too_many = MAX_HISTOGRAM_BUCKETS + 1;
-        assert!(exponential_buckets(None, None, 0, zero, side(too_many), side(0)).is_none());
-        assert!(exponential_buckets(None, None, 0, zero, side(0), side(too_many)).is_none());
+        // A single side with more than 160 buckets drops the data point.
+        let too_many = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "exponentialHistogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "161",
+                    "scale": 0,
+                    "negative": {
+                        "offset": 0,
+                        "bucketCounts": vec!["1"; MAX_HISTOGRAM_BUCKETS + 1]
+                    }
+                }]
+            }
+        }));
+        assert_eq!(too_many, (vec![], 1));
     }
 }

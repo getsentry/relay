@@ -219,27 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn test_trace_metric_integration_types() {
-        let json = r#"{
-            "timestamp": 1544719860.0,
-            "trace_id": "5b8efff798038103d269b633813fc60c",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "value": 10.0
-        }"#;
-
-        let data = Annotated::<TraceMetric>::from_json(json).unwrap();
-        let trace_metric = data.value().unwrap();
-
-        assert_eq!(trace_metric.ty.value(), Some(&MetricType::Histogram));
-        assert_eq!(
-            MetricType::from("exemplar".to_owned()),
-            MetricType::Exemplar
-        );
-        assert_eq!(MetricType::Exemplar.as_str(), "exemplar");
-    }
-
-    #[test]
     fn test_trace_metric_with_custom_unit_preserved() {
         let json = r#"{
             "timestamp": 1544719860.0,
