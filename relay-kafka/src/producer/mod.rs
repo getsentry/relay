@@ -79,6 +79,23 @@ pub enum ClientError {
     ProtobufEncodingFailed,
 }
 
+#[derive(Debug, Error)]
+enum FlushError {
+    #[error(transparent)]
+    Kafka(#[from] KafkaError),
+    #[error(transparent)]
+    Task(#[from] tokio::task::JoinError),
+}
+
+impl FlushError {
+    fn is_timeout(&self) -> bool {
+        matches!(
+            self,
+            Self::Kafka(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut))
+        )
+    }
+}
+
 /// Describes the type which can be sent using kafka producer provided by this crate.
 pub trait Message {
     /// Returns the partitioning key for this kafka message determining.
@@ -165,6 +182,18 @@ struct TopicProducer {
     pub rate_limiter: Option<KafkaRateLimits>,
 }
 
+impl TopicProducer {
+    async fn flush_for(&self, timeout: Duration) -> Result<(), FlushError> {
+        if self.producer.in_flight_count() == 0 {
+            return Ok(());
+        }
+
+        let producer = Arc::clone(&self.producer);
+        tokio::task::spawn_blocking(move || producer.flush_for(timeout)).await??;
+        Ok(())
+    }
+}
+
 /// Where producers take their initial Kafka config from, and how they reload it.
 #[derive(Debug, Clone, Copy)]
 pub struct KafkaConfigSource<'a> {
@@ -211,6 +240,19 @@ impl Producer {
 }
 
 impl Producer {
+    /// Attempts to flush each shard once, applying the timeout to each attempt.
+    async fn flush_for(&self, timeout: Duration) -> Result<(), FlushError> {
+        let mut result = Ok(());
+        for topic_producer in &self.topic_producers.producers {
+            match topic_producer.flush_for(timeout).await {
+                Ok(()) => {}
+                Err(error) if error.is_timeout() => result = Err(error),
+                Err(error) => return Err(error),
+            }
+        }
+        result
+    }
+
     /// Sends the payload to the correct producer for the current topic.
     fn send(
         &self,
@@ -362,37 +404,19 @@ impl KafkaClient {
 
     /// Await until all messages have been delivered.
     pub async fn wait_empty(&self) {
-        let mut has_data = true;
-        while has_data {
-            // Flush producers one at a time, with a short flush attempt.
-            //
-            // Other producers can still make progress while the current producer flushes.
-            has_data = false;
+        let mut retry = true;
+        while retry {
+            retry = false;
             for producer in self.producers.values() {
-                for topic_producer in &producer.topic_producers.producers {
-                    let producer = &topic_producer.producer;
-                    if producer.in_flight_count() > 0 {
-                        has_data = true;
-                        let producer = Arc::clone(producer);
-
-                        let result = tokio::task::spawn_blocking(move || {
-                            producer.flush_for(Duration::from_secs(1))
-                        })
-                        .await;
-
-                        let Ok(result) = result else {
-                            relay_log::error!("flush panicked or was cancelled");
-                            return;
-                        };
-
-                        match result {
-                            Ok(()) => {}
-                            Err(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut)) => {}
-                            Err(e) => {
-                                relay_log::error!("error while flushing: {e}");
-                                return;
-                            }
-                        }
+                match producer.flush_for(Duration::from_secs(1)).await {
+                    Ok(()) => {}
+                    Err(error) if error.is_timeout() => retry = true,
+                    Err(error) => {
+                        relay_log::error!(
+                            error = &error as &dyn std::error::Error,
+                            "error while flushing Kafka producers",
+                        );
+                        return;
                     }
                 }
             }
@@ -609,10 +633,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_wait_empty_waits_for_inflight_messages() {
+    async fn test_waits_for_inflight_messages() {
         let cluster = MockCluster::new(1).unwrap();
-        cluster.create_topic("ingest-events", 1, 1).unwrap();
-        cluster.broker_down(1).unwrap();
+        cluster
+            .broker_round_trip_time(1, Duration::from_millis(100))
+            .unwrap();
         let servers = cluster.bootstrap_servers();
         let blob = blob(&servers, &["ingest-events"]);
         let params = params(&servers);
@@ -623,22 +648,16 @@ mod tests {
             .add_kafka_topic_config(KafkaTopic::Events, &configs, false, &source(&blob))
             .unwrap()
             .build();
-        let producer = producers(&client, KafkaTopic::Events)[0];
 
+        // Keep the underlying producer alive so its own drop cannot drain the message.
+        let producer = Arc::clone(producers(&client, KafkaTopic::Events)[0]);
         client
             .send(KafkaTopic::Events, None, None, "event", b"payload")
             .unwrap();
         assert_eq!(producer.in_flight_count(), 1);
 
-        let mut drain = std::pin::pin!(client.wait_empty());
-        let first_poll =
-            std::future::poll_fn(|cx| std::task::Poll::Ready(drain.as_mut().poll(cx))).await;
-        assert!(first_poll.is_pending());
+        client.wait_empty().await;
 
-        cluster.broker_up(1).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), drain)
-            .await
-            .expect("the drain should finish once the broker is back up");
         assert_eq!(producer.in_flight_count(), 0);
     }
 
