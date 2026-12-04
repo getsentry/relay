@@ -596,11 +596,6 @@ fn histogram_buckets(
 
 /// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest,
 /// `None` if a side has more than [`MAX_HISTOGRAM_BUCKETS`] buckets.
-///
-/// OTLP indexes the buckets of negative values by their absolute value, so their bounds are
-/// negated and their order reversed to put all buckets on one axis. The zero bucket holds all
-/// values within the zero threshold. The lowest and highest non-empty bucket are bounded by the
-/// minimum and maximum, if they are within the bucket.
 fn exponential_buckets(
     min: Option<f64>,
     max: Option<f64>,
@@ -648,7 +643,6 @@ fn exponential_buckets(
 
     Some(Buckets {
         buckets,
-        // Every shift halves the scale.
         kind: HistogramKind::Exponential {
             scale: i64::from(scale) - i64::from(shift),
         },
