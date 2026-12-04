@@ -263,8 +263,6 @@ pub struct OverridableConfig {
     pub public_key: Option<String>,
     /// Outcome source
     pub outcome_source: Option<String>,
-    /// shutdown timeout
-    pub shutdown_timeout: Option<String>,
     /// Server name reported in the Sentry SDK.
     pub server_name: Option<String>,
 }
@@ -701,13 +699,21 @@ pub struct Limits {
     /// The maximum number of seconds a query is allowed to take across retries. Individual requests
     /// have lower timeouts. Defaults to 30 seconds.
     pub query_timeout: u64,
-    /// The maximum number of seconds to wait for pending envelopes after receiving a shutdown
-    /// signal.
-    pub shutdown_timeout: u64,
     /// Server keep-alive timeout in seconds.
     ///
     /// By default, keep-alive is set to 5 seconds.
     pub keepalive_timeout: u64,
+    /// How long Relay waits for a request on an HTTP/1.1 connection, in seconds.
+    ///
+    /// Relay closes the connection if the request headers don't arrive in time. This also
+    /// applies to idle connections waiting for their next request.
+    ///
+    /// Behind a proxy like nginx, set this higher than the proxy's keep-alive timeout.
+    /// Otherwise Relay can close a connection just as the proxy sends a request on it,
+    /// and the client gets an error.
+    ///
+    /// Defaults to 5 seconds.
+    pub header_read_timeout: u64,
     /// Server idle timeout in seconds.
     ///
     /// The idle timeout limits the amount of time a connection is kept open without activity.
@@ -769,8 +775,8 @@ impl Default for Limits {
             max_thread_count: num_cpus::get(),
             max_pool_concurrency: 1,
             query_timeout: 30,
-            shutdown_timeout: 10,
             keepalive_timeout: 5,
+            header_read_timeout: 5,
             idle_timeout: None,
             max_connections: None,
             tcp_listen_backlog: 1024,
@@ -1848,12 +1854,6 @@ impl ConfigInner {
             self.values.outcomes.source = overrides.outcome_source.clone();
         }
 
-        if let Some(shutdown_timeout) = &overrides.shutdown_timeout
-            && let Ok(shutdown_timeout) = shutdown_timeout.parse::<u64>()
-        {
-            self.values.limits.shutdown_timeout = shutdown_timeout;
-        }
-
         if let Some(server_name) = overrides.server_name.clone() {
             self.values.sentry.server_name = Some(server_name.into());
         }
@@ -2794,17 +2794,18 @@ impl ConfigSnapshot {
         Duration::from_secs(self.inner.values.limits.query_timeout)
     }
 
-    /// The maximum number of seconds to wait for pending envelopes after receiving a shutdown
-    /// signal.
-    pub fn shutdown_timeout(&self) -> Duration {
-        Duration::from_secs(self.inner.values.limits.shutdown_timeout)
-    }
-
     /// Returns the server keep-alive timeout in seconds.
     ///
     /// By default keep alive is set to a 5 seconds.
     pub fn keepalive_timeout(&self) -> Duration {
         Duration::from_secs(self.inner.values.limits.keepalive_timeout)
+    }
+
+    /// Returns how long Relay waits for a request on an HTTP/1.1 connection.
+    ///
+    /// This also limits how long idle connections stay open.
+    pub fn header_read_timeout(&self) -> Duration {
+        Duration::from_secs(self.inner.values.limits.header_read_timeout)
     }
 
     /// Returns the server idle timeout in seconds.

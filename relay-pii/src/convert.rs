@@ -7,7 +7,6 @@ use crate::regexes::SENSITIVE_COOKIE_NAMES;
 use crate::selector::{SelectorPathItem, SelectorSpec};
 use crate::{
     DataScrubbingConfig, LazyPattern, PiiConfig, RedactPairRule, Redaction, RuleSpec, RuleType,
-    Vars,
 };
 
 /// Fields that the legacy data scrubber cannot strip.
@@ -15,7 +14,7 @@ use crate::{
 /// We define this list independently of `metastructure(pii = true/false)` because the new PII
 /// scrubber should be able to strip more.
 static DATASCRUBBER_IGNORE: LazyLock<SelectorSpec> = LazyLock::new(|| {
-    "(debug_meta.** | $frame.filename | $frame.abs_path | $logentry.formatted | $error.value | $request.headers.user-agent)"
+    "(debug_meta.** | $logentry.formatted | $error.value | $request.headers.user-agent)"
         .parse()
         .unwrap()
 });
@@ -33,7 +32,7 @@ static KNOWN_IP_FIELDS: LazyLock<SelectorSpec> = LazyLock::new(|| {
 /// or array (with `"name=value"` entries). Don't use this with the `"@anything:filter"`
 /// rule or all cookies will be scrubbed!
 static BULK_COOKIES: LazyLock<SelectorSpec> = LazyLock::new(|| {
-    "(*.'http.request.header.cookie'.*)|((*.'http.request.header.cookie'))|(*.'http.response.header.set-cookie'.*)|((*.'http.response.header.set-cookie'))"
+    "(*.'http.request.header.cookie'.*)|(*.'http.request.header.cookie')|(*.'http.response.header.set-cookie'.*)|(*.'http.response.header.set-cookie')"
         .parse()
         .unwrap()
 });
@@ -170,8 +169,6 @@ pub fn to_pii_config(datascrubbing_config: &DataScrubbingConfig) -> Option<PiiCo
                 // ugly: regex::escape returns owned string
                 re.push_str(&regex::escape(field));
             }
-
-            re.push_str("");
             Some(re)
         } else {
             None
@@ -234,7 +231,6 @@ pub fn to_pii_config(datascrubbing_config: &DataScrubbingConfig) -> Option<PiiCo
 
     Some(PiiConfig {
         rules: custom_rules,
-        vars: Vars::default(),
         applications,
         ..Default::default()
     })
@@ -359,7 +355,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
         insta::assert_json_snapshot!(simple_enabled_pii_config(), @r#"
         {
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent)": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent)": [
               "@common:filter",
               "@ip:replace"
             ],
@@ -395,7 +391,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
         insta::assert_json_snapshot!(pii_config, @r#"
         {
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent)": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent)": [
               "@common:filter",
               "@ip:replace"
             ],
@@ -441,7 +437,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
             }
           },
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent)": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent)": [
               "@common:filter",
               "@ip:replace",
               "strip-fields"
@@ -478,7 +474,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
         insta::assert_json_snapshot!(pii_config, @r#"
         {
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent) && !foobar": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent) && !foobar": [
               "@common:filter",
               "@ip:replace"
             ],
@@ -516,7 +512,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
         insta::assert_json_snapshot!(pii_config, @r#"
         {
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent)": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent)": [
               "@ip:replace"
             ],
             "$http.env.REMOTE_ADDR || $user.ip_address || $sdk.client_ip || $span.sentry_tags.'user.ip' || attributes.'client.address' || attributes.'user.ip_address'": [
@@ -1457,7 +1453,7 @@ THd+9FBxiHLGXNKhG/FRSyREXEt+NyYIf/0cyByc9tNksat794ddUqnLOg0vwSkv
             }
           },
           "applications": {
-            "($string || $number || $array || $object) && !(debug_meta.** || $frame.filename || $frame.abs_path || $logentry.formatted || $error.value || $http.headers.user-agent)": [
+            "($string || $number || $array || $object) && !(debug_meta.** || $logentry.formatted || $error.value || $http.headers.user-agent)": [
               "@common:filter",
               "@ip:replace",
               "strip-fields"

@@ -77,6 +77,7 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         client_sample_rate: 1.0,
         server_sample_rate: 1.0,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })

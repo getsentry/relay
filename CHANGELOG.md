@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Breaking Changes**:
+
+- Remove `shutdown_timeout` config parameter. Users should send an external kill signal as hard shutdown instead. ([#6777](https://github.com/getsentry/relay/pull/6777))
+
 **Features**:
 
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
@@ -9,6 +13,9 @@
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
+- Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
+- Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data.  ([#6777](https://github.com/getsentry/relay/pull/6777)
+- Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
 - Add the OTLP `/v1/metrics` endpoint for trace metrics, supporting gauges, monotonic delta sums, cumulative non-monotonic sums and delta histograms. This is behind the `organizations:relay-otel-metrics-endpoint` feature. ([#6790](https://github.com/getsentry/relay/pull/6790))
 
 **Bug Fixes**:
@@ -23,6 +30,7 @@
 - Do not derive `sentry.user` for streamed spans from user attributes removed, replaced or masked by PII scrubbing. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
+ - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
 
 **Internal**:
 
@@ -38,9 +46,10 @@
 - Improve performance for logs, spans and trace metrics by parsing a user agent only once when it repeats across items. ([#6677](https://github.com/getsentry/relay/pull/6677))
 - Use `multra` instead of `multer` for multipart parsing. ([#6723](https://github.com/getsentry/relay/pull/6723))
 - Update sentry-conventions to [0.37.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.37.0). Adds `sentry.user`, `page.server_rendering.age`, `client.as.number`, `client.as.organization`, `db.response.returned_rows`, `http.response.delivery_type`, and Elixir runtime metric attributes, deprecates `http.response_delivery_type`, moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`, and documents the chat-based `gen_ai.input.messages` shape and the `gen_ai.extract` and `gen_ai.decide` input and output shapes. ([#6728](https://github.com/getsentry/relay/pull/6728), [#6762](https://github.com/getsentry/relay/pull/6762), [#6774](https://github.com/getsentry/relay/pull/6774))
-- Increase the maximum depth of stack frame variables from 5 to 10. ([#6733](https://github.com/getsentry/relay/pull/6733))
+- Increase the maximum depth of stack frame variables from 5 to 20. ([#6733](https://github.com/getsentry/relay/pull/6733), [#6805](https://github.com/getsentry/relay/pull/6805))
 - Bound all span expansions/deserializations. ([#6651](https://github.com/getsentry/relay/pull/6651))
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
+- Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
 
 ## 26.11.0
 
