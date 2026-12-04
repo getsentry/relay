@@ -240,19 +240,6 @@ impl Producer {
 }
 
 impl Producer {
-    /// Attempts to flush each shard once, applying the timeout to each attempt.
-    async fn flush_for(&self, timeout: Duration) -> Result<(), FlushError> {
-        let mut result = Ok(());
-        for topic_producer in &self.topic_producers.producers {
-            match topic_producer.flush_for(timeout).await {
-                Ok(()) => {}
-                Err(error) if error.is_timeout() => result = Err(error),
-                Err(error) => return Err(error),
-            }
-        }
-        result
-    }
-
     /// Sends the payload to the correct producer for the current topic.
     fn send(
         &self,
@@ -408,15 +395,17 @@ impl KafkaClient {
         while retry {
             retry = false;
             for producer in self.producers.values() {
-                match producer.flush_for(Duration::from_secs(1)).await {
-                    Ok(()) => {}
-                    Err(error) if error.is_timeout() => retry = true,
-                    Err(error) => {
-                        relay_log::error!(
-                            error = &error as &dyn std::error::Error,
-                            "error while flushing Kafka producers",
-                        );
-                        return;
+                for topic_producer in &producer.topic_producers.producers {
+                    match topic_producer.flush_for(Duration::from_secs(1)).await {
+                        Ok(()) => {}
+                        Err(error) if error.is_timeout() => retry = true,
+                        Err(error) => {
+                            relay_log::error!(
+                                error = &error as &dyn std::error::Error,
+                                "error while flushing Kafka producers",
+                            );
+                            return;
+                        }
                     }
                 }
             }
