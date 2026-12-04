@@ -1,5 +1,5 @@
 use opentelemetry_proto::tonic::common::v1::{InstrumentationScope, KeyValue};
-use opentelemetry_proto::tonic::metrics::v1::{Gauge, Metric, Sum, metric};
+use opentelemetry_proto::tonic::metrics::v1::{AggregationTemporality, Gauge, Metric, Sum, metric};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 use relay_cogs::AppFeature;
@@ -171,31 +171,51 @@ fn estimate_expanded_size(
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
 ) -> usize {
-    let shared = resource.map_or(0, Message::encoded_len) + scope.map_or(0, Message::encoded_len);
+    let shared = metric.name.len()
+        + resource.map_or(0, Message::encoded_len)
+        + scope.map_or(0, Message::encoded_len);
     let point = |attributes: &[KeyValue], exemplars: usize| {
         let own: usize = attributes.iter().map(Message::encoded_len).sum();
         (shared + own).saturating_mul(1 + exemplars)
     };
+    let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
+    let is_cumulative = |temporality| temporality == AggregationTemporality::Cumulative as i32;
 
     match &metric.data {
-        Some(
-            metric::Data::Gauge(Gauge { data_points }) | metric::Data::Sum(Sum { data_points, .. }),
-        ) => data_points
+        Some(metric::Data::Gauge(Gauge { data_points })) => data_points
             .iter()
             .map(|p| point(&p.attributes, p.exemplars.len()))
             .fold(0, usize::saturating_add),
-        Some(metric::Data::Histogram(histogram)) => histogram
-            .data_points
-            .iter()
-            .map(|p| point(&p.attributes, p.exemplars.len()))
-            .fold(0, usize::saturating_add),
-        Some(metric::Data::ExponentialHistogram(histogram)) => histogram
-            .data_points
-            .iter()
-            .map(|p| point(&p.attributes, p.exemplars.len()))
-            .fold(0, usize::saturating_add),
-        // Summaries are not converted.
-        Some(metric::Data::Summary(_)) | None => 0,
+        Some(metric::Data::Sum(Sum {
+            data_points,
+            aggregation_temporality,
+            is_monotonic,
+        })) if (*is_monotonic && is_delta(*aggregation_temporality))
+            || (!*is_monotonic && is_cumulative(*aggregation_temporality)) =>
+        {
+            data_points
+                .iter()
+                .map(|p| point(&p.attributes, p.exemplars.len()))
+                .fold(0, usize::saturating_add)
+        }
+        Some(metric::Data::Histogram(histogram)) if is_delta(histogram.aggregation_temporality) => {
+            histogram
+                .data_points
+                .iter()
+                .map(|p| point(&p.attributes, p.exemplars.len()))
+                .fold(0, usize::saturating_add)
+        }
+        Some(metric::Data::ExponentialHistogram(histogram))
+            if is_delta(histogram.aggregation_temporality) =>
+        {
+            histogram
+                .data_points
+                .iter()
+                .map(|p| point(&p.attributes, p.exemplars.len()))
+                .fold(0, usize::saturating_add)
+        }
+        // Other metrics are not converted.
+        Some(_) | None => 0,
     }
 }
 
@@ -362,8 +382,32 @@ mod tests {
         let estimated = estimate_expanded_size(&metric, Some(&resource), None);
         assert!(estimated >= 1_000 * 10_000);
 
-        // Without attributes, there is nothing to copy.
-        assert_eq!(estimate_expanded_size(&metric, None, None), 0);
+        // Without attributes, only the name is copied.
+        assert_eq!(
+            estimate_expanded_size(&metric, None, None),
+            1_000 * "queue.size".len()
+        );
+    }
+
+    #[test]
+    fn test_estimate_expanded_size_unconverted() {
+        let resource: Resource = serde_json::from_value(serde_json::json!({
+            "attributes": [{"key": "large", "value": {"stringValue": "x".repeat(10_000)}}]
+        }))
+        .unwrap();
+        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
+
+        for data in [
+            serde_json::json!({"sum": {"dataPoints": points, "aggregationTemporality": 2, "isMonotonic": true}}),
+            serde_json::json!({"sum": {"dataPoints": points, "aggregationTemporality": 1, "isMonotonic": false}}),
+            serde_json::json!({"histogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}}),
+            serde_json::json!({"exponentialHistogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}}),
+        ] {
+            let mut metric = data;
+            metric["name"] = serde_json::json!("queue.size");
+            let metric: Metric = serde_json::from_value(metric).unwrap();
+            assert_eq!(estimate_expanded_size(&metric, Some(&resource), None), 0);
+        }
     }
 
     #[test]
