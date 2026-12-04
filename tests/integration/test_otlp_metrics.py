@@ -430,7 +430,7 @@ def test_otlp_metrics_conversion(
             "http.server.duration",
             "histogram",
             10.0,
-            457,
+            492,
             {
                 "sentry.metric_unit": {"stringValue": "millisecond"},
                 "sentry._internal.bucket_counts": {
@@ -446,18 +446,12 @@ def test_otlp_metrics_conversion(
                         "values": [{"doubleValue": 10.0}, {"doubleValue": 15.0}]
                     }
                 },
-                "sentry._internal.bucket_sum_shares": {
-                    "arrayValue": {
-                        "values": [
-                            {"doubleValue": 6.666666666666667},
-                            {"doubleValue": 23.333333333333332},
-                        ]
-                    }
-                },
                 "sentry._internal.histogram_count": {"intValue": "3"},
                 "sentry._internal.histogram_sum": {"doubleValue": 30.0},
                 "sentry._internal.histogram_min": {"doubleValue": 5.0},
                 "sentry._internal.histogram_max": {"doubleValue": 15.0},
+                "sentry._internal.histogram_kind": {"stringValue": "explicit"},
+                "sentry._internal.histogram_merge_shift": {"intValue": "0"},
             },
         ),
         item(
@@ -534,7 +528,6 @@ def test_otlp_metrics_downscaled_histogram(
     lowers = [0.5] + [float(i) for i in range(2, 41, 2)]
     uppers = [float(i) for i in range(2, 41, 2)] + [40.5]
     counts = [2] * 20 + [1]
-    sum_shares = [2.5] + [float(4 * i + 2) for i in range(1, 20)] + [40.25]
 
     def array(value_type, values):
         return {"arrayValue": {"values": [{value_type: value} for value in values]}}
@@ -551,16 +544,17 @@ def test_otlp_metrics_downscaled_histogram(
                 ),
                 "sentry._internal.bucket_lowers": array("doubleValue", lowers),
                 "sentry._internal.bucket_uppers": array("doubleValue", uppers),
-                "sentry._internal.bucket_sum_shares": array("doubleValue", sum_shares),
                 "sentry._internal.histogram_count": {"intValue": "41"},
                 "sentry._internal.histogram_sum": {"doubleValue": 840.75},
                 "sentry._internal.histogram_min": {"doubleValue": 0.5},
                 "sentry._internal.histogram_max": {"doubleValue": 40.5},
+                "sentry._internal.histogram_kind": {"stringValue": "explicit"},
+                "sentry._internal.histogram_merge_shift": {"intValue": "1"},
                 "sentry.metric_name": {"stringValue": "http.server.duration"},
                 "sentry.metric_type": {"stringValue": "histogram"},
                 "sentry.metric_unit": {"stringValue": "millisecond"},
                 "sentry.origin": {"stringValue": "auto.otlp.metrics"},
-                "sentry.payload_size_bytes": {"intValue": "1065"},
+                "sentry.payload_size_bytes": {"intValue": "948"},
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(
                         ts,
@@ -581,7 +575,7 @@ def test_otlp_metrics_downscaled_histogram(
                     {"dataCategory": DataCategory.TRACE_METRIC, "quantity": "1"},
                     {
                         "dataCategory": DataCategory.TRACE_METRIC_BYTE,
-                        "quantity": "1065",
+                        "quantity": "948",
                     },
                 ],
                 "keyId": "123",

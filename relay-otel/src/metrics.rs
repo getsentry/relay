@@ -6,7 +6,9 @@
 //!  - Gauges and cumulative non-monotonic sums become a `gauge`.
 //!  - Monotonic delta sums become a `counter`.
 //!  - Delta histograms and exponential histograms become a `histogram` with the non-empty
-//!    buckets as arrays, downscaled to at most [`MAX_STORED_BUCKETS`] buckets.
+//!    buckets as arrays, downscaled to at most [`MAX_STORED_BUCKETS`] buckets. The
+//!    [`HistogramKind`], the exponential scale and the merge shift describe how the stored buckets
+//!    relate to the original ones.
 //!
 //! Other cumulative data, delta non-monotonic sums and summaries are not supported.
 
@@ -36,6 +38,9 @@ const HISTOGRAM_COUNT: &str = "sentry._internal.histogram_count";
 const HISTOGRAM_SUM: &str = "sentry._internal.histogram_sum";
 const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
 const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
+const HISTOGRAM_KIND: &str = "sentry._internal.histogram_kind";
+const HISTOGRAM_SCALE: &str = "sentry._internal.histogram_scale";
+const HISTOGRAM_MERGE_SHIFT: &str = "sentry._internal.histogram_merge_shift";
 
 const MAX_DOWNSCALE_SHIFT: u32 = i64::BITS - 1;
 
@@ -308,6 +313,34 @@ impl Bucket {
     }
 }
 
+/// The bucket layout of a histogram data point.
+#[derive(Clone, Copy)]
+enum HistogramKind {
+    /// Buckets with explicit bounds.
+    Explicit,
+    /// Exponential buckets with base `2^(2^-scale)`.
+    ///
+    /// The scale is the one after downscaling, so it describes the stored buckets.
+    Exponential { scale: i64 },
+}
+
+impl HistogramKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Exponential { .. } => "exponential",
+        }
+    }
+}
+
+/// The non-empty buckets of a histogram data point, downscaled by [`downscale`].
+struct Buckets {
+    buckets: Vec<Bucket>,
+    kind: HistogramKind,
+    /// How often neighbouring buckets were merged, `0` if the buckets are the original ones.
+    shift: u32,
+}
+
 /// Converts a histogram data point and returns the amount of dropped data.
 fn histogram_point(
     metric: &Metric,
@@ -400,7 +433,7 @@ impl Histogram {
     fn convert(
         self,
         metric: &Metric,
-        buckets: Option<Vec<Bucket>>,
+        buckets: Option<Buckets>,
         metrics: &mut Vec<TraceMetric>,
     ) -> usize {
         let Self {
@@ -418,9 +451,14 @@ impl Histogram {
         if count == 0 || !(finite(sum) && finite(min) && finite(max)) {
             return dropped;
         }
-        let Some(buckets) = buckets.filter(|buckets| {
+        let Some(Buckets {
+            buckets,
+            kind,
+            shift,
+        }) = buckets.filter(|Buckets { buckets, .. }| {
             !buckets.is_empty() && buckets.iter().all(|bucket| bucket.mid().is_finite())
-        }) else {
+        })
+        else {
             return dropped;
         };
 
@@ -439,6 +477,13 @@ impl Histogram {
         if let Some(max) = max {
             attributes.insert(HISTOGRAM_MAX, max);
         }
+        // Lets storage interpolate within exponential buckets on a log scale and rebuild native
+        // exponential histograms. The shift shows how much resolution downscaling lost.
+        attributes.insert(HISTOGRAM_KIND, kind.as_str());
+        if let HistogramKind::Exponential { scale } = kind {
+            attributes.insert(HISTOGRAM_SCALE, scale);
+        }
+        attributes.insert(HISTOGRAM_MERGE_SHIFT, i64::from(shift));
 
         let total = buckets
             .iter()
@@ -486,17 +531,21 @@ fn histogram_buckets(
     max: Option<f64>,
     counts: &[u64],
     bounds: &[f64],
-) -> Option<Vec<Bucket>> {
+) -> Option<Buckets> {
     // A single bound can not bound both open-ended buckets, so both are needed.
     let (min, max) = min.zip(max).unzip();
 
     if bounds.is_empty() && counts.len() <= 1 {
         let avg = sum.map(|sum| sum / count as f64);
-        return Some(vec![Bucket {
-            lower: min.or(avg)?,
-            upper: max.or(avg)?,
-            count,
-        }]);
+        return Some(Buckets {
+            buckets: vec![Bucket {
+                lower: min.or(avg)?,
+                upper: max.or(avg)?,
+                count,
+            }],
+            kind: HistogramKind::Explicit,
+            shift: 0,
+        });
     }
     if counts.len() != bounds.len() + 1 || counts.len() > MAX_HISTOGRAM_BUCKETS {
         return None;
@@ -538,7 +587,11 @@ fn histogram_buckets(
         .collect::<Option<Vec<_>>>()?;
 
     let shift = downscale_shift(&[&buckets], 0);
-    Some(downscale(&buckets, shift).collect())
+    Some(Buckets {
+        buckets: downscale(&buckets, shift).collect(),
+        kind: HistogramKind::Explicit,
+        shift,
+    })
 }
 
 /// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest,
@@ -555,7 +608,7 @@ fn exponential_buckets(
     (zero_count, zero_threshold): (u64, f64),
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
-) -> Option<Vec<Bucket>> {
+) -> Option<Buckets> {
     if !zero_threshold.is_finite() {
         return None;
     }
@@ -593,7 +646,14 @@ fn exponential_buckets(
         last.upper = max;
     }
 
-    Some(buckets)
+    Some(Buckets {
+        buckets,
+        // Every shift halves the scale.
+        kind: HistogramKind::Exponential {
+            scale: i64::from(scale) - i64::from(shift),
+        },
+        shift,
+    })
 }
 
 /// Returns the indexed non-empty buckets of one side of an exponential histogram with positive
@@ -694,9 +754,13 @@ mod tests {
         metrics.iter().map(SerializableAnnotated).collect()
     }
 
-    fn bucket_counts(metrics: &[Annotated<TraceMetric>]) -> Option<&Value> {
+    fn attribute<'a>(metrics: &'a [Annotated<TraceMetric>], key: &str) -> Option<&'a Value> {
         let metric = metrics.first()?.value()?;
-        metric.attributes.value()?.get_value(BUCKET_COUNTS)
+        metric.attributes.value()?.get_value(key)
+    }
+
+    fn bucket_counts(metrics: &[Annotated<TraceMetric>]) -> Option<&Value> {
+        attribute(metrics, BUCKET_COUNTS)
     }
 
     fn array(values: Vec<i64>) -> Option<Value> {
@@ -932,9 +996,17 @@ mod tests {
                 "type": "integer",
                 "value": 3
               },
+              "sentry._internal.histogram_kind": {
+                "type": "string",
+                "value": "explicit"
+              },
               "sentry._internal.histogram_max": {
                 "type": "double",
                 "value": 15.0
+              },
+              "sentry._internal.histogram_merge_shift": {
+                "type": "integer",
+                "value": 0
               },
               "sentry._internal.histogram_min": {
                 "type": "double",
@@ -1014,6 +1086,14 @@ mod tests {
                 "type": "integer",
                 "value": 3
               },
+              "sentry._internal.histogram_kind": {
+                "type": "string",
+                "value": "explicit"
+              },
+              "sentry._internal.histogram_merge_shift": {
+                "type": "integer",
+                "value": 0
+              },
               "sentry._internal.histogram_sum": {
                 "type": "double",
                 "value": 20.0
@@ -1085,9 +1165,17 @@ mod tests {
                 "type": "integer",
                 "value": 2
               },
+              "sentry._internal.histogram_kind": {
+                "type": "string",
+                "value": "explicit"
+              },
               "sentry._internal.histogram_max": {
                 "type": "double",
                 "value": 6.0
+              },
+              "sentry._internal.histogram_merge_shift": {
+                "type": "integer",
+                "value": 0
               },
               "sentry._internal.histogram_min": {
                 "type": "double",
@@ -1132,6 +1220,11 @@ mod tests {
             bucket_counts(&metrics),
             array([vec![2; 16], vec![1]].concat()).as_ref()
         );
+        assert_eq!(
+            attribute(&metrics, HISTOGRAM_MERGE_SHIFT),
+            Some(&Value::I64(1))
+        );
+        assert_eq!(attribute(&metrics, HISTOGRAM_SCALE), None);
     }
 
     #[test]
@@ -1201,13 +1294,25 @@ mod tests {
                 "type": "integer",
                 "value": 5
               },
+              "sentry._internal.histogram_kind": {
+                "type": "string",
+                "value": "exponential"
+              },
               "sentry._internal.histogram_max": {
                 "type": "double",
                 "value": 3.0
               },
+              "sentry._internal.histogram_merge_shift": {
+                "type": "integer",
+                "value": 0
+              },
               "sentry._internal.histogram_min": {
                 "type": "double",
                 "value": -1.5
+              },
+              "sentry._internal.histogram_scale": {
+                "type": "integer",
+                "value": 0
               },
               "sentry._internal.histogram_sum": {
                 "type": "double",
@@ -1249,6 +1354,12 @@ mod tests {
             bucket_counts(&metrics),
             array([vec![1], vec![2; 16]].concat()).as_ref()
         );
+        assert_eq!(
+            attribute(&metrics, HISTOGRAM_MERGE_SHIFT),
+            Some(&Value::I64(1))
+        );
+        // Merging pairs of buckets lowers the scale from 3 to 2.
+        assert_eq!(attribute(&metrics, HISTOGRAM_SCALE), Some(&Value::I64(2)));
     }
 
     #[test]
