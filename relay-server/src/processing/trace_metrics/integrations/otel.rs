@@ -1,5 +1,3 @@
-use std::ops::ControlFlow;
-
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
 use relay_event_schema::protocol::trace_metric::container::{
@@ -116,29 +114,24 @@ fn expand(
         for scope_metrics in resource_metrics.scope_metrics {
             let scope = scope_metrics.scope.as_ref();
             for metric in scope_metrics.metrics {
-                let converted =
-                    relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope, |metric| {
-                        total_size += calculate_memory_size(&metric);
-                        if total_size > max_size.as_bytes() {
-                            return ControlFlow::Break(());
-                        }
+                let (converted, invalid) =
+                    relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope);
+                dropped += invalid;
 
-                        records.add([
-                            (DataCategory::TraceMetric, 1),
-                            (
-                                DataCategory::TraceMetricByte,
-                                calculate_size(&metric) as usize,
-                            ),
-                        ]);
-                        metrics.push(WithHeader::just(metric.into()));
-                        ControlFlow::Continue(())
-                    });
-
-                match converted {
-                    ControlFlow::Continue(count) => dropped += count,
-                    ControlFlow::Break(()) => {
+                for metric in converted {
+                    total_size += calculate_memory_size(&metric);
+                    if total_size > max_size.as_bytes() {
                         return Err(Error::Invalid(DiscardReason::RequestTooLarge));
                     }
+
+                    records.add([
+                        (DataCategory::TraceMetric, 1),
+                        (
+                            DataCategory::TraceMetricByte,
+                            calculate_size(&metric) as usize,
+                        ),
+                    ]);
+                    metrics.push(WithHeader::just(metric.into()));
                 }
             }
         }

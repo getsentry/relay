@@ -9,8 +9,6 @@
 //!
 //! Cumulative temporality, non-monotonic sums and summaries are not supported.
 
-use std::ops::ControlFlow;
-
 use chrono::{DateTime, Utc};
 use opentelemetry_proto::tonic::common::v1::{InstrumentationScope, KeyValue};
 use opentelemetry_proto::tonic::metrics::v1::{
@@ -48,17 +46,13 @@ const MAX_STORED_BUCKETS: usize = 32;
 
 /// Transforms an OpenTelemetry metric into Sentry trace metrics.
 ///
-/// Returns the amount of data points and exemplars which could not be converted. Stops converting
-/// as soon as `produce` breaks.
-pub fn otel_to_sentry_trace_metrics<F>(
+/// Returns the converted trace metrics and the amount of data points and exemplars which could not
+/// be converted.
+pub fn otel_to_sentry_trace_metrics(
     otel_metric: OtelMetric,
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
-    mut produce: F,
-) -> ControlFlow<(), usize>
-where
-    F: FnMut(TraceMetric) -> ControlFlow<()>,
-{
+) -> (Vec<TraceMetric>, usize) {
     let OtelMetric {
         name,
         description: _,
@@ -82,62 +76,57 @@ where
 
     let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
 
-    match data {
-        None => ControlFlow::Continue(0),
-        Some(metric::Data::Gauge(gauge)) => convert_points(gauge.data_points, |point| {
-            number_point(&metric, MetricType::Gauge, point, &mut produce)
-        }),
+    let mut metrics = Vec::new();
+    let dropped = match data {
+        None => 0,
+        Some(metric::Data::Gauge(gauge)) => gauge
+            .data_points
+            .into_iter()
+            .map(|point| number_point(&metric, MetricType::Gauge, point, &mut metrics))
+            .sum(),
         Some(metric::Data::Sum(sum))
             if sum.is_monotonic && is_delta(sum.aggregation_temporality) =>
         {
-            convert_points(sum.data_points, |point| {
-                number_point(&metric, MetricType::Counter, point, &mut produce)
-            })
+            sum.data_points
+                .into_iter()
+                .map(|point| number_point(&metric, MetricType::Counter, point, &mut metrics))
+                .sum()
         }
         Some(metric::Data::Histogram(histogram)) if is_delta(histogram.aggregation_temporality) => {
-            convert_points(histogram.data_points, |point| {
-                histogram_point(&metric, point, &mut produce)
-            })
+            histogram
+                .data_points
+                .into_iter()
+                .map(|point| histogram_point(&metric, point, &mut metrics))
+                .sum()
         }
         Some(metric::Data::ExponentialHistogram(histogram))
             if is_delta(histogram.aggregation_temporality) =>
         {
-            convert_points(histogram.data_points, |point| {
-                exponential_histogram_point(&metric, point, &mut produce)
-            })
+            histogram
+                .data_points
+                .into_iter()
+                .map(|point| exponential_histogram_point(&metric, point, &mut metrics))
+                .sum()
         }
-        Some(metric::Data::Sum(sum)) => ControlFlow::Continue(
-            sum.data_points
-                .iter()
-                .map(|point| 1 + point.exemplars.len())
-                .sum(),
-        ),
-        Some(metric::Data::Histogram(histogram)) => ControlFlow::Continue(
-            histogram
-                .data_points
-                .iter()
-                .map(|point| 1 + point.exemplars.len())
-                .sum(),
-        ),
-        Some(metric::Data::ExponentialHistogram(histogram)) => ControlFlow::Continue(
-            histogram
-                .data_points
-                .iter()
-                .map(|point| 1 + point.exemplars.len())
-                .sum(),
-        ),
-        Some(metric::Data::Summary(summary)) => ControlFlow::Continue(summary.data_points.len()),
-    }
-}
+        Some(metric::Data::Sum(sum)) => sum
+            .data_points
+            .iter()
+            .map(|point| 1 + point.exemplars.len())
+            .sum(),
+        Some(metric::Data::Histogram(histogram)) => histogram
+            .data_points
+            .iter()
+            .map(|point| 1 + point.exemplars.len())
+            .sum(),
+        Some(metric::Data::ExponentialHistogram(histogram)) => histogram
+            .data_points
+            .iter()
+            .map(|point| 1 + point.exemplars.len())
+            .sum(),
+        Some(metric::Data::Summary(summary)) => summary.data_points.len(),
+    };
 
-/// Converts all data points and sums up the dropped data, stops at the first break.
-fn convert_points<P>(
-    points: Vec<P>,
-    mut convert: impl FnMut(P) -> ControlFlow<(), usize>,
-) -> ControlFlow<(), usize> {
-    points.into_iter().try_fold(0, |dropped, point| {
-        ControlFlow::Continue(dropped + convert(point)?)
-    })
+    (metrics, dropped)
 }
 
 /// Maps the OpenTelemetry (UCUM) units, which are not natively understood by Sentry.
@@ -195,18 +184,15 @@ impl<'a> Point<'a> {
     }
 
     /// Converts all exemplars and returns the amount of invalid exemplars.
-    fn exemplars<F>(&self, exemplars: Vec<Exemplar>, produce: &mut F) -> ControlFlow<(), usize>
-    where
-        F: FnMut(TraceMetric) -> ControlFlow<()>,
-    {
+    fn exemplars(&self, exemplars: Vec<Exemplar>, metrics: &mut Vec<TraceMetric>) -> usize {
         let mut dropped = 0;
         for exemplar in exemplars {
             match self.exemplar(exemplar) {
-                Some(metric) => produce(metric)?,
+                Some(metric) => metrics.push(metric),
                 None => dropped += 1,
             }
         }
-        ControlFlow::Continue(dropped)
+        dropped
     }
 
     fn exemplar(&self, exemplar: Exemplar) -> Option<TraceMetric> {
@@ -243,15 +229,12 @@ impl<'a> Point<'a> {
 }
 
 /// Converts a gauge or sum data point and returns the amount of dropped data.
-fn number_point<F>(
+fn number_point(
     metric: &Metric,
     ty: MetricType,
     point: NumberDataPoint,
-    produce: &mut F,
-) -> ControlFlow<(), usize>
-where
-    F: FnMut(TraceMetric) -> ControlFlow<()>,
-{
+    metrics: &mut Vec<TraceMetric>,
+) -> usize {
     let NumberDataPoint {
         attributes,
         start_time_unix_nano: _,
@@ -265,15 +248,15 @@ where
     let value = match value {
         Some(number_data_point::Value::AsDouble(value)) => value,
         Some(number_data_point::Value::AsInt(value)) => value as f64,
-        None => return ControlFlow::Continue(dropped),
+        None => return dropped,
     };
     if !value.is_finite() {
-        return ControlFlow::Continue(dropped);
+        return dropped;
     }
 
     let point = Point::new(metric, time_unix_nano, attributes);
-    produce(point.trace_metric(ty, value, point.attributes.clone()))?;
-    point.exemplars(exemplars, produce)
+    metrics.push(point.trace_metric(ty, value, point.attributes.clone()));
+    point.exemplars(exemplars, metrics)
 }
 
 /// A histogram bucket with inclusive bounds.
@@ -294,14 +277,11 @@ impl Bucket {
 }
 
 /// Converts a histogram data point and returns the amount of dropped data.
-fn histogram_point<F>(
+fn histogram_point(
     metric: &Metric,
     point: HistogramDataPoint,
-    produce: &mut F,
-) -> ControlFlow<(), usize>
-where
-    F: FnMut(TraceMetric) -> ControlFlow<()>,
-{
+    metrics: &mut Vec<TraceMetric>,
+) -> usize {
     let HistogramDataPoint {
         attributes,
         start_time_unix_nano: _,
@@ -328,18 +308,15 @@ where
     let buckets = histogram.bounds().and_then(|(min, max)| {
         histogram_buckets(count, sum, min, max, &bucket_counts, &explicit_bounds)
     });
-    histogram.convert(metric, buckets, produce)
+    histogram.convert(metric, buckets, metrics)
 }
 
 /// Converts an exponential histogram data point and returns the amount of dropped data.
-fn exponential_histogram_point<F>(
+fn exponential_histogram_point(
     metric: &Metric,
     point: ExponentialHistogramDataPoint,
-    produce: &mut F,
-) -> ControlFlow<(), usize>
-where
-    F: FnMut(TraceMetric) -> ControlFlow<()>,
-{
+    metrics: &mut Vec<TraceMetric>,
+) -> usize {
     let ExponentialHistogramDataPoint {
         attributes,
         start_time_unix_nano: _,
@@ -379,7 +356,7 @@ where
                 negative.unwrap_or_default(),
             )
         });
-    histogram.convert(metric, buckets, produce)
+    histogram.convert(metric, buckets, metrics)
 }
 
 /// The bucket independent information of a histogram data point.
@@ -408,15 +385,12 @@ impl Histogram {
     }
 
     /// Converts the histogram with its non-empty buckets and returns the amount of dropped data.
-    fn convert<F>(
+    fn convert(
         self,
         metric: &Metric,
         buckets: Option<Vec<Bucket>>,
-        produce: &mut F,
-    ) -> ControlFlow<(), usize>
-    where
-        F: FnMut(TraceMetric) -> ControlFlow<()>,
-    {
+        metrics: &mut Vec<TraceMetric>,
+    ) -> usize {
         let Self {
             attributes,
             time_unix_nano,
@@ -429,12 +403,12 @@ impl Histogram {
 
         let dropped = 1 + exemplars.len();
         if count == 0 {
-            return ControlFlow::Continue(dropped);
+            return dropped;
         }
         let Some(buckets) = buckets.filter(|buckets| {
             !buckets.is_empty() && buckets.iter().all(|bucket| bucket.mid().is_finite())
         }) else {
-            return ControlFlow::Continue(dropped);
+            return dropped;
         };
 
         let point = Point::new(metric, time_unix_nano, attributes);
@@ -473,7 +447,7 @@ impl Histogram {
 
         let value = sum_shares.iter().sum::<f64>() / total as f64;
         if !value.is_finite() {
-            return ControlFlow::Continue(dropped);
+            return dropped;
         }
 
         let counts: Vec<_> = buckets
@@ -487,8 +461,8 @@ impl Histogram {
         attributes.insert(BUCKET_UPPERS, uppers);
         attributes.insert(BUCKET_SUM_SHARES, sum_shares);
 
-        produce(point.trace_metric(MetricType::Histogram, value, attributes))?;
-        point.exemplars(exemplars, produce)
+        metrics.push(point.trace_metric(MetricType::Histogram, value, attributes));
+        point.exemplars(exemplars, metrics)
     }
 }
 
@@ -692,12 +666,8 @@ mod tests {
 
     fn convert(metric: serde_json::Value) -> (Vec<Annotated<TraceMetric>>, usize) {
         let metric = serde_json::from_value(metric).unwrap();
-        let mut metrics = Vec::new();
-        let dropped = otel_to_sentry_trace_metrics(metric, None, None, |metric| {
-            metrics.push(Annotated::new(metric));
-            ControlFlow::Continue(())
-        });
-        (metrics, dropped.continue_value().unwrap())
+        let (metrics, dropped) = otel_to_sentry_trace_metrics(metric, None, None);
+        (metrics.into_iter().map(Annotated::new).collect(), dropped)
     }
 
     fn serializable(
@@ -746,14 +716,11 @@ mod tests {
             dropped_attributes_count: 0,
         };
 
-        let mut metrics = Vec::new();
-        let dropped =
-            otel_to_sentry_trace_metrics(metric, Some(&resource), Some(&scope), |metric| {
-                metrics.push(Annotated::new(metric));
-                ControlFlow::Continue(())
-            });
+        let (metrics, dropped) =
+            otel_to_sentry_trace_metrics(metric, Some(&resource), Some(&scope));
+        let metrics: Vec<_> = metrics.into_iter().map(Annotated::new).collect();
 
-        assert_eq!(dropped, ControlFlow::Continue(0));
+        assert_eq!(dropped, 0);
         insta::assert_json_snapshot!(serializable(&metrics), {
             "[].trace_id" => "[trace_id]",
             r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
@@ -1380,10 +1347,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        assert_eq!(
-            otel_to_sentry_trace_metrics(nan, None, None, |_| ControlFlow::Continue(())),
-            ControlFlow::Continue(1)
-        );
+        assert_eq!(otel_to_sentry_trace_metrics(nan, None, None).1, 1);
     }
 
     #[test]
