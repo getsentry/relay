@@ -703,6 +703,37 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
                                     ],
                                 },
                             },
+                            # Histograms with unsorted bounds are invalid.
+                            {
+                                "name": "http.server.duration",
+                                "histogram": {
+                                    "aggregationTemporality": 1,
+                                    "dataPoints": [
+                                        {
+                                            "timeUnixNano": ts_nanos,
+                                            "count": "3",
+                                            "bucketCounts": ["0", "3", "0"],
+                                            "explicitBounds": [10.0, 5.0],
+                                        }
+                                    ],
+                                },
+                            },
+                            # Histograms whose count differs from their buckets are invalid.
+                            {
+                                "name": "http.server.duration",
+                                "histogram": {
+                                    "aggregationTemporality": 1,
+                                    "dataPoints": [
+                                        {
+                                            "timeUnixNano": ts_nanos,
+                                            "count": "1000",
+                                            "sum": 1000.0,
+                                            "bucketCounts": ["1", "1"],
+                                            "explicitBounds": [10.0],
+                                        }
+                                    ],
+                                },
+                            },
                             {
                                 "name": "queue.size",
                                 "gauge": {
@@ -725,7 +756,7 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
         {
             "category": DataCategory.TRACE_METRIC,
             "outcome": Outcome.INVALID,
-            "quantity": 9,
+            "quantity": 11,
             "reason": "invalid_trace_metric",
         },
     ]

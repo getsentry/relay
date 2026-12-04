@@ -456,7 +456,10 @@ impl Histogram {
             kind,
             shift,
         }) = buckets.filter(|Buckets { buckets, .. }| {
-            !buckets.is_empty() && buckets.iter().all(|bucket| bucket.mid().is_finite())
+            let total = buckets
+                .iter()
+                .try_fold(0u64, |sum, b| sum.checked_add(b.count));
+            total == Some(count) && buckets.iter().all(|bucket| bucket.mid().is_finite())
         })
         else {
             return dropped;
@@ -482,19 +485,8 @@ impl Histogram {
         attributes.insert(HISTOGRAM_MERGE_SHIFT, i64::from(shift));
 
         // Without a sum, the mean is approximated from the bucket midpoints.
-        let value = match sum {
-            Some(sum) => sum / count as f64,
-            None => {
-                let total = buckets
-                    .iter()
-                    .fold(0u64, |sum, b| sum.saturating_add(b.count));
-                buckets
-                    .iter()
-                    .map(|b| b.count as f64 * b.mid())
-                    .sum::<f64>()
-                    / total as f64
-            }
-        };
+        let value = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum())
+            / count as f64;
         if !value.is_finite() {
             return dropped;
         }
@@ -533,13 +525,16 @@ fn histogram_buckets(
             buckets: vec![Bucket {
                 lower: min.or(avg)?,
                 upper: max.or(avg)?,
-                count,
+                count: counts.first().copied().unwrap_or(count),
             }],
             kind: HistogramKind::Explicit,
             shift: 0,
         });
     }
-    if counts.len() != bounds.len() + 1 || counts.len() > MAX_HISTOGRAM_BUCKETS {
+    if counts.len() != bounds.len() + 1
+        || counts.len() > MAX_HISTOGRAM_BUCKETS
+        || !bounds.is_sorted_by(|a, b| a < b)
+    {
         return None;
     }
 
@@ -1534,6 +1529,76 @@ mod tests {
         let (metrics, dropped) = otel_to_sentry_trace_metrics(infinite_min, None, None);
         assert!(metrics.is_empty());
         assert_eq!(dropped, 1);
+    }
+
+    #[test]
+    fn test_parse_histogram_unsorted_bounds() {
+        let metrics = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "3",
+                    "bucketCounts": ["0", "3", "0"],
+                    "explicitBounds": [10.0, 5.0]
+                }]
+            }
+        }));
+        assert_eq!(metrics, (vec![], 1));
+    }
+
+    #[test]
+    fn test_parse_histogram_duplicate_bounds() {
+        let metrics = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "3",
+                    "bucketCounts": ["0", "3", "0"],
+                    "explicitBounds": [5.0, 5.0]
+                }]
+            }
+        }));
+        assert_eq!(metrics, (vec![], 1));
+    }
+
+    #[test]
+    fn test_parse_histogram_count_mismatch() {
+        let metrics = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "1000",
+                    "sum": 1000.0,
+                    "bucketCounts": ["1", "1"],
+                    "explicitBounds": [10.0]
+                }]
+            }
+        }));
+        assert_eq!(metrics, (vec![], 1));
+    }
+
+    #[test]
+    fn test_parse_exponential_histogram_count_mismatch() {
+        let metrics = convert(serde_json::json!({
+            "name": "http.server.duration",
+            "exponentialHistogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [{
+                    "timeUnixNano": "1544712660300000000",
+                    "count": "10",
+                    "scale": 0,
+                    "zeroCount": "1",
+                    "positive": {"offset": 0, "bucketCounts": ["2", "3"]}
+                }]
+            }
+        }));
+        assert_eq!(metrics, (vec![], 1));
     }
 
     #[test]
