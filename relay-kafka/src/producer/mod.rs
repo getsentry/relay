@@ -18,7 +18,7 @@ use sentry_arroyo::backends::kafka::reload::{ReloadConfig, ReloadError};
 use sentry_arroyo::backends::kafka::reloading_producer::ReloadingKafkaProducer;
 use sentry_arroyo::types::Topic;
 use thiserror::Error;
-use tokio::task::JoinSet;
+use tokio::task::JoinError;
 
 use crate::KafkaTopicConfig;
 use crate::config::{KafkaParams, KafkaTopic};
@@ -188,11 +188,8 @@ fn reload_config(jitter: Duration) -> ReloadConfig {
         // stall produce for no benefit.
         ignore_key_ordering: true,
         jitter,
-        // A drain timeout drops the old producer during a config reload, dropping its messages
-        // without sending a delivery callback. This leaves the InflightCounter hanging.
-        //
-        // Allow one day for draining to make this unlikely. `Duration::MAX` would overflow
-        // Arroyo's deadline calculation.
+        // Give the retired producer up to a day to retry delivery before Arroyo purges its
+        // remaining messages. The replacement producer accepts new messages during this drain.
         drain_timeout: Duration::from_secs(24 * 60 * 60),
         ..ReloadConfig::default()
     }
@@ -366,24 +363,43 @@ impl KafkaClient {
 
     /// Await until all messages have been delivered.
     pub async fn wait_empty(&self) {
-        let mut joins = JoinSet::new();
-        for producer in self.producers.values() {
-            for topic_producer in &producer.topic_producers.producers {
-                let producer = Arc::clone(&topic_producer.producer);
-                joins.spawn_blocking(move || {
-                    while producer.in_flight_count() > 0 {
-                        match producer.flush_for(Duration::from_secs(1)) {
-                            Ok(())
-                            | Err(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut)) => {}
+        loop {
+            let mut has_data = false;
+            // Flush producers one at a time, with a short flush attempt.
+            //
+            // Other producers can still make progress while the current producer flushes.
+            for producer in self.producers.values() {
+                for topic_producer in &producer.topic_producers.producers {
+                    let producer = &topic_producer.producer;
+                    if producer.in_flight_count() > 0 {
+                        has_data = true;
+                        let producer = Arc::clone(producer);
+
+                        let result = tokio::task::spawn_blocking(move || {
+                            producer.flush_for(Duration::from_secs(1))
+                        })
+                        .await;
+
+                        let Ok(result) = result else {
+                            relay_log::error!("flush panicked or was cancelled");
+                            return;
+                        };
+
+                        match result {
+                            Ok(()) => {}
+                            Err(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut)) => {}
                             Err(e) => {
-                                relay_log::error!("error flushing topic: {e}");
+                                relay_log::error!("error while flushing: {e}");
+                                return;
                             }
                         }
                     }
-                });
+                }
+            }
+            if !has_data {
+                return;
             }
         }
-        joins.join_all().await;
     }
 
     /// Sends the payload to the correct producer for the current topic.
