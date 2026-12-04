@@ -1385,7 +1385,6 @@ mod tests {
             load_bias: Some(0x8000),
             start_offset: Some(0x4000),
             exact_offset: Some(0x4000 + offset),
-            ..Default::default()
         };
         let frame = |iid, pc| proto::Frame {
             iid: Some(iid),
