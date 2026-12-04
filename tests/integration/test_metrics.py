@@ -929,7 +929,6 @@ def test_graceful_shutdown(mini_sentry, relay):
     relay = relay(
         mini_sentry,
         options={
-            "limits": {"shutdown_timeout": 2},
             "aggregator": {
                 "bucket_interval": 1,
                 "initial_delay": 100,
