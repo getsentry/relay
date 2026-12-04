@@ -73,7 +73,7 @@ impl Images {
                     && image.image_addr == image_addr
             })
         });
-        let debug_id = || {
+        let resolve_debug_id = || {
             tables
                 .resolve_build_id(mapping.build_id)
                 .and_then(utils::build_id_to_debug_id)
@@ -81,16 +81,16 @@ impl Images {
         if let Some(image) = existing.and_then(|&idx| self.images.get_mut(idx)) {
             image.image_size = image.image_size.max(image_size);
             if image.debug_id.is_none()
-                && let Some(id) = debug_id()
+                && let Some(id) = resolve_debug_id()
             {
+                // Take the preferred address from the mapping that supplies the build ID.
                 image.debug_id = Some(id);
                 image.image_vmaddr = mapping.load_bias.map(Addr);
             }
             return Ok(());
         }
 
-        let debug_id = debug_id();
-        // A later segment of the same image may supply the build ID.
+        let debug_id = resolve_debug_id();
         if debug_id.is_none() && image_size == 0 {
             return Ok(());
         }
@@ -98,6 +98,8 @@ impl Images {
         let image_vmaddr = mapping.load_bias.map(Addr);
 
         let idx = self.images.len();
+        // Keep ranges without a build ID in the image budget. A later segment
+        // can supply the ID for the entire image.
         self.images.push(DebugImage {
             code_file: Some(code_file.to_owned().into()),
             debug_id,
