@@ -1,3 +1,7 @@
+use opentelemetry_proto::tonic::common::v1::{InstrumentationScope, KeyValue};
+use opentelemetry_proto::tonic::metrics::v1::{Gauge, Metric, Sum, metric};
+use opentelemetry_proto::tonic::resource::v1::Resource;
+use prost::Message;
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
 use relay_event_schema::protocol::trace_metric::container::{
@@ -114,6 +118,12 @@ fn expand(
         for scope_metrics in resource_metrics.scope_metrics {
             let scope = scope_metrics.scope.as_ref();
             for metric in scope_metrics.metrics {
+                // Reject metrics which would expand beyond the limit before converting them.
+                let estimated_size = estimate_expanded_size(&metric, resource, scope);
+                if total_size + estimated_size > max_size.as_bytes() {
+                    return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+                }
+
                 let (converted, invalid) =
                     relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope);
                 dropped += invalid;
@@ -149,6 +159,44 @@ fn expand(
     }
 
     create_intermediates(headers, metrics)
+}
+
+/// Estimates the memory needed to convert a metric, without converting it.
+///
+/// Every data point and exemplar copies the resource and scope attributes, and every exemplar also
+/// copies the attributes of its data point. A small payload can therefore expand far beyond its own
+/// size, which has to be rejected before allocating it.
+fn estimate_expanded_size(
+    metric: &Metric,
+    resource: Option<&Resource>,
+    scope: Option<&InstrumentationScope>,
+) -> usize {
+    let shared = resource.map_or(0, Message::encoded_len) + scope.map_or(0, Message::encoded_len);
+    let point = |attributes: &[KeyValue], exemplars: usize| {
+        let own: usize = attributes.iter().map(Message::encoded_len).sum();
+        (shared + own).saturating_mul(1 + exemplars)
+    };
+
+    match &metric.data {
+        Some(
+            metric::Data::Gauge(Gauge { data_points }) | metric::Data::Sum(Sum { data_points, .. }),
+        ) => data_points
+            .iter()
+            .map(|p| point(&p.attributes, p.exemplars.len()))
+            .fold(0, usize::saturating_add),
+        Some(metric::Data::Histogram(histogram)) => histogram
+            .data_points
+            .iter()
+            .map(|p| point(&p.attributes, p.exemplars.len()))
+            .fold(0, usize::saturating_add),
+        Some(metric::Data::ExponentialHistogram(histogram)) => histogram
+            .data_points
+            .iter()
+            .map(|p| point(&p.attributes, p.exemplars.len()))
+            .fold(0, usize::saturating_add),
+        // Summaries are not converted.
+        Some(metric::Data::Summary(_)) | None => 0,
+    }
 }
 
 fn create_intermediates(
@@ -296,6 +344,26 @@ mod tests {
             assert_eq!(proto.is_ok(), ok);
             assert_eq!(json.is_ok(), ok);
         }
+    }
+
+    #[test]
+    fn test_estimate_expanded_size() {
+        let resource: Resource = serde_json::from_value(serde_json::json!({
+            "attributes": [{"key": "large", "value": {"stringValue": "x".repeat(10_000)}}]
+        }))
+        .unwrap();
+        let metric: Metric = serde_json::from_value(serde_json::json!({
+            "name": "queue.size",
+            "gauge": {"dataPoints": vec![serde_json::json!({"asDouble": 1.5}); 1_000]}
+        }))
+        .unwrap();
+
+        // Every data point copies the resource attributes.
+        let estimated = estimate_expanded_size(&metric, Some(&resource), None);
+        assert!(estimated >= 1_000 * 10_000);
+
+        // Without attributes, there is nothing to copy.
+        assert_eq!(estimate_expanded_size(&metric, None, None), 0);
     }
 
     #[test]
