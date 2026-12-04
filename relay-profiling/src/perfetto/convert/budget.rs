@@ -112,13 +112,15 @@ pub struct BudgetVec<T> {
     inner: Vec<T>,
 }
 
-impl<T> BudgetVec<T> {
-    /// Returns a mutable reference to the element at `index`.
-    /// The caller must keep its budgeted size unchanged.
-    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        self.inner.get_mut(index)
+impl BudgetVec<DebugImage> {
+    pub fn extend_image_size(&mut self, index: usize, size: u64) {
+        if let Some(image) = self.inner.get_mut(index) {
+            image.image_size = image.image_size.max(size);
+        }
     }
+}
 
+impl<T> BudgetVec<T> {
     /// Returns the inner [`Vec`].
     pub fn into_inner(self) -> Vec<T> {
         self.inner

@@ -16,7 +16,7 @@ impl proto::Mapping {
     /// Runtime address corresponding to offset zero in the mapped ELF.
     fn image_start(&self) -> Option<u64> {
         // For a library embedded in an APK, both offsets include the APK prefix.
-        // Android 10 does not report exact_offset; keep the mapping start then.
+        // Android 10 omits exact_offset, so fall back to the mapping start.
         let offset = match self.exact_offset {
             Some(exact) => exact.checked_sub(self.start_offset.unwrap_or(0))?,
             None => 0,
@@ -51,6 +51,13 @@ impl Images {
             return Ok(());
         }
 
+        let Some(debug_id) = tables
+            .resolve_build_id(mapping.build_id)
+            .and_then(utils::build_id_to_debug_id)
+        else {
+            return Ok(());
+        };
+
         let image_addr = mapping.image_start().map(Addr);
         let image_size = mapping
             .end
@@ -73,36 +80,17 @@ impl Images {
                     && image.image_addr == image_addr
             })
         });
-        let resolve_debug_id = || {
-            tables
-                .resolve_build_id(mapping.build_id)
-                .and_then(utils::build_id_to_debug_id)
-        };
-        if let Some(image) = existing.and_then(|&idx| self.images.get_mut(idx)) {
-            image.image_size = image.image_size.max(image_size);
-            if image.debug_id.is_none()
-                && let Some(id) = resolve_debug_id()
-            {
-                // Take the preferred address from the mapping that supplies the build ID.
-                image.debug_id = Some(id);
-                image.image_vmaddr = mapping.load_bias.map(Addr);
-            }
-            return Ok(());
-        }
-
-        let debug_id = resolve_debug_id();
-        if debug_id.is_none() && image_size == 0 {
+        if let Some(&idx) = existing {
+            self.images.extend_image_size(idx, image_size);
             return Ok(());
         }
 
         let image_vmaddr = mapping.load_bias.map(Addr);
 
         let idx = self.images.len();
-        // Keep ranges without a build ID in the image budget. A later segment
-        // can supply the ID for the entire image.
         self.images.push(DebugImage {
             code_file: Some(code_file.to_owned().into()),
-            debug_id,
+            debug_id: Some(debug_id),
             image_type: ImageType::Symbolic,
             image_addr,
             image_vmaddr,
@@ -121,9 +109,7 @@ impl Images {
     }
 
     pub fn into_images(self) -> Vec<DebugImage> {
-        let mut images = self.images.into_inner();
-        images.retain(|image| image.debug_id.is_some());
-        images
+        self.images.into_inner()
     }
 }
 
@@ -151,13 +137,11 @@ impl Frames {
         mapping: Option<&proto::Mapping>,
     ) -> Result<FrameId, ProfileError> {
         let instruction_addr = pf.rel_pc.and_then(|pc| match mapping {
-            Some(m) if m.exact_offset.is_some() => {
+            Some(m) => {
                 let file_offset = pc.checked_sub(m.load_bias.unwrap_or(0))?;
                 m.image_start()?.checked_add(file_offset)
             }
-            // Without the exact segment offset (Android 10), the ELF base is unknown.
-            // Preserve the legacy approximation, including for nonzero load bias.
-            _ => pc.checked_add(mapping.and_then(|m| m.start).unwrap_or(0)),
+            None => Some(pc),
         });
         let fr = FrameRef::new(function_name, mapping_path, instruction_addr);
 
