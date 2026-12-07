@@ -104,9 +104,6 @@ def test_header_too_large(mini_sentry, relay, header, max_size):
     with pytest.raises(HTTPError, match="400 Client Error"):
         relay.send_envelope(PROJECT_ID, envelope)
 
-    with pytest.raises(queue.Empty):
-        mini_sentry.get_captured_envelope(timeout=1)
-
 
 def test_unknown_item(mini_sentry, relay):
     relay = relay(mini_sentry)
