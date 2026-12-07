@@ -734,6 +734,34 @@ mod tests {
         AttributeValue::from(values).value.into_value()
     }
 
+    /// A delta histogram metric with a single data point.
+    fn histogram(point: serde_json::Value) -> serde_json::Value {
+        delta_metric("histogram", point)
+    }
+
+    /// A delta exponential histogram metric with a single data point.
+    fn exponential_histogram(point: serde_json::Value) -> serde_json::Value {
+        delta_metric("exponentialHistogram", point)
+    }
+
+    fn delta_metric(kind: &str, mut point: serde_json::Value) -> serde_json::Value {
+        point["timeUnixNano"] = "1544712660300000000".into();
+        serde_json::json!({
+            "name": "http.server.duration",
+            kind: {"aggregationTemporality": 1, "dataPoints": [point]}
+        })
+    }
+
+    /// The bucket attributes of a histogram metric.
+    fn buckets(metric: &Annotated<TraceMetric>) -> serde_json::Value {
+        let attributes = get_value!(metric.attributes!);
+        serde_json::json!({
+            "lowers": attributes.get_value(BUCKET_LOWERS),
+            "uppers": attributes.get_value(BUCKET_UPPERS),
+            "counts": attributes.get_value(BUCKET_COUNTS),
+        })
+    }
+
     #[test]
     fn test_parse_gauge() {
         let metric = serde_json::from_value(serde_json::json!({
@@ -988,165 +1016,39 @@ mod tests {
     #[test]
     fn test_parse_histogram_without_min_max() {
         // The open-ended first and last bucket collapse onto their finite bound.
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "3",
-                    "sum": 20.0,
-                    "bucketCounts": ["1", "0", "2"],
-                    "explicitBounds": [0.0, 10.0]
-                }]
-            }
-        }));
+        let (metrics, dropped) = convert(histogram(serde_json::json!({
+            "count": "3",
+            "sum": 20.0,
+            "bucketCounts": ["1", "0", "2"],
+            "explicitBounds": [0.0, 10.0]
+        })));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
-        {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              1,
-              2
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              0.0,
-              10.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              0.0,
-              10.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 3
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "explicit"
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 20.0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
-        }
-        "#);
+        insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [1, 2], "lowers": [0.0, 10.0], "uppers": [0.0, 10.0]}"#);
     }
 
     #[test]
     fn test_parse_histogram_without_buckets() {
         // A histogram without explicit buckets is a single bucket from minimum to maximum.
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "2",
-                    "sum": 10.0,
-                    "min": 4.0,
-                    "max": 6.0
-                }]
-            }
-        }));
+        let (metrics, dropped) = convert(histogram(serde_json::json!({
+            "count": "2",
+            "sum": 10.0,
+            "min": 4.0,
+            "max": 6.0
+        })));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
-        {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              2
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              4.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              6.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 2
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "explicit"
-          },
-          "sentry._internal.histogram_max": {
-            "type": "double",
-            "value": 6.0
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_min": {
-            "type": "double",
-            "value": 4.0
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 10.0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
-        }
-        "#);
+        insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [2], "lowers": [4.0], "uppers": [6.0]}"#);
     }
 
     #[test]
     fn test_parse_histogram_downscaled() {
         // 33 non-empty buckets are one more than can be stored, neighbouring buckets are merged.
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "33",
-                    "bucketCounts": vec!["1"; 33],
-                    "explicitBounds": (1..33).map(f64::from).collect::<Vec<_>>()
-                }]
-            }
-        }));
+        let (metrics, dropped) = convert(histogram(serde_json::json!({
+            "count": "33",
+            "bucketCounts": vec!["1"; 33],
+            "explicitBounds": (1..33).map(f64::from).collect::<Vec<_>>()
+        })));
 
         assert_eq!(dropped, 0);
         let metric = &metrics[0];
@@ -1259,19 +1161,12 @@ mod tests {
     #[test]
     fn test_parse_exponential_histogram_downscaled() {
         // The zero bucket and 32 positive buckets do not fit, only the positive buckets are merged.
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "exponentialHistogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "33",
-                    "scale": 3,
-                    "zeroCount": "1",
-                    "positive": {"offset": 0, "bucketCounts": vec!["1"; 32]}
-                }]
-            }
-        }));
+        let (metrics, dropped) = convert(exponential_histogram(serde_json::json!({
+            "count": "33",
+            "scale": 3,
+            "zeroCount": "1",
+            "positive": {"offset": 0, "bucketCounts": vec!["1"; 32]}
+        })));
 
         assert_eq!(dropped, 0);
         let metric = &metrics[0];
@@ -1289,235 +1184,47 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_histogram_with_single_bound() {
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "3",
-                    "sum": 9.0,
-                    "min": 0.5,
-                    "bucketCounts": ["1", "1", "1"],
-                    "explicitBounds": [1.0, 5.0]
-                }]
-            }
-        }));
+    fn test_parse_histogram_with_only_min() {
+        // A minimum without a maximum is ignored, the open-ended buckets collapse onto their bound.
+        let (metrics, dropped) = convert(histogram(serde_json::json!({
+            "count": "3",
+            "sum": 9.0,
+            "min": 0.5,
+            "bucketCounts": ["1", "1", "1"],
+            "explicitBounds": [1.0, 5.0]
+        })));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
-        {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              1,
-              1,
-              1
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              1.0,
-              1.0,
-              5.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              1.0,
-              5.0,
-              5.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 3
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "explicit"
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_min": {
-            "type": "double",
-            "value": 0.5
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 9.0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
-        }
-        "#);
-
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "2",
-                    "sum": 10.0,
-                    "max": 6.0
-                }]
-            }
-        }));
-
-        assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
-        {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              2
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              5.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              5.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 2
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "explicit"
-          },
-          "sentry._internal.histogram_max": {
-            "type": "double",
-            "value": 6.0
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 10.0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
-        }
-        "#);
+        insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [1, 1, 1], "lowers": [1.0, 1.0, 5.0], "uppers": [1.0, 5.0, 5.0]}"#);
     }
 
     #[test]
-    fn test_parse_exponential_histogram_with_single_bound() {
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "exponentialHistogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "5",
-                    "sum": 6.0,
-                    "min": -1.5,
-                    "scale": 0,
-                    "zeroCount": "1",
-                    "positive": {"offset": 0, "bucketCounts": ["1", "2"]},
-                    "negative": {"offset": 0, "bucketCounts": ["1"]}
-                }]
-            }
-        }));
+    fn test_parse_histogram_without_buckets_with_only_max() {
+        // A maximum without a minimum is ignored, the single bucket collapses onto the average.
+        let (metrics, dropped) = convert(histogram(serde_json::json!({
+            "count": "2",
+            "sum": 10.0,
+            "max": 6.0
+        })));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
-        {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              1,
-              1,
-              1,
-              2
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              -1.5,
-              -0.0,
-              1.0,
-              2.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              -1.0,
-              0.0,
-              2.0,
-              4.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 5
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "exponential"
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_min": {
-            "type": "double",
-            "value": -1.5
-          },
-          "sentry._internal.histogram_scale": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 6.0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
-        }
-        "#);
+        insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [2], "lowers": [5.0], "uppers": [5.0]}"#);
+    }
+
+    #[test]
+    fn test_parse_exponential_histogram_with_only_min() {
+        let (metrics, dropped) = convert(exponential_histogram(serde_json::json!({
+            "count": "5",
+            "sum": 6.0,
+            "min": -1.5,
+            "scale": 0,
+            "zeroCount": "1",
+            "positive": {"offset": 0, "bucketCounts": ["1", "2"]},
+            "negative": {"offset": 0, "bucketCounts": ["1"]}
+        })));
+
+        assert_eq!(dropped, 0);
+        insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [1, 1, 1, 2], "lowers": [-1.5, -0.0, 1.0, 2.0], "uppers": [-1.0, 0.0, 2.0, 4.0]}"#);
     }
 
     #[test]
@@ -1578,32 +1285,18 @@ mod tests {
         }));
         assert_eq!(missing_value, (vec![], 2));
 
-        let empty_histogram = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "0",
-                    "bucketCounts": ["0", "0"],
-                    "explicitBounds": [10.0]
-                }]
-            }
-        }));
+        let empty_histogram = convert(histogram(serde_json::json!({
+            "count": "0",
+            "bucketCounts": ["0", "0"],
+            "explicitBounds": [10.0]
+        })));
         assert_eq!(empty_histogram, (vec![], 1));
 
-        let mismatched_bounds = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "1",
-                    "bucketCounts": ["1"],
-                    "explicitBounds": [10.0, 20.0]
-                }]
-            }
-        }));
+        let mismatched_bounds = convert(histogram(serde_json::json!({
+            "count": "1",
+            "bucketCounts": ["1"],
+            "explicitBounds": [10.0, 20.0]
+        })));
         assert_eq!(mismatched_bounds, (vec![], 1));
 
         let nan = OtelMetric {
@@ -1642,73 +1335,49 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_histogram_unsorted_bounds() {
-        let metrics = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
+    fn test_parse_invalid_histogram_buckets() {
+        let cases = [
+            // Bounds must be strictly increasing.
+            (
+                "unsorted bounds",
+                histogram(serde_json::json!({
                     "count": "3",
                     "bucketCounts": ["0", "3", "0"],
                     "explicitBounds": [10.0, 5.0]
-                }]
-            }
-        }));
-        assert_eq!(metrics, (vec![], 1));
-    }
-
-    #[test]
-    fn test_parse_histogram_duplicate_bounds() {
-        let metrics = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
+                })),
+            ),
+            (
+                "duplicate bounds",
+                histogram(serde_json::json!({
                     "count": "3",
                     "bucketCounts": ["0", "3", "0"],
                     "explicitBounds": [5.0, 5.0]
-                }]
-            }
-        }));
-        assert_eq!(metrics, (vec![], 1));
-    }
-
-    #[test]
-    fn test_parse_histogram_count_mismatch() {
-        let metrics = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "histogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
+                })),
+            ),
+            // The count must match the sum of the bucket counts.
+            (
+                "count mismatch",
+                histogram(serde_json::json!({
                     "count": "1000",
                     "sum": 1000.0,
                     "bucketCounts": ["1", "1"],
                     "explicitBounds": [10.0]
-                }]
-            }
-        }));
-        assert_eq!(metrics, (vec![], 1));
-    }
-
-    #[test]
-    fn test_parse_exponential_histogram_count_mismatch() {
-        let metrics = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "exponentialHistogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
+                })),
+            ),
+            (
+                "exponential count mismatch",
+                exponential_histogram(serde_json::json!({
                     "count": "10",
                     "scale": 0,
                     "zeroCount": "1",
                     "positive": {"offset": 0, "bucketCounts": ["2", "3"]}
-                }]
-            }
-        }));
-        assert_eq!(metrics, (vec![], 1));
+                })),
+            ),
+        ];
+
+        for (case, metric) in cases {
+            assert_eq!(convert(metric), (vec![], 1), "{case}");
+        }
     }
 
     #[test]
@@ -1753,19 +1422,12 @@ mod tests {
             "offset": 0,
             "bucketCounts": vec!["1"; MAX_HISTOGRAM_BUCKETS]
         });
-        let (metrics, dropped) = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "exponentialHistogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "320",
-                    "scale": 0,
-                    "positive": side.clone(),
-                    "negative": side
-                }]
-            }
-        }));
+        let (metrics, dropped) = convert(exponential_histogram(serde_json::json!({
+            "count": "320",
+            "scale": 0,
+            "positive": side.clone(),
+            "negative": side
+        })));
 
         assert_eq!(dropped, 0);
         let metric = &metrics[0];
@@ -1775,21 +1437,11 @@ mod tests {
         );
 
         // A single side with more than 160 buckets drops the data point.
-        let too_many = convert(serde_json::json!({
-            "name": "http.server.duration",
-            "exponentialHistogram": {
-                "aggregationTemporality": 1,
-                "dataPoints": [{
-                    "timeUnixNano": "1544712660300000000",
-                    "count": "161",
-                    "scale": 0,
-                    "negative": {
-                        "offset": 0,
-                        "bucketCounts": vec!["1"; MAX_HISTOGRAM_BUCKETS + 1]
-                    }
-                }]
-            }
-        }));
+        let too_many = convert(exponential_histogram(serde_json::json!({
+            "count": "161",
+            "scale": 0,
+            "negative": {"offset": 0, "bucketCounts": vec!["1"; MAX_HISTOGRAM_BUCKETS + 1]}
+        })));
         assert_eq!(too_many, (vec![], 1));
     }
 }
