@@ -72,6 +72,10 @@ pub enum EnvelopeError {
     UnexpectedEof,
     #[error("too many individual items")]
     TooManyItems,
+    #[error("envelope header too large")]
+    HeaderTooLarge,
+    #[error("item header too large")]
+    ItemHeaderTooLarge,
     #[error("missing envelope header")]
     MissingHeader,
     #[error("missing newline after header or payload")]
@@ -650,10 +654,16 @@ impl Envelope {
     where
         M: DeserializeOwned,
     {
-        let mut stream = serde_json::Deserializer::from_slice(slice).into_iter();
+        let header_slice = &slice[..slice.len().min(constants::MAX_ENVELOPE_HEADER_SIZE)];
+        let truncated = header_slice.len() < slice.len();
+        let mut stream = serde_json::Deserializer::from_slice(header_slice).into_iter();
 
         let headers = match stream.next() {
+            None if truncated => return Err(EnvelopeError::HeaderTooLarge),
             None => return Err(EnvelopeError::MissingHeader),
+            Some(Err(error)) if truncated && error.is_eof() => {
+                return Err(EnvelopeError::HeaderTooLarge);
+            }
             Some(Err(error)) => return Err(EnvelopeError::InvalidHeader(error)),
             Some(Ok(headers)) => headers,
         };
@@ -1112,6 +1122,41 @@ mod tests {
             Envelope::parse_bytes(envelope),
             Err(EnvelopeError::TooManyItems)
         );
+    }
+
+    fn envelope_with_header_size(size: usize) -> Bytes {
+        let prefix =
+            r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42","padding":""#;
+        let suffix = r#""}"#;
+        let padding = "x".repeat(size - prefix.len() - suffix.len());
+        Bytes::from(format!(
+            "{prefix}{padding}{suffix}\n{{\"type\":\"attachment\"}}\nhello world\n"
+        ))
+    }
+
+    #[test]
+    fn test_parse_header_at_size_limit() {
+        let bytes = envelope_with_header_size(constants::MAX_ENVELOPE_HEADER_SIZE);
+        let envelope = Envelope::parse_bytes(bytes).unwrap();
+        assert_eq!(envelope.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_header_too_large() {
+        let bytes = envelope_with_header_size(constants::MAX_ENVELOPE_HEADER_SIZE + 1);
+        std::assert_matches!(
+            Envelope::parse_bytes(bytes),
+            Err(EnvelopeError::HeaderTooLarge)
+        );
+    }
+
+    #[test]
+    fn test_parse_multiline_header() {
+        let bytes = Bytes::from(
+            "{\n  \"dsn\": \"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42\"\n}\n{\"type\":\"attachment\"}\nhello world\n",
+        );
+        let envelope = Envelope::parse_bytes(bytes).unwrap();
+        assert_eq!(envelope.len(), 1);
     }
 
     #[test]

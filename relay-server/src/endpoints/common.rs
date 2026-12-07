@@ -226,9 +226,11 @@ impl IntoResponse for BadStoreRequest {
                 // now executed asynchronously in `EnvelopeProcessor`.
                 (StatusCode::FORBIDDEN, body).into_response()
             }
-            BadStoreRequest::ItemTooLarge(_) | BadStoreRequest::RequestTooLarge => {
-                (StatusCode::PAYLOAD_TOO_LARGE, body).into_response()
-            }
+            BadStoreRequest::ItemTooLarge(_)
+            | BadStoreRequest::RequestTooLarge
+            | BadStoreRequest::InvalidEnvelope(
+                EnvelopeError::HeaderTooLarge | EnvelopeError::ItemHeaderTooLarge,
+            ) => (StatusCode::PAYLOAD_TOO_LARGE, body).into_response(),
             BadStoreRequest::UploadFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
             }

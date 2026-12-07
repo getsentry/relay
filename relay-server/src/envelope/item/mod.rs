@@ -5,6 +5,7 @@ use std::fmt;
 use bytes::Bytes;
 use smallvec::SmallVec;
 
+use crate::constants;
 use crate::envelope::{AttachmentType, ContentType, EnvelopeError};
 use crate::integrations::Integration;
 use crate::statsd::RelayDistributions;
@@ -94,10 +95,16 @@ impl Item {
     /// Parses an [`Item`] from raw bytes.
     pub fn parse(bytes: Bytes) -> Result<(Item, usize), EnvelopeError> {
         let slice = bytes.as_ref();
-        let mut stream = serde_json::Deserializer::from_slice(slice).into_iter();
+        let header_slice = &slice[..slice.len().min(constants::MAX_ITEM_HEADER_SIZE)];
+        let truncated = header_slice.len() < slice.len();
+        let mut stream = serde_json::Deserializer::from_slice(header_slice).into_iter();
 
         let headers: ItemHeaders = match stream.next() {
+            None if truncated => return Err(EnvelopeError::ItemHeaderTooLarge),
             None => return Err(EnvelopeError::UnexpectedEof),
+            Some(Err(error)) if truncated && error.is_eof() => {
+                return Err(EnvelopeError::ItemHeaderTooLarge);
+            }
             Some(Err(error)) => return Err(EnvelopeError::InvalidItemHeader(error)),
             Some(Ok(headers)) => headers,
         };

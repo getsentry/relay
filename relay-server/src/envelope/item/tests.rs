@@ -409,6 +409,25 @@ fn test_item_parse_length_overflow_does_not_panic() {
     std::assert_matches!(err, EnvelopeError::UnexpectedEof);
 }
 
+fn item_with_header_size(size: usize) -> Bytes {
+    let prefix = r#"{"type":"attachment","padding":""#;
+    let suffix = r#""}"#;
+    let padding = "x".repeat(size - prefix.len() - suffix.len());
+    Bytes::from(format!("{prefix}{padding}{suffix}\nhello world\n"))
+}
+
+#[test]
+fn test_item_parse_header_at_size_limit() {
+    let (item, _) = Item::parse(item_with_header_size(constants::MAX_ITEM_HEADER_SIZE)).unwrap();
+    assert_eq!(item.data().payload(), "hello world");
+}
+
+#[test]
+fn test_item_parse_header_too_large() {
+    let err = Item::parse(item_with_header_size(constants::MAX_ITEM_HEADER_SIZE + 1)).unwrap_err();
+    std::assert_matches!(err, EnvelopeError::ItemHeaderTooLarge);
+}
+
 #[test]
 fn test_item_type_names() {
     assert_eq!(ItemType::Span.name(), "span");
