@@ -776,19 +776,38 @@ def test_otlp_metrics_ucum_units(mini_sentry, relay_with_processing, items_consu
 
     ts_nanos = str(int(datetime.now(timezone.utc).timestamp() * 1e6) * 1000)
 
-    def gauge(unit):
+    # UCUM unit -> expected Sentry unit. Metric names are indexed because
+    # characters like `%` and `{}` are not valid in metric names.
+    units = {
+        "us": "microsecond",
+        "min": "minute",
+        "h": "hour",
+        "d": "day",
+        "By": "byte",
+        "KiBy": "kibibyte",
+        "MBy": "megabyte",
+        "1": "ratio",
+        "%": "percent",
+        "{request}": "none",
+        "ms": "millisecond",
+    }
+
+    def gauge(i, unit):
         return {
-            "name": f"gauge.{unit}",
+            "name": f"gauge.{i}",
             "unit": unit,
             "gauge": {"dataPoints": [{"timeUnixNano": ts_nanos, "asDouble": 1.0}]},
         }
 
-    units = ["us", "min", "h", "d", "By", "KiBy", "MBy", "1", "%", "{request}", "ms"]
     relay.send_otel_metrics(
         project_id,
         json={
             "resourceMetrics": [
-                {"scopeMetrics": [{"metrics": [gauge(unit) for unit in units]}]}
+                {
+                    "scopeMetrics": [
+                        {"metrics": [gauge(i, unit) for i, unit in enumerate(units)]}
+                    ]
+                }
             ]
         },
     )
@@ -799,16 +818,4 @@ def test_otlp_metrics_ucum_units(mini_sentry, relay_with_processing, items_consu
             "sentry.metric_unit"
         ]["stringValue"]
         for item in items
-    } == {
-        "gauge.us": "microsecond",
-        "gauge.min": "minute",
-        "gauge.h": "hour",
-        "gauge.d": "day",
-        "gauge.By": "byte",
-        "gauge.KiBy": "kibibyte",
-        "gauge.MBy": "megabyte",
-        "gauge.1": "ratio",
-        "gauge.%": "percent",
-        "gauge.{request}": "none",
-        "gauge.ms": "millisecond",
-    }
+    } == {f"gauge.{i}": unit for i, unit in enumerate(units.values())}
