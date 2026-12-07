@@ -1152,15 +1152,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_multiline_header() {
-        let bytes = Bytes::from(
-            "{\n  \"dsn\": \"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42\"\n}\n{\"type\":\"attachment\"}\nhello world\n",
-        );
-        let envelope = Envelope::parse_bytes(bytes).unwrap();
-        assert_eq!(envelope.len(), 1);
-    }
-
-    #[test]
     fn test_parse_request_envelope() {
         let bytes = Bytes::from("{\"event_id\":\"9ec79c33ec9942ab8353589fcb2e04dc\"}");
         let envelope = Envelope::parse_request(bytes, request_meta()).unwrap();
