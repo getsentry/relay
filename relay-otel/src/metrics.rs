@@ -31,6 +31,7 @@ use crate::utils::nanos_to_utc;
 use crate::{otel_resource_to_platform, otel_scope_into_attributes, otel_value_to_attribute};
 
 const POINT_ID: &str = "sentry._internal.point_id";
+const START_TIMESTAMP_NANOS: &str = "sentry._internal.start_timestamp_nanos";
 const BUCKET_LOWERS: &str = "sentry._internal.bucket_lowers";
 const BUCKET_UPPERS: &str = "sentry._internal.bucket_uppers";
 const BUCKET_COUNTS: &str = "sentry._internal.bucket_counts";
@@ -196,12 +197,24 @@ struct Point<'a> {
 }
 
 impl<'a> Point<'a> {
-    fn new(metric: &'a Metric, time_unix_nano: u64, otel_attributes: Vec<KeyValue>) -> Self {
+    fn new(
+        metric: &'a Metric,
+        start_time_unix_nano: u64,
+        time_unix_nano: u64,
+        otel_attributes: Vec<KeyValue>,
+    ) -> Self {
         let trace_id = TraceId::random();
 
         let mut attributes = metric.attributes.clone();
         otel_attributes_into(&mut attributes, otel_attributes);
         attributes.insert(POINT_ID, trace_id.to_string());
+        // The start of the aggregation window, which can be longer than the interval a query
+        // groups the data points by.
+        if let Some(start) =
+            nanos_to_utc(start_time_unix_nano).and_then(|t| t.timestamp_nanos_opt())
+        {
+            attributes.insert(START_TIMESTAMP_NANOS, start);
+        }
 
         Self {
             metric,
@@ -278,7 +291,7 @@ fn number_point(
 ) -> usize {
     let NumberDataPoint {
         attributes,
-        start_time_unix_nano: _,
+        start_time_unix_nano,
         time_unix_nano,
         exemplars,
         flags: _,
@@ -295,7 +308,7 @@ fn number_point(
         return dropped;
     }
 
-    let point = Point::new(metric, time_unix_nano, attributes);
+    let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
     metrics.push(point.trace_metric(ty, value, point.attributes.clone()));
     point.exemplars(exemplars, metrics)
 }
@@ -349,7 +362,7 @@ fn histogram_point(
 ) -> usize {
     let HistogramDataPoint {
         attributes,
-        start_time_unix_nano: _,
+        start_time_unix_nano,
         time_unix_nano,
         count,
         sum,
@@ -363,6 +376,7 @@ fn histogram_point(
 
     let histogram = Histogram {
         attributes,
+        start_time_unix_nano,
         time_unix_nano,
         count,
         sum,
@@ -382,7 +396,7 @@ fn exponential_histogram_point(
 ) -> usize {
     let ExponentialHistogramDataPoint {
         attributes,
-        start_time_unix_nano: _,
+        start_time_unix_nano,
         time_unix_nano,
         count,
         sum,
@@ -399,6 +413,7 @@ fn exponential_histogram_point(
 
     let histogram = Histogram {
         attributes,
+        start_time_unix_nano,
         time_unix_nano,
         count,
         sum,
@@ -420,6 +435,7 @@ fn exponential_histogram_point(
 /// The bucket independent information of a histogram data point.
 struct Histogram {
     attributes: Vec<KeyValue>,
+    start_time_unix_nano: u64,
     time_unix_nano: u64,
     count: u64,
     sum: Option<f64>,
@@ -438,6 +454,7 @@ impl Histogram {
     ) -> usize {
         let Self {
             attributes,
+            start_time_unix_nano,
             time_unix_nano,
             count,
             sum,
@@ -465,7 +482,7 @@ impl Histogram {
             return dropped;
         };
 
-        let point = Point::new(metric, time_unix_nano, attributes);
+        let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
 
         let mut attributes = point.attributes.clone();
         attributes.insert(HISTOGRAM_COUNT, i64::try_from(count).unwrap_or(i64::MAX));
@@ -847,6 +864,33 @@ mod tests {
           }
         ]
         "#);
+    }
+
+    #[test]
+    fn test_start_time() {
+        let (metrics, dropped) = convert(serde_json::json!({
+            "name": "http.requests",
+            "sum": {
+                "aggregationTemporality": 1,
+                "isMonotonic": true,
+                "dataPoints": [{
+                    "startTimeUnixNano": "1544712600300000000",
+                    "timeUnixNano": "1544712660300000000",
+                    "asInt": "1",
+                    "exemplars": [{"asDouble": 1.0}]
+                }]
+            }
+        }));
+
+        assert_eq!(dropped, 0);
+        assert_eq!(metrics.len(), 2);
+        for metric in &metrics {
+            let attributes = get_value!(metric.attributes!);
+            assert_eq!(
+                attributes.get_value(START_TIMESTAMP_NANOS),
+                Some(&Value::I64(1_544_712_600_300_000_000))
+            );
+        }
     }
 
     #[test]
