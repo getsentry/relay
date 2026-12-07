@@ -43,8 +43,6 @@ const HISTOGRAM_KIND: &str = "sentry._internal.histogram_kind";
 const HISTOGRAM_SCALE: &str = "sentry._internal.histogram_scale";
 const HISTOGRAM_MERGE_SHIFT: &str = "sentry._internal.histogram_merge_shift";
 
-const MAX_DOWNSCALE_SHIFT: u32 = i64::BITS - 1;
-
 /// The maximum amount of buckets of a histogram data point, or of each side of an exponential
 /// histogram data point, larger data points are rejected.
 const MAX_HISTOGRAM_BUCKETS: usize = 160;
@@ -694,9 +692,9 @@ fn exponential_side(
 /// total, including `reserved` buckets which are not downscaled.
 fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize) -> u32 {
     let count = |shift| -> usize { sides.iter().map(|s| downscale(s, shift).count()).sum() };
-    (0..=MAX_DOWNSCALE_SHIFT)
+    (0..i64::BITS)
         .find(|&shift| reserved + count(shift) <= MAX_STORED_BUCKETS)
-        .unwrap_or(MAX_DOWNSCALE_SHIFT)
+        .unwrap_or(i64::BITS - 1)
 }
 
 /// Merges all buckets with the same index after shifting it by `shift`.
