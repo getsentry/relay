@@ -60,14 +60,10 @@ pub const DEFAULT_EVENT_RETENTION: u16 = 90;
 /// No valid envelope should ever contain more items than specified here.
 pub const MAX_ENVELOPE_ITEMS: usize = 500;
 
-/// Maximum size in bytes of an envelope header that will be parsed.
-///
-/// No valid envelope should ever contain a larger header than specified here.
+/// Maximum size of an envelope's headers (in bytes).
 pub const MAX_ENVELOPE_HEADER_SIZE: usize = 7 * 1024 * 1024;
 
-/// Maximum size in bytes of an item header that will be parsed.
-///
-/// No valid item should ever contain a larger header than specified here.
+/// Maximum size of an item's headers (in bytes).
 pub const MAX_ITEM_HEADER_SIZE: usize = 10 * 1024;
 
 /// Maximum size of JSON request bodies.
