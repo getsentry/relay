@@ -1117,26 +1117,24 @@ mod tests {
         );
     }
 
-    fn envelope_with_header_size(size: usize) -> Bytes {
-        let prefix =
-            r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42","padding":""#;
-        let suffix = r#""}"#;
-        let padding = "x".repeat(size - prefix.len() - suffix.len());
-        Bytes::from(format!(
-            "{prefix}{padding}{suffix}\n{{\"type\":\"attachment\"}}\nhello world\n"
-        ))
-    }
-
     #[test]
     fn test_parse_header_at_size_limit() {
-        let bytes = envelope_with_header_size(constants::MAX_ENVELOPE_HEADER_SIZE);
+        let header = r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42"}"#;
+        let bytes = Bytes::from(format!(
+            "{}{header}\n{{\"type\":\"attachment\"}}\nhello world\n",
+            " ".repeat(constants::MAX_ENVELOPE_HEADER_SIZE - header.len())
+        ));
         let envelope = Envelope::parse_bytes(bytes).unwrap();
         assert_eq!(envelope.len(), 1);
     }
 
     #[test]
     fn test_parse_header_too_large() {
-        let bytes = envelope_with_header_size(constants::MAX_ENVELOPE_HEADER_SIZE + 1);
+        let header = r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42"}"#;
+        let bytes = Bytes::from(format!(
+            "{}{header}\n{{\"type\":\"attachment\"}}\nhello world\n",
+            " ".repeat(constants::MAX_ENVELOPE_HEADER_SIZE + 1 - header.len())
+        ));
         std::assert_matches!(
             Envelope::parse_bytes(bytes),
             Err(EnvelopeError::InvalidHeader(_))
