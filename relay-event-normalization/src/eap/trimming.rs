@@ -360,10 +360,40 @@ impl Processor for TrimmingProcessor {
         // This counts the lengths of all attribute keys regardless of whether
         // the attribute itself is valid or invalid. Strictly speaking, this is
         // inconsistent with the trimming logic, which only counts keys of valid
-        // attributes. However, this value is only used to set the `original_value`
-        // on the attributes collection for documentation purposes, we accept this
-        // discrepancy for now. In any case this is fine to change.
+        // attributes. This value sets the `original_value` on the attributes
+        // collection for documentation purposes, and we accept this discrepancy
+        // for now. The check below that skips the sort also uses this value, but
+        // only when every attribute has a value. Then both counts are equal.
+        // In any case this is fine to change.
         let original_length = relay_event_schema::protocol::attributes_size(attributes);
+
+        // If all attributes fit into the remaining size, the processor trims and removes
+        // nothing. Then the order of the attributes doesn't matter, so we skip the sort.
+        //
+        // The size check uses `<` and not `<=`. Once the remaining size is 0, the
+        // processor removes every value after that, even an empty one.
+        //
+        // Attributes without a value always go through the sort. For each of these
+        // attributes, the sort code takes the key length from `removed_key_byte_budget`,
+        // and the result depends on the order.
+        let fits = self
+            .remaining_size()
+            .is_none_or(|remaining| original_length < remaining);
+        if fits && attributes.0.values().all(|v| v.value().is_some()) {
+            for (key, value) in attributes.0.iter_mut() {
+                self.consume_size(None, key.len());
+
+                let value_state = state.enter_borrowed(key, None, ValueType::for_field(value));
+                processor::process_value(value, self, &value_state)?;
+            }
+
+            let new_size = relay_event_schema::protocol::attributes_size(attributes);
+            if new_size != original_length {
+                meta.set_original_length(Some(original_length));
+            }
+
+            return Ok(());
+        }
 
         // Sort attributes by key + value size so small attributes are more likely to be preserved.
         // Attributes with missing values will be sorted at the beginning.
@@ -979,6 +1009,52 @@ mod tests {
           }
         }
         "###);
+    }
+
+    #[test]
+    fn test_attributes_fit() {
+        let mut attributes = Attributes::new();
+        attributes.insert("small", 17); // 13B
+        attributes.insert("string", "fits"); // 10B
+        attributes.insert("flag", true); // 5B
+
+        let mut attributes = Annotated::new(attributes);
+        let expected = attributes.clone();
+
+        let state = ProcessingState::root_builder().max_bytes(40).build();
+        processor::process_value(&mut attributes, &mut TrimmingProcessor::new(100), &state)
+            .unwrap();
+
+        assert_eq!(attributes, expected);
+    }
+
+    #[test]
+    fn test_attributes_fit_exactly() {
+        let mut attributes = Attributes::new();
+        attributes.insert("a", "12345"); // 6B
+
+        // Without the sort, the processor handles the empty string after the
+        // remaining size is 0 and removes it.
+        let array = vec![
+            Annotated::new("abc".into()),
+            Annotated::new(String::new().into()),
+        ];
+        attributes.insert(
+            "b",
+            AttributeValue {
+                ty: Annotated::new(AttributeType::Array),
+                value: Annotated::new(Value::Array(array)),
+            },
+        ); // 4B
+
+        let mut attributes = Annotated::new(attributes);
+        let expected = attributes.clone();
+
+        let state = ProcessingState::root_builder().max_bytes(10).build();
+        processor::process_value(&mut attributes, &mut TrimmingProcessor::new(100), &state)
+            .unwrap();
+
+        assert_eq!(attributes, expected);
     }
 
     #[test]
