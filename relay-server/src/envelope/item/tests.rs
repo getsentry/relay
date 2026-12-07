@@ -411,10 +411,10 @@ fn test_item_parse_length_overflow_does_not_panic() {
 
 #[test]
 fn test_item_parse_header_at_size_limit() {
+    let header = r#"{"type":"attachment"}"#;
     let bytes = Bytes::from(format!(
-        "{:>1$}\nhello world\n",
-        r#"{"type":"attachment"}"#,
-        constants::MAX_ITEM_HEADER_SIZE
+        "{}{header}\nhello world\n",
+        " ".repeat(constants::MAX_ITEM_HEADER_SIZE - header.len())
     ));
 
     let (item, _) = Item::parse(bytes).unwrap();
@@ -423,10 +423,10 @@ fn test_item_parse_header_at_size_limit() {
 
 #[test]
 fn test_item_parse_header_too_large() {
+    let header = r#"{"type":"attachment"}"#;
     let bytes = Bytes::from(format!(
-        "{:>1$}\nhello world\n",
-        r#"{"type":"attachment"}"#,
-        constants::MAX_ITEM_HEADER_SIZE + 1
+        "{}{header}\nhello world\n",
+        " ".repeat(constants::MAX_ITEM_HEADER_SIZE + 1 - header.len())
     ));
 
     let err = Item::parse(bytes).unwrap_err();
