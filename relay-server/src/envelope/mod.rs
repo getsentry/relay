@@ -1119,10 +1119,15 @@ mod tests {
 
     #[test]
     fn test_parse_header_at_size_limit() {
-        let header = r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42"}"#;
+        let mut header = serde_json::json!({
+            "dsn": "https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42",
+            "padding": "",
+        });
+        header["padding"] = "x"
+            .repeat(constants::MAX_ENVELOPE_HEADER_SIZE - header.to_string().len())
+            .into();
         let bytes = Bytes::from(format!(
-            "{}{header}\n{{\"type\":\"attachment\"}}\nhello world\n",
-            " ".repeat(constants::MAX_ENVELOPE_HEADER_SIZE - header.len())
+            "{header}\n{{\"type\":\"attachment\"}}\nhello world\n"
         ));
         let envelope = Envelope::parse_bytes(bytes).unwrap();
         assert_eq!(envelope.len(), 1);
@@ -1130,10 +1135,15 @@ mod tests {
 
     #[test]
     fn test_parse_header_too_large() {
-        let header = r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42"}"#;
+        let mut header = serde_json::json!({
+            "dsn": "https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42",
+            "padding": "",
+        });
+        header["padding"] = "x"
+            .repeat(constants::MAX_ENVELOPE_HEADER_SIZE + 1 - header.to_string().len())
+            .into();
         let bytes = Bytes::from(format!(
-            "{}{header}\n{{\"type\":\"attachment\"}}\nhello world\n",
-            " ".repeat(constants::MAX_ENVELOPE_HEADER_SIZE + 1 - header.len())
+            "{header}\n{{\"type\":\"attachment\"}}\nhello world\n"
         ));
         std::assert_matches!(
             Envelope::parse_bytes(bytes),

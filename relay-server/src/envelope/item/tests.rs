@@ -411,11 +411,11 @@ fn test_item_parse_length_overflow_does_not_panic() {
 
 #[test]
 fn test_item_parse_header_at_size_limit() {
-    let header = r#"{"type":"attachment"}"#;
-    let bytes = Bytes::from(format!(
-        "{}{header}\nhello world\n",
-        " ".repeat(constants::MAX_ITEM_HEADER_SIZE - header.len())
-    ));
+    let mut header = json!({"type": "attachment", "padding": ""});
+    header["padding"] = "x"
+        .repeat(constants::MAX_ITEM_HEADER_SIZE - header.to_string().len())
+        .into();
+    let bytes = Bytes::from(format!("{header}\nhello world\n"));
 
     let (item, _) = Item::parse(bytes).unwrap();
     assert_eq!(item.data().payload(), "hello world");
@@ -423,11 +423,11 @@ fn test_item_parse_header_at_size_limit() {
 
 #[test]
 fn test_item_parse_header_too_large() {
-    let header = r#"{"type":"attachment"}"#;
-    let bytes = Bytes::from(format!(
-        "{}{header}\nhello world\n",
-        " ".repeat(constants::MAX_ITEM_HEADER_SIZE + 1 - header.len())
-    ));
+    let mut header = json!({"type": "attachment", "padding": ""});
+    header["padding"] = "x"
+        .repeat(constants::MAX_ITEM_HEADER_SIZE + 1 - header.to_string().len())
+        .into();
+    let bytes = Bytes::from(format!("{header}\nhello world\n"));
 
     let err = Item::parse(bytes).unwrap_err();
     std::assert_matches!(err, EnvelopeError::InvalidItemHeader(_));
