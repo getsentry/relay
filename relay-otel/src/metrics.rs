@@ -52,6 +52,9 @@ const MAX_HISTOGRAM_BUCKETS: usize = 160;
 /// The maximum amount of non-empty buckets stored for a histogram data point.
 const MAX_STORED_BUCKETS: usize = 32;
 
+/// The range of exponential histogram scales supported by OpenTelemetry SDKs.
+const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
+
 /// Transforms an OpenTelemetry metric into Sentry trace metrics.
 ///
 /// Returns the converted trace metrics and the amount of data points and exemplars which could not
@@ -598,7 +601,7 @@ fn histogram_buckets(
 }
 
 /// Returns all non-empty buckets of an exponential histogram, from the lowest to the highest,
-/// `None` if a side has more than [`MAX_HISTOGRAM_BUCKETS`] buckets.
+/// `None` if the scale is out of range or a side has more than [`MAX_HISTOGRAM_BUCKETS`] buckets.
 fn exponential_buckets(
     min: Option<f64>,
     max: Option<f64>,
@@ -607,7 +610,7 @@ fn exponential_buckets(
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
 ) -> Option<Buckets> {
-    if !zero_threshold.is_finite() {
+    if !zero_threshold.is_finite() || !EXPONENTIAL_SCALES.contains(&scale) {
         return None;
     }
 
@@ -1414,6 +1417,15 @@ mod tests {
                     "count": "10",
                     "scale": 0,
                     "zeroCount": "1",
+                    "positive": {"offset": 0, "bucketCounts": ["2", "3"]}
+                })),
+            ),
+            // Scales above the supported range collapse all buckets onto 1.
+            (
+                "exponential scale too large",
+                exponential_histogram(serde_json::json!({
+                    "count": "5",
+                    "scale": 1000,
                     "positive": {"offset": 0, "bucketCounts": ["2", "3"]}
                 })),
             ),
