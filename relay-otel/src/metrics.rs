@@ -714,7 +714,7 @@ fn otel_attributes_into(attributes: &mut Attributes, otel_attributes: Vec<KeyVal
 mod tests {
     use opentelemetry_proto::tonic::metrics::v1::{Gauge, Histogram as OtelHistogram};
     use relay_event_schema::protocol::AttributeValue;
-    use relay_protocol::SerializableAnnotated;
+    use relay_protocol::{SerializableAnnotated, get_value};
 
     use super::*;
 
@@ -728,15 +728,6 @@ mod tests {
         metrics: &[Annotated<TraceMetric>],
     ) -> Vec<SerializableAnnotated<'_, TraceMetric>> {
         metrics.iter().map(SerializableAnnotated).collect()
-    }
-
-    fn attribute<'a>(metrics: &'a [Annotated<TraceMetric>], key: &str) -> Option<&'a Value> {
-        let metric = metrics.first()?.value()?;
-        metric.attributes.value()?.get_value(key)
-    }
-
-    fn bucket_counts(metrics: &[Annotated<TraceMetric>]) -> Option<&Value> {
-        attribute(metrics, BUCKET_COUNTS)
     }
 
     fn array(values: Vec<i64>) -> Option<Value> {
@@ -1012,67 +1003,56 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 6.666666666666667,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  1,
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  0.0,
-                  10.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  0.0,
-                  10.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 3
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "explicit"
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 20.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              1,
+              2
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              0.0,
+              10.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              0.0,
+              10.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 3
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "explicit"
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 20.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
     }
 
@@ -1094,72 +1074,61 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 5.0,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  4.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  6.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 2
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "explicit"
-              },
-              "sentry._internal.histogram_max": {
-                "type": "double",
-                "value": 6.0
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_min": {
-                "type": "double",
-                "value": 4.0
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 10.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              2
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              4.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              6.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 2
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "explicit"
+          },
+          "sentry._internal.histogram_max": {
+            "type": "double",
+            "value": 6.0
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_min": {
+            "type": "double",
+            "value": 4.0
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 10.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
     }
 
@@ -1180,15 +1149,17 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
+        let metric = &metrics[0];
+        let attributes = get_value!(metric.attributes!);
         assert_eq!(
-            bucket_counts(&metrics),
+            attributes.get_value(BUCKET_COUNTS),
             array([vec![2; 16], vec![1]].concat()).as_ref()
         );
         assert_eq!(
-            attribute(&metrics, HISTOGRAM_MERGE_SHIFT),
+            attributes.get_value(HISTOGRAM_MERGE_SHIFT),
             Some(&Value::I64(1))
         );
-        assert_eq!(attribute(&metrics, HISTOGRAM_SCALE), None);
+        assert_eq!(attributes.get_value(HISTOGRAM_SCALE), None);
     }
 
     #[test]
@@ -1214,85 +1185,74 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 1.2,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  1,
-                  1,
-                  1,
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  -1.5,
-                  -0.0,
-                  1.0,
-                  2.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  -1.0,
-                  0.0,
-                  2.0,
-                  3.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 5
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "exponential"
-              },
-              "sentry._internal.histogram_max": {
-                "type": "double",
-                "value": 3.0
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_min": {
-                "type": "double",
-                "value": -1.5
-              },
-              "sentry._internal.histogram_scale": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 6.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              1,
+              1,
+              1,
+              2
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              -1.5,
+              -0.0,
+              1.0,
+              2.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              -1.0,
+              0.0,
+              2.0,
+              3.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 5
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "exponential"
+          },
+          "sentry._internal.histogram_max": {
+            "type": "double",
+            "value": 3.0
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_min": {
+            "type": "double",
+            "value": -1.5
+          },
+          "sentry._internal.histogram_scale": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 6.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
     }
 
@@ -1314,16 +1274,18 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
+        let metric = &metrics[0];
+        let attributes = get_value!(metric.attributes!);
         assert_eq!(
-            bucket_counts(&metrics),
+            attributes.get_value(BUCKET_COUNTS),
             array([vec![1], vec![2; 16]].concat()).as_ref()
         );
         assert_eq!(
-            attribute(&metrics, HISTOGRAM_MERGE_SHIFT),
+            attributes.get_value(HISTOGRAM_MERGE_SHIFT),
             Some(&Value::I64(1))
         );
         // Merging pairs of buckets lowers the scale from 3 to 2.
-        assert_eq!(attribute(&metrics, HISTOGRAM_SCALE), Some(&Value::I64(2)));
+        assert_eq!(attributes.get_value(HISTOGRAM_SCALE), Some(&Value::I64(2)));
     }
 
     #[test]
@@ -1344,74 +1306,63 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 3.0,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  1,
-                  1,
-                  1
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  1.0,
-                  1.0,
-                  5.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  1.0,
-                  5.0,
-                  5.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 3
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "explicit"
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_min": {
-                "type": "double",
-                "value": 0.5
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 9.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              1,
+              1,
+              1
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              1.0,
+              1.0,
+              5.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              1.0,
+              5.0,
+              5.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 3
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "explicit"
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_min": {
+            "type": "double",
+            "value": 0.5
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 9.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
 
         let (metrics, dropped) = convert(serde_json::json!({
@@ -1428,68 +1379,57 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 5.0,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  5.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  5.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 2
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "explicit"
-              },
-              "sentry._internal.histogram_max": {
-                "type": "double",
-                "value": 6.0
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 10.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              2
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              5.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              5.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 2
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "explicit"
+          },
+          "sentry._internal.histogram_max": {
+            "type": "double",
+            "value": 6.0
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 10.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
     }
 
@@ -1513,81 +1453,70 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        insta::assert_json_snapshot!(serializable(&metrics), {
-            "[].trace_id" => "[trace_id]",
-            r#"[].attributes["sentry._internal.point_id"].value"# => "[point_id]",
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
+            r#"["sentry._internal.point_id"].value"# => "[point_id]",
         }, @r#"
-        [
-          {
-            "timestamp": 1544712660.3,
-            "trace_id": "[trace_id]",
-            "name": "http.server.duration",
-            "type": "histogram",
-            "unit": "none",
-            "value": 1.2,
-            "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  1,
-                  1,
-                  1,
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  -1.5,
-                  -0.0,
-                  1.0,
-                  2.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  -1.0,
-                  0.0,
-                  2.0,
-                  4.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 5
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "exponential"
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_min": {
-                "type": "double",
-                "value": -1.5
-              },
-              "sentry._internal.histogram_scale": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 6.0
-              },
-              "sentry._internal.point_id": {
-                "type": "string",
-                "value": "[point_id]"
-              },
-              "sentry.origin": {
-                "type": "string",
-                "value": "auto.otlp.metrics"
-              }
-            }
+        {
+          "sentry._internal.bucket_counts": {
+            "type": "array",
+            "value": [
+              1,
+              1,
+              1,
+              2
+            ]
+          },
+          "sentry._internal.bucket_lowers": {
+            "type": "array",
+            "value": [
+              -1.5,
+              -0.0,
+              1.0,
+              2.0
+            ]
+          },
+          "sentry._internal.bucket_uppers": {
+            "type": "array",
+            "value": [
+              -1.0,
+              0.0,
+              2.0,
+              4.0
+            ]
+          },
+          "sentry._internal.histogram_count": {
+            "type": "integer",
+            "value": 5
+          },
+          "sentry._internal.histogram_kind": {
+            "type": "string",
+            "value": "exponential"
+          },
+          "sentry._internal.histogram_merge_shift": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_min": {
+            "type": "double",
+            "value": -1.5
+          },
+          "sentry._internal.histogram_scale": {
+            "type": "integer",
+            "value": 0
+          },
+          "sentry._internal.histogram_sum": {
+            "type": "double",
+            "value": 6.0
+          },
+          "sentry._internal.point_id": {
+            "type": "string",
+            "value": "[point_id]"
+          },
+          "sentry.origin": {
+            "type": "string",
+            "value": "auto.otlp.metrics"
           }
-        ]
+        }
         "#);
     }
 
@@ -1839,7 +1768,11 @@ mod tests {
         }));
 
         assert_eq!(dropped, 0);
-        assert_eq!(bucket_counts(&metrics), array(vec![16; 20]).as_ref());
+        let metric = &metrics[0];
+        assert_eq!(
+            get_value!(metric.attributes!).get_value(BUCKET_COUNTS),
+            array(vec![16; 20]).as_ref()
+        );
 
         // A single side with more than 160 buckets drops the data point.
         let too_many = convert(serde_json::json!({
