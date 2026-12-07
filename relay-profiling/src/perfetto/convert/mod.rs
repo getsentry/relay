@@ -1312,6 +1312,32 @@ mod tests {
     }
 
     #[test]
+    fn test_nonzero_load_bias_in_android_trace() {
+        let trace = include_bytes!("../../../tests/fixtures/android/perfetto/android.pftrace");
+        let (data, images) = convert(trace).unwrap();
+        let image = images
+            .iter()
+            .find(|image| {
+                image
+                    .code_file
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() == "system/lib64/libc++.so")
+            })
+            .unwrap();
+        let frame = data
+            .frames
+            .iter()
+            .find(|frame| {
+                frame.function.as_deref() == Some("_ZNSt3__118condition_variable10notify_oneEv")
+            })
+            .unwrap();
+        let pc = frame.instruction_addr.unwrap().0;
+        assert_eq!(pc, 0x0073_28f3_9a0c);
+        // Perfetto recorded this relative PC for libc++'s notify_one.
+        assert_eq!(pc - image.image_addr.unwrap().0, 0xb0a0c);
+    }
+
+    #[test]
     fn test_mapping_with_build_id() {
         // Raw 20-byte ELF build ID (as it appears in Perfetto traces).
         let build_id_raw: &[u8] = &[
@@ -1363,7 +1389,7 @@ mod tests {
 
         assert_eq!(data.frames.len(), 2);
         assert_eq!(data.frames[0].instruction_addr.unwrap().0, 0x7000_0234);
-        assert!(data.frames[1].instruction_addr.is_none());
+        assert_eq!(data.frames[1].instruction_addr.unwrap().0, 0x6fff_f200);
         assert_eq!(images.len(), 1);
 
         insta::assert_json_snapshot!(images[0], @r###"
@@ -1371,9 +1397,9 @@ mod tests {
           "code_file": "libexample.so",
           "debug_id": "7f4a3eb0-885e-8d4c-a04b-05fa32cc4cbd",
           "type": "symbolic",
-          "image_addr": "0x70000000",
+          "image_addr": "0x6ffff000",
           "image_vmaddr": "0x1000",
-          "image_size": 65536
+          "image_size": 69632
         }
         "###);
     }
@@ -1424,9 +1450,9 @@ mod tests {
             let (data, images) = convert(&trace.encode_to_vec()).unwrap();
             assert_eq!(images.len(), 1);
             assert!(images[0].debug_id.is_some());
-            assert_eq!(images[0].image_addr.unwrap().0, 0x7000_0000);
+            assert_eq!(images[0].image_addr.unwrap().0, 0x6fff_8000);
             assert_eq!(images[0].image_vmaddr.unwrap().0, 0x8000);
-            assert_eq!(images[0].image_size, 0x5000);
+            assert_eq!(images[0].image_size, 0xd000);
             let mut addresses: Vec<_> = data
                 .frames
                 .iter()

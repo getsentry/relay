@@ -13,15 +13,17 @@ use crate::sample::Frame;
 use crate::sample::v2::{FrameId, StackId};
 
 impl proto::Mapping {
-    /// Runtime address corresponding to offset zero in the mapped ELF.
+    /// Runtime address corresponding to ELF virtual address zero.
     fn image_start(&self) -> Option<u64> {
         // For a library embedded in an APK, both offsets include the APK prefix.
-        // Android 10 omits exact_offset, so fall back to the mapping start.
+        // Android 10 omits exact_offset, so assume a zero segment file offset.
         let offset = match self.exact_offset {
             Some(exact) => exact.checked_sub(self.start_offset.unwrap_or(0))?,
             None => 0,
         };
-        self.start?.checked_sub(offset)
+        self.start?
+            .checked_sub(offset)?
+            .checked_sub(self.load_bias.unwrap_or(0))
     }
 }
 
@@ -137,10 +139,7 @@ impl Frames {
         mapping: Option<&proto::Mapping>,
     ) -> Result<FrameId, ProfileError> {
         let instruction_addr = pf.rel_pc.and_then(|pc| match mapping {
-            Some(m) => {
-                let file_offset = pc.checked_sub(m.load_bias.unwrap_or(0))?;
-                m.image_start()?.checked_add(file_offset)
-            }
+            Some(m) => m.image_start()?.checked_add(pc),
             None => Some(pc),
         });
         let fr = FrameRef::new(function_name, mapping_path, instruction_addr);

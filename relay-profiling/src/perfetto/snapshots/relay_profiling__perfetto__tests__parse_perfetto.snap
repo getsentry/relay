@@ -127,9 +127,9 @@ expression: chunk.inner
         "code_file": "system/lib64/libc++.so",
         "debug_id": "1d09e053-a725-8088-2d2d-3a5324f79b52",
         "type": "symbolic",
-        "image_addr": "0x7328e8d000",
+        "image_addr": "0x7328e89000",
         "image_vmaddr": "0x4000",
-        "image_size": 1044480
+        "image_size": 1060864
       }
     ]
   },
