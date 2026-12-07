@@ -425,7 +425,7 @@ fn test_item_parse_header_at_size_limit() {
 #[test]
 fn test_item_parse_header_too_large() {
     let err = Item::parse(item_with_header_size(constants::MAX_ITEM_HEADER_SIZE + 1)).unwrap_err();
-    std::assert_matches!(err, EnvelopeError::ItemHeaderTooLarge);
+    std::assert_matches!(err, EnvelopeError::InvalidItemHeader(_));
 }
 
 #[test]

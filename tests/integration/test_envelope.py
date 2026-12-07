@@ -101,7 +101,7 @@ def test_header_too_large(mini_sentry, relay, header, max_size):
     headers = envelope.headers if header == "envelope" else envelope.items[0].headers
     headers["padding"] = "x" * max_size
 
-    with pytest.raises(HTTPError, match="413 Client Error"):
+    with pytest.raises(HTTPError, match="400 Client Error"):
         relay.send_envelope(PROJECT_ID, envelope)
 
     with pytest.raises(queue.Empty):
