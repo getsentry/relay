@@ -387,9 +387,6 @@ impl Processor for TrimmingProcessor {
             && self.remaining_depth(state).is_none()
             && attributes.0.values().all(|v| v.value().is_some())
         {
-            // The same size limit covers the rest of the item, such as the span's
-            // attributes after a link's attributes. So we still subtract the size of
-            // these attributes from the limit.
             self.consume_size(None, original_length);
             return Ok(());
         }
