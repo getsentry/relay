@@ -1,5 +1,6 @@
 use crate::envelope::IntegrationItem;
 use relay_cogs::AppFeature;
+use relay_config::ByteSize;
 use relay_conventions::attributes::SENTRY__RELEASE;
 use relay_event_schema::protocol::ourlog::container::{InferIp, InferUserAgent, IngestSettings};
 use relay_quotas::DataCategory;
@@ -49,9 +50,16 @@ impl processing::Processor for BrowserReportLogsIntegrationProcessor {
     async fn process(
         &self,
         work: Managed<Self::Input>,
-        _ctx: processing::Context<'_>,
+        ctx: processing::Context<'_>,
     ) -> Result<Output<Self::Output>, Rejected<Self::Error>> {
-        let intermediates = work.try_map(expand)?;
+        let intermediates = work.try_map(|sli, records| {
+            expand(
+                sli,
+                records,
+                ctx.config.max_expanded_log_operations(),
+                ctx.config.max_expanded_logs_size(),
+            )
+        })?;
         Ok(Output::intermediates(intermediates))
     }
 }
@@ -64,6 +72,8 @@ impl processing::Processor for BrowserReportLogsIntegrationProcessor {
 fn expand(
     SerializedLogsIntegration { headers, item }: SerializedLogsIntegration,
     records: &mut RecordKeeper,
+    max_ops: usize,
+    max_logs_size: ByteSize,
 ) -> Result<Intermediates, Error> {
     // Log byte counts will change here as we go from an estimated count based on the body, to
     // accurately counted bytes.
@@ -73,26 +83,56 @@ fn expand(
     let received_at = headers.meta().received_at();
     let release = headers.get_header(SENTRY__RELEASE).and_then(|h| h.as_str());
 
-    let logs = serde_json::from_slice::<Vec<_>>(&payload)
-        .or_else(|_| serde_json::from_slice(&payload).map(|report| vec![report]))
-        .map_err(|_| Error::Invalid(DiscardReason::InvalidJson))?
-        .into_iter()
-        .filter_map(|report| {
-            relay_ourlogs::browser_report_to_sentry_log(report, received_at, release)
+    let mut total_logs_size = 0;
+    let mut logs = vec![];
+
+    let maybe_reports: Result<Vec<_>, _> =
+        relay_serialization::serde::deserialize_json(&payload, max_ops);
+
+    // See if we encountered a limit during our first deserialization attempt; if so,
+    // propagate this immediately.
+    if let Err(relay_serialization::serde::Error::LimitExceeded(_)) = maybe_reports {
+        return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+    }
+
+    // We might still have a (legitimate) parsing error, or this might be a single report,
+    // so just try to parse this as a single report.
+    let reports: Vec<_> = maybe_reports
+        .or_else(|_| {
+            relay_serialization::serde::deserialize_json(&payload, max_ops)
+                .map(|report| vec![report])
         })
-        .map(|log| {
+        .map_err(|e| match e {
+            relay_serialization::serde::Error::LimitExceeded(_) => {
+                Error::Invalid(DiscardReason::RequestTooLarge)
+            }
+            relay_serialization::serde::Error::Serde(_) => {
+                Error::Invalid(DiscardReason::InvalidJson)
+            }
+        })?;
+
+    for report in reports {
+        if let Some(log) = relay_ourlogs::browser_report_to_sentry_log(report, received_at, release)
+        {
             // <https://github.com/getsentry/relay/issues/6605>: This is only used to keep records in case serializing
             // the logs back into an envelope fails. Consider removing it.
             let byte_size = relay_ourlogs::calculate_size(&log);
+            let memory_size = relay_ourlogs::calculate_memory_size(&log);
+
+            total_logs_size += memory_size as usize;
+
+            if total_logs_size > max_logs_size.as_bytes() {
+                return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+            }
 
             records.add([
                 (DataCategory::LogItem, 1),
                 (DataCategory::LogByte, byte_size as usize),
             ]);
 
-            WithHeader::just(log.into())
-        })
-        .collect();
+            logs.push(WithHeader::just(log.into()));
+        }
+    }
 
     // Undo all the base item quantities, as they will be completely taken over by the parsed
     // contents, which contains an arbitrary amount of items (even 0).
