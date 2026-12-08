@@ -94,11 +94,13 @@ pub enum MetricType {
     Counter,
     /// A data point of a pre-aggregated histogram.
     ///
-    /// Histograms are only accepted from integrations, like OTLP.
+    /// Histograms are accepted from all sources, but the product only supports them from the OTLP
+    /// integration.
     Histogram,
     /// An exemplar of a pre-aggregated data point, a single observation linked to a trace.
     ///
-    /// Exemplars are only accepted from integrations, like OTLP.
+    /// Exemplars are accepted from all sources, but the product only supports them from the OTLP
+    /// integration.
     Exemplar,
     /// Unknown type, for forward compatibility.
     Unknown(String),
