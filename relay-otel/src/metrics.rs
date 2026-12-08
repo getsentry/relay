@@ -55,13 +55,17 @@ const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
 
 /// Transforms an OpenTelemetry metric into Sentry trace metrics.
 ///
-/// Returns the converted trace metrics and the amount of data points and exemplars which could not
-/// be converted.
-pub fn otel_to_sentry_trace_metrics(
+/// Passes every converted trace metric to `sink` as soon as it is created, which allows the caller
+/// to limit the expanded size of a metric without materializing all of its trace metrics. The
+/// conversion stops at the first error returned by `sink`.
+///
+/// Returns the amount of data points and exemplars which could not be converted.
+pub fn otel_to_sentry_trace_metrics<E>(
     otel_metric: OtelMetric,
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
-) -> (Vec<TraceMetric>, usize) {
+    sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+) -> Result<usize, E> {
     let OtelMetric {
         name,
         description: _,
@@ -85,21 +89,20 @@ pub fn otel_to_sentry_trace_metrics(
 
     let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
 
-    let mut metrics = Vec::new();
     let dropped = match data {
         None => 0,
         Some(metric::Data::Gauge(gauge)) => gauge
             .data_points
             .into_iter()
-            .map(|point| number_point(&metric, MetricType::Gauge, point, &mut metrics))
-            .sum(),
+            .map(|point| number_point(&metric, MetricType::Gauge, point, sink))
+            .sum::<Result<_, _>>()?,
         Some(metric::Data::Sum(sum))
             if sum.is_monotonic && is_delta(sum.aggregation_temporality) =>
         {
             sum.data_points
                 .into_iter()
-                .map(|point| number_point(&metric, MetricType::Counter, point, &mut metrics))
-                .sum()
+                .map(|point| number_point(&metric, MetricType::Counter, point, sink))
+                .sum::<Result<_, _>>()?
         }
         // A cumulative up/down counter reports its current value, like a gauge.
         Some(metric::Data::Sum(sum))
@@ -108,15 +111,15 @@ pub fn otel_to_sentry_trace_metrics(
         {
             sum.data_points
                 .into_iter()
-                .map(|point| number_point(&metric, MetricType::Gauge, point, &mut metrics))
-                .sum()
+                .map(|point| number_point(&metric, MetricType::Gauge, point, sink))
+                .sum::<Result<_, _>>()?
         }
         Some(metric::Data::Histogram(histogram)) if is_delta(histogram.aggregation_temporality) => {
             histogram
                 .data_points
                 .into_iter()
-                .map(|point| histogram_point(&metric, point, &mut metrics))
-                .sum()
+                .map(|point| histogram_point(&metric, point, sink))
+                .sum::<Result<_, _>>()?
         }
         Some(metric::Data::ExponentialHistogram(histogram))
             if is_delta(histogram.aggregation_temporality) =>
@@ -124,8 +127,8 @@ pub fn otel_to_sentry_trace_metrics(
             histogram
                 .data_points
                 .into_iter()
-                .map(|point| exponential_histogram_point(&metric, point, &mut metrics))
-                .sum()
+                .map(|point| exponential_histogram_point(&metric, point, sink))
+                .sum::<Result<_, _>>()?
         }
         Some(metric::Data::Sum(sum)) => sum
             .data_points
@@ -145,7 +148,7 @@ pub fn otel_to_sentry_trace_metrics(
         Some(metric::Data::Summary(summary)) => summary.data_points.len(),
     };
 
-    (metrics, dropped)
+    Ok(dropped)
 }
 
 /// Converts an OpenTelemetry (UCUM) unit to a Sentry [`MetricUnit`].
@@ -239,15 +242,19 @@ impl<'a> Point<'a> {
         }
     }
 
-    fn exemplars(&self, exemplars: Vec<Exemplar>, metrics: &mut Vec<TraceMetric>) -> usize {
+    fn exemplars<E>(
+        &self,
+        exemplars: Vec<Exemplar>,
+        sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+    ) -> Result<usize, E> {
         let mut dropped = 0;
         for exemplar in exemplars {
             match self.exemplar(exemplar) {
-                Some(metric) => metrics.push(metric),
+                Some(metric) => sink(metric)?,
                 None => dropped += 1,
             }
         }
-        dropped
+        Ok(dropped)
     }
 
     fn exemplar(&self, exemplar: Exemplar) -> Option<TraceMetric> {
@@ -284,12 +291,12 @@ impl<'a> Point<'a> {
 }
 
 /// Converts a gauge or sum data point and returns the amount of dropped data.
-fn number_point(
+fn number_point<E>(
     metric: &Metric,
     ty: MetricType,
     point: NumberDataPoint,
-    metrics: &mut Vec<TraceMetric>,
-) -> usize {
+    sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+) -> Result<usize, E> {
     let NumberDataPoint {
         attributes,
         start_time_unix_nano,
@@ -303,15 +310,15 @@ fn number_point(
     let value = match value {
         Some(number_data_point::Value::AsDouble(value)) => value,
         Some(number_data_point::Value::AsInt(value)) => value as f64,
-        None => return dropped,
+        None => return Ok(dropped),
     };
     if !value.is_finite() {
-        return dropped;
+        return Ok(dropped);
     }
 
     let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
-    metrics.push(point.trace_metric(ty, value, point.attributes.clone()));
-    point.exemplars(exemplars, metrics)
+    sink(point.trace_metric(ty, value, point.attributes.clone()))?;
+    point.exemplars(exemplars, sink)
 }
 
 /// A histogram bucket with inclusive bounds.
@@ -356,11 +363,11 @@ struct Buckets {
 }
 
 /// Converts a histogram data point and returns the amount of dropped data.
-fn histogram_point(
+fn histogram_point<E>(
     metric: &Metric,
     point: HistogramDataPoint,
-    metrics: &mut Vec<TraceMetric>,
-) -> usize {
+    sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+) -> Result<usize, E> {
     let HistogramDataPoint {
         attributes,
         start_time_unix_nano,
@@ -386,15 +393,15 @@ fn histogram_point(
         exemplars,
     };
     let buckets = histogram_buckets(count, sum, min, max, &bucket_counts, &explicit_bounds);
-    histogram.convert(metric, buckets, metrics)
+    histogram.convert(metric, buckets, sink)
 }
 
 /// Converts an exponential histogram data point and returns the amount of dropped data.
-fn exponential_histogram_point(
+fn exponential_histogram_point<E>(
     metric: &Metric,
     point: ExponentialHistogramDataPoint,
-    metrics: &mut Vec<TraceMetric>,
-) -> usize {
+    sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+) -> Result<usize, E> {
     let ExponentialHistogramDataPoint {
         attributes,
         start_time_unix_nano,
@@ -430,7 +437,7 @@ fn exponential_histogram_point(
         positive.unwrap_or_default(),
         negative.unwrap_or_default(),
     );
-    histogram.convert(metric, buckets, metrics)
+    histogram.convert(metric, buckets, sink)
 }
 
 /// The bucket independent information of a histogram data point.
@@ -447,12 +454,12 @@ struct Histogram {
 
 impl Histogram {
     /// Converts the histogram with its non-empty buckets and returns the amount of dropped data.
-    fn convert(
+    fn convert<E>(
         self,
         metric: &Metric,
         buckets: Option<Buckets>,
-        metrics: &mut Vec<TraceMetric>,
-    ) -> usize {
+        sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
+    ) -> Result<usize, E> {
         let Self {
             attributes,
             start_time_unix_nano,
@@ -467,7 +474,7 @@ impl Histogram {
         let dropped = 1 + exemplars.len();
         let finite = |value: Option<f64>| value.is_none_or(f64::is_finite);
         if count == 0 || !(finite(sum) && finite(min) && finite(max)) {
-            return dropped;
+            return Ok(dropped);
         }
         let Some(Buckets {
             buckets,
@@ -480,7 +487,7 @@ impl Histogram {
             total == Some(count) && buckets.iter().all(|bucket| bucket.mid().is_finite())
         })
         else {
-            return dropped;
+            return Ok(dropped);
         };
 
         let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
@@ -506,7 +513,7 @@ impl Histogram {
         let value = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum())
             / count as f64;
         if !value.is_finite() {
-            return dropped;
+            return Ok(dropped);
         }
 
         let counts: Vec<_> = buckets
@@ -519,8 +526,8 @@ impl Histogram {
         let uppers: Vec<_> = buckets.iter().map(|b| b.upper).collect();
         attributes.insert(BUCKET_UPPERS, uppers);
 
-        metrics.push(point.trace_metric(MetricType::Histogram, value, attributes));
-        point.exemplars(exemplars, metrics)
+        sink(point.trace_metric(MetricType::Histogram, value, attributes))?;
+        point.exemplars(exemplars, sink)
     }
 }
 
@@ -737,9 +744,21 @@ mod tests {
     use super::*;
 
     fn convert(metric: serde_json::Value) -> (Vec<Annotated<TraceMetric>>, usize) {
-        let metric = serde_json::from_value(metric).unwrap();
-        let (metrics, dropped) = otel_to_sentry_trace_metrics(metric, None, None);
-        (metrics.into_iter().map(Annotated::new).collect(), dropped)
+        convert_with(serde_json::from_value(metric).unwrap(), None, None)
+    }
+
+    fn convert_with(
+        metric: OtelMetric,
+        resource: Option<&Resource>,
+        scope: Option<&InstrumentationScope>,
+    ) -> (Vec<Annotated<TraceMetric>>, usize) {
+        let mut metrics = Vec::new();
+        let dropped = otel_to_sentry_trace_metrics(metric, resource, scope, &mut |metric| {
+            metrics.push(Annotated::new(metric));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        (metrics, dropped)
     }
 
     fn serializable(
@@ -811,9 +830,7 @@ mod tests {
             dropped_attributes_count: 0,
         };
 
-        let (metrics, dropped) =
-            otel_to_sentry_trace_metrics(metric, Some(&resource), Some(&scope));
-        let metrics: Vec<_> = metrics.into_iter().map(Annotated::new).collect();
+        let (metrics, dropped) = convert_with(metric, Some(&resource), Some(&scope));
 
         assert_eq!(dropped, 0);
         insta::assert_json_snapshot!(serializable(&metrics), {
@@ -1355,7 +1372,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        assert_eq!(otel_to_sentry_trace_metrics(nan, None, None).1, 1);
+        assert_eq!(convert_with(nan, None, None).1, 1);
 
         // A non-finite minimum is invalid, even without a maximum.
         let infinite_min = OtelMetric {
@@ -1374,7 +1391,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        let (metrics, dropped) = otel_to_sentry_trace_metrics(infinite_min, None, None);
+        let (metrics, dropped) = convert_with(infinite_min, None, None);
         assert!(metrics.is_empty());
         assert_eq!(dropped, 1);
     }
@@ -1467,6 +1484,29 @@ mod tests {
 
         assert_eq!(dropped, 1);
         assert_eq!(metrics.len(), 1);
+    }
+
+    #[test]
+    fn test_sink_error_stops_conversion() {
+        let point = serde_json::json!({
+            "timeUnixNano": "1544712660300000000",
+            "asDouble": 1.5,
+            "exemplars": [{"timeUnixNano": "1544712660300000000", "asDouble": 1.5}]
+        });
+        let metric = serde_json::from_value(serde_json::json!({
+            "name": "queue.size",
+            "gauge": {"dataPoints": vec![point; 1_000]}
+        }))
+        .unwrap();
+
+        let mut converted = 0;
+        let result = otel_to_sentry_trace_metrics(metric, None, None, &mut |_| {
+            converted += 1;
+            if converted == 3 { Err(()) } else { Ok(()) }
+        });
+
+        assert_eq!(result, Err(()));
+        assert_eq!(converted, 3);
     }
 
     #[test]

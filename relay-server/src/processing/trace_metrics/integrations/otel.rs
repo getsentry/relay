@@ -1,7 +1,3 @@
-use opentelemetry_proto::tonic::common::v1::{InstrumentationScope, KeyValue};
-use opentelemetry_proto::tonic::metrics::v1::{AggregationTemporality, Gauge, Metric, Sum, metric};
-use opentelemetry_proto::tonic::resource::v1::Resource;
-use prost::Message;
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
 use relay_event_schema::protocol::TraceMetric;
@@ -119,31 +115,30 @@ fn expand(
         for scope_metrics in resource_metrics.scope_metrics {
             let scope = scope_metrics.scope.as_ref();
             for metric in scope_metrics.metrics {
-                // Reject metrics which would expand beyond the limit before converting them.
-                let estimated_size = estimate_expanded_size(&metric, resource, scope);
-                if total_size + estimated_size > max_size.as_bytes() {
-                    return Err(Error::Invalid(DiscardReason::RequestTooLarge));
-                }
+                // Every data point and exemplar copies the resource, scope and point attributes,
+                // so a small payload can expand far beyond its own size. Each trace metric is
+                // checked as soon as it is created, which stops the conversion at the limit.
+                dropped += relay_otel::otel_to_sentry_trace_metrics(
+                    metric,
+                    resource,
+                    scope,
+                    &mut |metric| {
+                        total_size += calculate_memory_size(&metric);
+                        if total_size > max_size.as_bytes() {
+                            return Err(Error::Invalid(DiscardReason::RequestTooLarge));
+                        }
 
-                let (converted, invalid) =
-                    relay_otel::otel_to_sentry_trace_metrics(metric, resource, scope);
-                dropped += invalid;
-
-                for metric in converted {
-                    total_size += calculate_memory_size(&metric);
-                    if total_size > max_size.as_bytes() {
-                        return Err(Error::Invalid(DiscardReason::RequestTooLarge));
-                    }
-
-                    records.add([
-                        (DataCategory::TraceMetric, 1),
-                        (
-                            DataCategory::TraceMetricByte,
-                            calculate_size(&metric) as usize,
-                        ),
-                    ]);
-                    metrics.push(WithHeader::just(metric.into()));
-                }
+                        records.add([
+                            (DataCategory::TraceMetric, 1),
+                            (
+                                DataCategory::TraceMetricByte,
+                                calculate_size(&metric) as usize,
+                            ),
+                        ]);
+                        metrics.push(WithHeader::just(metric.into()));
+                        Ok(())
+                    },
+                )?;
             }
         }
     }
@@ -160,64 +155,6 @@ fn expand(
     }
 
     create_intermediates(headers, metrics)
-}
-
-/// Estimates the memory needed to convert a metric, without converting it.
-///
-/// Every data point and exemplar copies the resource and scope attributes, and every exemplar also
-/// copies the attributes of its data point. A small payload can therefore expand far beyond its own
-/// size, which has to be rejected before allocating it.
-fn estimate_expanded_size(
-    metric: &Metric,
-    resource: Option<&Resource>,
-    scope: Option<&InstrumentationScope>,
-) -> usize {
-    let shared = metric.name.len()
-        + resource.map_or(0, Message::encoded_len)
-        + scope.map_or(0, Message::encoded_len);
-    let point = |attributes: &[KeyValue], exemplars: usize| {
-        let own: usize = attributes.iter().map(Message::encoded_len).sum();
-        (shared + own).saturating_mul(1 + exemplars)
-    };
-    let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
-    let is_cumulative = |temporality| temporality == AggregationTemporality::Cumulative as i32;
-
-    match &metric.data {
-        Some(metric::Data::Gauge(Gauge { data_points })) => data_points
-            .iter()
-            .map(|p| point(&p.attributes, p.exemplars.len()))
-            .fold(0, usize::saturating_add),
-        Some(metric::Data::Sum(Sum {
-            data_points,
-            aggregation_temporality,
-            is_monotonic,
-        })) if (*is_monotonic && is_delta(*aggregation_temporality))
-            || (!*is_monotonic && is_cumulative(*aggregation_temporality)) =>
-        {
-            data_points
-                .iter()
-                .map(|p| point(&p.attributes, p.exemplars.len()))
-                .fold(0, usize::saturating_add)
-        }
-        Some(metric::Data::Histogram(histogram)) if is_delta(histogram.aggregation_temporality) => {
-            histogram
-                .data_points
-                .iter()
-                .map(|p| point(&p.attributes, p.exemplars.len()))
-                .fold(0, usize::saturating_add)
-        }
-        Some(metric::Data::ExponentialHistogram(histogram))
-            if is_delta(histogram.aggregation_temporality) =>
-        {
-            histogram
-                .data_points
-                .iter()
-                .map(|p| point(&p.attributes, p.exemplars.len()))
-                .fold(0, usize::saturating_add)
-        }
-        // Other metrics are not converted.
-        Some(_) | None => 0,
-    }
 }
 
 fn create_intermediates(
@@ -364,73 +301,6 @@ mod tests {
     #[test]
     fn test_protobuf_and_json_reject_large() {
         assert_eq!(parse_both(&metrics_with_metrics(2_000)), (false, false));
-    }
-
-    #[test]
-    fn test_estimate_expanded_size() {
-        let resource: Resource = serde_json::from_value(serde_json::json!({
-            "attributes": [{"key": "large", "value": {"stringValue": "x".repeat(10_000)}}]
-        }))
-        .unwrap();
-        let metric: Metric = serde_json::from_value(serde_json::json!({
-            "name": "queue.size",
-            "gauge": {"dataPoints": vec![serde_json::json!({"asDouble": 1.5}); 1_000]}
-        }))
-        .unwrap();
-
-        // Every data point copies the resource attributes.
-        let estimated = estimate_expanded_size(&metric, Some(&resource), None);
-        assert!(estimated >= 1_000 * 10_000);
-
-        // Without attributes, only the name is copied.
-        assert_eq!(
-            estimate_expanded_size(&metric, None, None),
-            1_000 * "queue.size".len()
-        );
-    }
-
-    fn estimate_unconverted(mut metric: serde_json::Value) -> usize {
-        let resource: Resource = serde_json::from_value(serde_json::json!({
-            "attributes": [{"key": "large", "value": {"stringValue": "x".repeat(10_000)}}]
-        }))
-        .unwrap();
-        metric["name"] = serde_json::json!("queue.size");
-        let metric: Metric = serde_json::from_value(metric).unwrap();
-        estimate_expanded_size(&metric, Some(&resource), None)
-    }
-
-    #[test]
-    fn test_estimate_expanded_size_cumulative_monotonic_sum() {
-        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
-        let metric = serde_json::json!({
-            "sum": {"dataPoints": points, "aggregationTemporality": 2, "isMonotonic": true}
-        });
-        assert_eq!(estimate_unconverted(metric), 0);
-    }
-
-    #[test]
-    fn test_estimate_expanded_size_delta_non_monotonic_sum() {
-        let points = vec![serde_json::json!({"asDouble": 1.5}); 1_000];
-        let metric = serde_json::json!({
-            "sum": {"dataPoints": points, "aggregationTemporality": 1, "isMonotonic": false}
-        });
-        assert_eq!(estimate_unconverted(metric), 0);
-    }
-
-    #[test]
-    fn test_estimate_expanded_size_cumulative_histogram() {
-        let metric = serde_json::json!({
-            "histogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}
-        });
-        assert_eq!(estimate_unconverted(metric), 0);
-    }
-
-    #[test]
-    fn test_estimate_expanded_size_cumulative_exponential_histogram() {
-        let metric = serde_json::json!({
-            "exponentialHistogram": {"dataPoints": [{"count": "1"}], "aggregationTemporality": 2}
-        });
-        assert_eq!(estimate_unconverted(metric), 0);
     }
 
     #[test]
