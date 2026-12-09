@@ -500,6 +500,37 @@ mod tests {
     }
 
     #[test]
+    fn process_dot_segment_environment() {
+        for environment in [".", ".."] {
+            let mut check_in = CheckIn {
+                environment: Some(environment.to_owned()),
+                ..serde_json::from_str(r#"{"monitor_slug": "my-job", "status": "ok"}"#).unwrap()
+            };
+            assert!(
+                matches!(
+                    normalize(&mut check_in),
+                    Err(ProcessCheckInError::InvalidEnvironment)
+                ),
+                "environment {environment:?} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn process_dotted_environment() {
+        for environment in ["production", "prod.eu", "...", "a..b"] {
+            let mut check_in = CheckIn {
+                environment: Some(environment.to_owned()),
+                ..serde_json::from_str(r#"{"monitor_slug": "my-job", "status": "ok"}"#).unwrap()
+            };
+            assert!(
+                normalize(&mut check_in).is_ok(),
+                "environment {environment:?} was rejected"
+            );
+        }
+    }
+
+    #[test]
     fn process_invalid_environment() {
         let json = r#"{
           "check_in_id": "a460c25ff2554577b920fcfacae4e5eb",

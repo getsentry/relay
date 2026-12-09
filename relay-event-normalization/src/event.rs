@@ -650,6 +650,13 @@ fn is_relative_path_segment(value: &str) -> bool {
     value == "." || value == ".."
 }
 
+/// Returns the tag key as Sentry shows it, with everything up to the first `sentry:` removed.
+///
+/// Keep in sync with `get_standardized_key` in Sentry's `src/sentry/tagstore/base.py`.
+fn standardized_tag_key(key: &str) -> &str {
+    key.split_once("sentry:").map_or(key, |(_, rest)| rest)
+}
+
 /// Removes internal tags and adds tags for well-known attributes.
 fn normalize_event_tags(event: &mut Event) {
     let tags = &mut event.tags.value_mut().get_or_insert_with(Tags::default).0;
@@ -683,8 +690,10 @@ fn normalize_event_tags(event: &mut Event) {
             if let Some(key) = tag.key() {
                 if key.is_empty() {
                     tag.0 = Annotated::from_error(Error::nonempty(), None);
-                } else if is_relative_path_segment(key.strip_prefix("sentry:").unwrap_or(key)) {
-                    tag.0 = Annotated::from_error(Error::invalid("invalid tag key"), None);
+                } else if is_relative_path_segment(standardized_tag_key(key)) {
+                    let original = Value::String(key.to_owned());
+                    tag.0 =
+                        Annotated::from_error(Error::invalid("invalid tag key"), Some(original));
                 }
             }
 
@@ -6350,5 +6359,52 @@ mod tests {
             ),
         )
         "###);
+    }
+
+    fn normalized_tag_keys(json: &str) -> Vec<String> {
+        let mut event = Annotated::<Event>::from_json(json).unwrap();
+        normalize_event(&mut event, &NormalizationConfig::default());
+        get_value!(event.tags!)
+            .0
+            .iter()
+            .filter_map(|entry| entry.value()?.key().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn test_dot_segment_tag_keys_are_dropped() {
+        let keys = normalized_tag_keys(
+            r#"{"tags": {"..": "a", ".": "b", "sentry:..": "c", "sentry:.": "d", "xsentry:..": "e", "a:sentry:.": "f", "ok": "g"}}"#,
+        );
+        assert_eq!(keys, vec!["ok".to_owned()]);
+    }
+
+    #[test]
+    fn test_dot_segment_tag_keys_in_pair_lists_are_dropped() {
+        // A padded key has its spaces replaced with `-`, so it is no longer `..`.
+        let keys = normalized_tag_keys(r#"{"tags": [["..", "a"], [" .. ", "b"], ["ok", "c"]]}"#);
+        assert_eq!(keys, vec!["-..-".to_owned(), "ok".to_owned()]);
+    }
+
+    #[test]
+    fn test_dotted_tag_keys_are_kept() {
+        let keys = normalized_tag_keys(
+            r#"{"tags": [["release.stage", "a"], ["...", "b"], ["a..b", "c"], [".x", "d"], ["sentry:...", "e"]]}"#,
+        );
+        assert_eq!(
+            keys,
+            vec!["release.stage", "...", "a..b", ".x", "sentry:..."]
+        );
+    }
+
+    #[test]
+    fn test_dropped_tag_key_keeps_original_value() {
+        let mut event = Annotated::<Event>::from_json(r#"{"tags": {"..": "a"}}"#).unwrap();
+        normalize_event(&mut event, &NormalizationConfig::default());
+        let tag = get_value!(event.tags!).0[0].value().unwrap();
+        assert_eq!(
+            tag.0.meta().original_value(),
+            Some(&Value::String("..".to_owned()))
+        );
     }
 }
