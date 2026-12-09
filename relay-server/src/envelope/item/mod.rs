@@ -7,7 +7,6 @@ use smallvec::SmallVec;
 
 use crate::envelope::{AttachmentType, ContentType, EnvelopeError};
 use crate::integrations::Integration;
-use crate::statsd::RelayDistributions;
 use crate::utils::DebugBytes;
 
 mod attachment;
@@ -105,10 +104,6 @@ impl Item {
         // Each header is terminated by a UNIX newline.
         let headers_end = stream.byte_offset();
         super::require_termination(slice, headers_end)?;
-
-        relay_statsd::metric!(
-            distribution(RelayDistributions::EnvelopeItemHeaderSize) = headers_end as u64
-        );
 
         // The last header does not require a trailing newline, so `payload_start` may point
         // past the end of the buffer.
