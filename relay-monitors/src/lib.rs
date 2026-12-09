@@ -203,7 +203,7 @@ pub fn normalize(check_in: &mut CheckIn) -> Result<(), ProcessCheckInError> {
     if check_in
         .environment
         .as_ref()
-        .is_some_and(|e| e.chars().count() > ENVIRONMENT_LENGTH)
+        .is_some_and(|e| e.chars().count() > ENVIRONMENT_LENGTH || e == "." || e == "..")
     {
         return Err(ProcessCheckInError::InvalidEnvironment);
     }

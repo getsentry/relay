@@ -645,6 +645,11 @@ impl DedupCache {
     }
 }
 
+/// Returns `true` for `.` and `..`, which can't be used as a URL path segment.
+fn is_relative_path_segment(value: &str) -> bool {
+    value == "." || value == ".."
+}
+
 /// Removes internal tags and adds tags for well-known attributes.
 fn normalize_event_tags(event: &mut Event) {
     let tags = &mut event.tags.value_mut().get_or_insert_with(Tags::default).0;
@@ -675,10 +680,12 @@ fn normalize_event_tags(event: &mut Event) {
 
     for tag in tags.iter_mut() {
         let _ = processor::apply(tag, |tag, _| {
-            if let Some(key) = tag.key()
-                && key.is_empty()
-            {
-                tag.0 = Annotated::from_error(Error::nonempty(), None);
+            if let Some(key) = tag.key() {
+                if key.is_empty() {
+                    tag.0 = Annotated::from_error(Error::nonempty(), None);
+                } else if is_relative_path_segment(key.strip_prefix("sentry:").unwrap_or(key)) {
+                    tag.0 = Annotated::from_error(Error::invalid("invalid tag key"), None);
+                }
             }
 
             if let Some(value) = tag.value()
