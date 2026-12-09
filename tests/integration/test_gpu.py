@@ -190,7 +190,9 @@ def test_cuda_core_dump_is_split_off(mini_sentry, relay):
 
     relay = relay(mini_sentry)
 
-    relay.send_minidump(project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP])
+    relay.send_minidump(
+        project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP]
+    )
 
     types = [attachment_types(mini_sentry.get_captured_envelope()) for _ in range(2)]
     assert mini_sentry.captured_envelopes.empty()
@@ -207,7 +209,9 @@ def test_cuda_core_dump_stays_on_the_crash_without_the_feature(mini_sentry, rela
 
     relay = relay(mini_sentry)
 
-    relay.send_minidump(project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP])
+    relay.send_minidump(
+        project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP]
+    )
 
     types = attachment_types(mini_sentry.get_captured_envelope())
     assert {"event.minidump", "event.nv_cudmp"} <= types
