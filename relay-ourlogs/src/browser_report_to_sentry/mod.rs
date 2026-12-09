@@ -106,8 +106,8 @@ fn create_log_with_trace_id(
         body,
     } = report;
 
-    let timestamp = received_at
-        .checked_sub_signed(Duration::milliseconds(age as i64))
+    let timestamp = Duration::try_milliseconds(age as i64)
+        .and_then(|age| received_at.checked_sub_signed(age))
         .unwrap_or(received_at);
 
     let mut attributes: Attributes = Default::default();
