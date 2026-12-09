@@ -83,13 +83,7 @@ impl ConfigReloadService {
                 #[cfg(feature = "processing")]
                 self.push_kafka_config();
             }
-            Ok(Ok(false)) => {
-                // A blob from a file changes without Relay's config changing.
-                #[cfg(feature = "processing")]
-                if self.config.current().kafka_config_blob_path().is_some() {
-                    self.push_kafka_config();
-                }
-            }
+            Ok(Ok(false)) => (),
         }
     }
 }
