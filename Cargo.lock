@@ -4712,6 +4712,7 @@ dependencies = [
  "serde-vars",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 2.0.21",
  "url",
  "uuid",
