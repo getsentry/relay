@@ -1223,6 +1223,12 @@ pub struct Processing {
     /// clusters and client settings from it instead of from `kafka_config` and
     /// `secondary_kafka_configs`. Topic names still come from `topics`. Like any other file
     /// reference, it is re-read on every `relay.config_reload_interval`.
+    ///
+    /// The file follows the [sentry-options values format], and `config_blob` is Arroyo's
+    /// [`ConfigBlob`].
+    ///
+    /// [sentry-options values format]: https://github.com/getsentry/sentry-options/blob/b40ee5e1d5f904ce1bd0455ab58314b71c6899d2/docs/architecture.md#values--targets
+    /// [`ConfigBlob`]: https://github.com/getsentry/arroyo/blob/50d308f3bab13fbcf1583a414d3c6585e3b06887/rust-arroyo/src/backends/kafka/config_blob.rs#L38
     pub kafka_config_blob: Option<String>,
     /// Redis hosts to connect to for storing state for rate limits.
     pub redis: Option<RedisConfigs>,
