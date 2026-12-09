@@ -713,6 +713,7 @@ impl From<&AttachmentType> for DiscardAttachmentType {
             AttachmentType::ViewHierarchy => Self::ViewHierarchy,
             AttachmentType::Flamegraph => Self::Flamegraph,
             AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::NvShaderDebug
             | AttachmentType::CompiledShader => Self::Attachment,
         }

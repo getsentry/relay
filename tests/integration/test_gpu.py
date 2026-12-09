@@ -23,6 +23,7 @@ GPU_FEATURE = "organizations:gpu-crash-symbolication"
 # dummy content is enough.
 MINIDUMP = (MINIDUMP_ATTACHMENT_NAME, "minidump.dmp", "MDMP content")
 GPU_DUMP = ("gpudump", "crash.nv-gpudmp", b"NVGPU dummy dump")
+CUDA_DUMP = ("cudadump", "cuda_fault_1234.nvcudmp", b"CUDA dummy dump")
 SHADER_DBG = ("shaderdbg", "shader-abc.nvdbg", b"nvdbg dummy")
 SHADER_CSO = ("shadercso", "shader-abc.cso", b"DXBC dummy")
 
@@ -179,6 +180,37 @@ def test_gpu_crash_not_split_without_gpu_dump(mini_sentry, relay):
 
     envelope = mini_sentry.get_captured_envelope()
     assert "event.nv_gpudmp" not in attachment_types(envelope)
+    assert mini_sentry.captured_envelopes.empty()
+
+
+def test_cuda_core_dump_is_split_off(mini_sentry, relay):
+    project_id = 42
+    config = mini_sentry.add_full_project_config(project_id)
+    config["config"]["features"] = [GPU_FEATURE]
+
+    relay = relay(mini_sentry)
+
+    relay.send_minidump(project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP])
+
+    types = [attachment_types(mini_sentry.get_captured_envelope()) for _ in range(2)]
+    assert mini_sentry.captured_envelopes.empty()
+    gpu = [t for t in types if "event.nv_cudmp" in t]
+    cpu = [t for t in types if "event.minidump" in t]
+    assert len(gpu) == 1 and len(cpu) == 1
+    assert "event.minidump" not in gpu[0]
+    assert "event.nv_cudmp" not in cpu[0]
+
+
+def test_cuda_core_dump_stays_on_the_crash_without_the_feature(mini_sentry, relay):
+    project_id = 42
+    mini_sentry.add_full_project_config(project_id)
+
+    relay = relay(mini_sentry)
+
+    relay.send_minidump(project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP])
+
+    types = attachment_types(mini_sentry.get_captured_envelope())
+    assert {"event.minidump", "event.nv_cudmp"} <= types
     assert mini_sentry.captured_envelopes.empty()
 
 

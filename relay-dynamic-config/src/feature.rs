@@ -121,8 +121,8 @@ pub enum Feature {
     /// Serialized as `projects:relay-minidump-uploads`.
     #[serde(rename = "projects:relay-minidump-uploads")]
     MinidumpUploads,
-    /// Split an NVIDIA GPU crash dump (`.nv-gpudmp`) off a minidump upload into its
-    /// own event.
+    /// Split an NVIDIA GPU crash dump (Aftermath `.nv-gpudmp` or CUDA `.nvcudmp`) off a
+    /// minidump upload into its own event.
     ///
     /// Serialized as `organizations:gpu-crash-symbolication`.
     #[serde(rename = "organizations:gpu-crash-symbolication")]
