@@ -2,14 +2,15 @@
 
 use std::net::IpAddr;
 
-use relay_event_schema::processor::{self, ProcessingState, Processor};
+use relay_event_schema::processor::{self, ProcessingResult, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
+use relay_pii::ProjectPii;
 use relay_protocol::Annotated;
 
 use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
-use crate::{AsnLookup, CityLookup, trimming};
+use crate::{AsnLookup, CityLookup, NormalizationConfig, trimming};
 
 /// Replay validation error.
 ///
@@ -83,7 +84,23 @@ pub fn normalize(
     geoip_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
 ) {
-    let _ = processor::apply(replay, |replay_value, meta| {
+    let config = NormalizationConfig {
+        client_ip,
+        geoip_lookup,
+        asn_lookup,
+        user_agent: user_agent.clone(),
+        ..Default::default()
+    };
+    normalize_with_pii(replay, &config, ProjectPii::default()).expect("no PII rules");
+}
+
+/// Normalize replay metadata and apply project rules before the request can supply the user IP.
+pub fn normalize_with_pii(
+    replay: &mut Annotated<Replay>,
+    config: &NormalizationConfig<'_>,
+    rules: ProjectPii<'_>,
+) -> ProcessingResult {
+    processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
         let ip = process_user_ip(
             &mut replay_value.request,
@@ -91,18 +108,17 @@ pub fn normalize(
             ClientIpConfig {
                 platform: replay_value.platform.as_str(),
                 sdk: replay_value.sdk.value(),
-                client_ip,
-                geoip_lookup,
-                infer_ip_address: true,
+                client_ip: config.client_ip,
+                geoip_lookup: config.geoip_lookup,
+                infer_ip_address: config.infer_ip_address,
                 security_report: false,
             },
-            // Replay applies project PII rules to the whole replay event after filtering.
-            Default::default(),
+            rules,
         )?;
-        if let Some(db) = asn_lookup {
+        if let Some(db) = config.asn_lookup {
             enrich_asn_tags(&mut replay_value.tags, ip.lookup(), db);
         }
-        normalize_user_agent(replay_value, user_agent);
+        normalize_user_agent(replay_value, &config.user_agent);
         normalize_type(replay_value);
         normalize_array_fields(replay_value);
         let _ = trimming::TrimmingProcessor::new().process_replay(
@@ -111,7 +127,7 @@ pub fn normalize(
             ProcessingState::root(),
         );
         Ok(())
-    });
+    })
 }
 
 fn normalize_array_fields(replay: &mut Replay) {
