@@ -208,7 +208,7 @@ pub fn scrub(
     replay.try_modify(|replay, _| {
         if let Some(event) = replay.payload.event_mut() {
             rules
-                .scrub_remaining_replay(event)
+                .scrub_replay(event)
                 .map_err(Error::from)
                 .inspect_err(|err| relay_log::debug!("failed to scrub pii from replay: {err}"))
         } else {

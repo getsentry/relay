@@ -143,8 +143,13 @@ impl<'a> ProjectPii<'a> {
         self.scrub_remaining(event, |event| (&mut event.user, &mut event.request))
     }
 
-    /// Apply project rules to replay metadata outside the already scrubbed user and request env.
-    pub fn scrub_remaining_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+    /// Scrub the accepted replay user and remaining metadata. Request IP rules ran before backfill.
+    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+        if let Some(replay) = replay.value_mut()
+            && let Some(user) = replay.user.value_mut()
+        {
+            self.scrub_event_user(user, UserIpRetention::ApplyRules)?;
+        }
         self.scrub_remaining(replay, |replay| (&mut replay.user, &mut replay.request))
     }
 

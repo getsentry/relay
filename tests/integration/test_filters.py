@@ -2,12 +2,14 @@ import datetime
 import json
 from pathlib import Path
 from time import sleep
+from uuid import uuid4
 
 import pytest
 
 from sentry_relay.consts import DataCategory
 from sentry_sdk.envelope import Envelope, Item, PayloadRef
 from .consts import Outcome
+from .test_replay_events import generate_replay_sdk_event
 from .test_store import make_error, make_transaction
 
 RELAY_ROOT = Path(__file__).parent.parent.parent
@@ -522,17 +524,32 @@ def test_user_email_filter_before_pii(mini_sentry, relay):
             }
         ],
     }
+    config.setdefault("features", []).append("organizations:session-replay")
     ingress = relay(mini_sentry)
-    for make_event in (make_error, make_transaction):
-        ingress.send_event(42, make_event({"user": {"email": "qa@example.org"}}))
-        outcomes = mini_sentry.get_aggregated_outcomes()
-        assert {o["reason"] for o in outcomes} == {"test-email"}
 
-        ingress.send_event(
-            42, make_event({"user": {"id": "control", "email": "keep@example.org"}})
+    def send_replay(user):
+        payload = generate_replay_sdk_event(uuid4().hex)
+        payload["user"] = user
+        ingress.send_replay_event(
+            42, payload, envelope_headers={"event_id": payload["event_id"]}
         )
-        item = mini_sentry.get_captured_envelope().items[0]
-        user = item.payload.json["user"]
+
+    for send, item_type in (
+        (lambda user: ingress.send_event(42, make_error({"user": user})), "event"),
+        (
+            lambda user: ingress.send_event(42, make_transaction({"user": user})),
+            "transaction",
+        ),
+        (send_replay, "replay_event"),
+    ):
+        send({"email": "qa@example.org"})
+        outcomes = mini_sentry.get_aggregated_outcomes()
+        assert {o["reason"] for o in outcomes} == {"test-email"}, item_type
+
+        send({"id": "control", "email": "keep@example.org"})
+        envelope = mini_sentry.get_captured_envelope()
+        item = next(i for i in envelope.items if i.type == item_type)
+        user = json.loads(item.get_bytes())["user"]
         assert user["id"] == "control"
         assert user.get("email") is None
 
