@@ -1,8 +1,6 @@
 use crate::envelope::ReplayVideoItem;
 use relay_dynamic_config::Feature;
-use relay_event_normalization::{
-    AsnLookup, CityLookup, NormalizationConfig, RawUserAgentInfo, eap, replay,
-};
+use relay_event_normalization::{AsnLookup, CityLookup, RawUserAgentInfo, eap, replay};
 use relay_event_schema::protocol::Replay;
 use relay_pii::ProjectPii;
 use relay_protocol::Annotated;
@@ -118,20 +116,14 @@ pub fn normalize(
     replay.try_modify(|replay, _| -> Result<(), Error> {
         if let Some(event) = replay.payload.event_mut() {
             eap::time::normalize(event, time_config)?;
-            let config = NormalizationConfig {
-                client_ip: client_addr,
-                infer_ip_address: !ctx
-                    .project_info
-                    .config
-                    .datascrubbing_settings
-                    .scrub_ip_addresses,
-                user_agent: user_agent.as_deref(),
+            replay::normalize_with_pii(
+                event,
+                client_addr,
+                &user_agent.as_deref(),
                 geoip_lookup,
-                asn_lookup: asn_lookup
-                    .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
-                ..Default::default()
-            };
-            replay::normalize_with_pii(event, &config, rules)?;
+                asn_lookup.filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+                rules,
+            )?;
         }
         Ok(())
     })
@@ -140,15 +132,27 @@ pub fn normalize(
 /// Scrubs a replay recording if configured and enforces its maximum uncompressed size.
 fn process_recordings(
     replay: &mut Managed<ExpandedReplay>,
-    rules: ProjectPii<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let event_id = replay.headers.event_id();
     let limit = ctx.config.max_replay_uncompressed_size();
+    let pii_config = ctx
+        .project_info
+        .config
+        .datascrubbing_settings
+        .pii_config()
+        .as_ref();
+
     let mut scrubber = ctx
         .project_info
         .has_feature(Feature::SessionReplayRecordingScrubbing)
-        .then(|| RecordingScrubber::new(limit, rules.advanced, rules.legacy))
+        .then(|| {
+            RecordingScrubber::new(
+                limit,
+                ctx.project_info.config.pii_config.as_ref(),
+                pii_config,
+            )
+        })
         .filter(|scrubber| !scrubber.is_empty());
 
     replay.try_modify(|replay, _| {
@@ -212,5 +216,5 @@ pub fn scrub(
         }
     })?;
 
-    process_recordings(replay, rules, ctx)
+    process_recordings(replay, ctx)
 }
