@@ -72,10 +72,15 @@ impl SentryError for ItemBundle {
 
         let event = utils::take_item::<EventItem>(items);
 
-        let item_bundle = expand_item_bundle(item_bundle.data().payload())
-            .map_err(ProcessingError::InvalidItemBundle)?;
-
         let mut attachments = attachments;
+
+        // We receive some item bundles that don't adhere to our spec, instead of rejecting the
+        // entire envelope when parsing fails, fallback to treating them as plain attachments.
+        let item_bundle = expand_item_bundle(item_bundle.data().payload()).unwrap_or_else(|_| {
+            attachments.push(item_bundle);
+            ExpandedItemBundle::default()
+        });
+
         attachments.extend(item_bundle.attachments);
 
         #[cfg_attr(not(feature = "processing"), expect(unused_mut))]
@@ -496,7 +501,13 @@ mod tests {
         let item_bundle = create_compressed_item_bundle(0b0001_0001);
         let mut items = create_envelope_items(item_bundle.into());
 
-        assert!(ItemBundle::try_expand(&mut items, ctx()).is_err());
+        let parsed = ItemBundle::try_expand(&mut items, ctx()).unwrap().unwrap();
+
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(
+            parsed.attachments[0].attachment_type(),
+            AttachmentType::ItemBundle
+        );
     }
 
     #[test]
@@ -506,7 +517,13 @@ mod tests {
             {\"type\":\"event\"}\n\
             ",
         ));
-        assert!(ItemBundle::try_expand(&mut items, ctx()).is_err());
+        let parsed = ItemBundle::try_expand(&mut items, ctx()).unwrap().unwrap();
+
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(
+            parsed.attachments[0].attachment_type(),
+            AttachmentType::ItemBundle
+        );
     }
 
     #[test]
