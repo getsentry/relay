@@ -192,67 +192,66 @@
 <a href=#192 id=192 data-nosnippet>192</a>
 <a href=#193 id=193 data-nosnippet>193</a>    <span class="doccomment">/// Retrieves the sentry release from an item header.
 <a href=#194 id=194 data-nosnippet>194</a>    </span><span class="kw">pub fn </span>sentry_release(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
-<a href=#195 id=195 data-nosnippet>195</a>        <span class="self">self</span>.headers.get(ItemHeaderKey::SentryRelease)
+<a href=#195 id=195 data-nosnippet>195</a>        <span class="self">self</span>.headers.get(ItemHeaderKey::Release)
 <a href=#196 id=196 data-nosnippet>196</a>    }
 <a href=#197 id=197 data-nosnippet>197</a>
 <a href=#198 id=198 data-nosnippet>198</a>    <span class="doccomment">/// Sets the sentry release on an item header.
 <a href=#199 id=199 data-nosnippet>199</a>    </span><span class="kw">pub fn </span>set_sentry_release(<span class="kw-2">&amp;mut </span><span class="self">self</span>, release: String) {
-<a href=#200 id=200 data-nosnippet>200</a>        <span class="self">self</span>.headers.set(ItemHeaderKey::SentryRelease, release);
+<a href=#200 id=200 data-nosnippet>200</a>        <span class="self">self</span>.headers.set(ItemHeaderKey::Release, release);
 <a href=#201 id=201 data-nosnippet>201</a>    }
 <a href=#202 id=202 data-nosnippet>202</a>
 <a href=#203 id=203 data-nosnippet>203</a>    <span class="doccomment">/// Retrieves the sentry environment from an item header.
 <a href=#204 id=204 data-nosnippet>204</a>    </span><span class="kw">pub fn </span>sentry_environment(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
-<a href=#205 id=205 data-nosnippet>205</a>        <span class="self">self</span>.headers.get(ItemHeaderKey::SentryEnvironment)
+<a href=#205 id=205 data-nosnippet>205</a>        <span class="self">self</span>.headers.get(ItemHeaderKey::Environment)
 <a href=#206 id=206 data-nosnippet>206</a>    }
 <a href=#207 id=207 data-nosnippet>207</a>
 <a href=#208 id=208 data-nosnippet>208</a>    <span class="doccomment">/// Sets the sentry environment on an item header.
 <a href=#209 id=209 data-nosnippet>209</a>    </span><span class="kw">pub fn </span>set_sentry_environment(<span class="kw-2">&amp;mut </span><span class="self">self</span>, environment: String) {
-<a href=#210 id=210 data-nosnippet>210</a>        <span class="self">self</span>.headers
-<a href=#211 id=211 data-nosnippet>211</a>            .set(ItemHeaderKey::SentryEnvironment, environment);
-<a href=#212 id=212 data-nosnippet>212</a>    }
-<a href=#213 id=213 data-nosnippet>213</a>
-<a href=#214 id=214 data-nosnippet>214</a>    <span class="doccomment">/// Whether the content-type header names a container format.
-<a href=#215 id=215 data-nosnippet>215</a>    </span><span class="kw">pub fn </span>is_container(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#216 id=216 data-nosnippet>216</a>        <span class="self">self</span>.content_type().is_some_and(ContentType::is_container)
-<a href=#217 id=217 data-nosnippet>217</a>    }
-<a href=#218 id=218 data-nosnippet>218</a>
-<a href=#219 id=219 data-nosnippet>219</a>    <span class="doccomment">/// Sets arbitrary headers for tests, including invalid and misplaced values.
-<a href=#220 id=220 data-nosnippet>220</a>    </span><span class="attr">#[cfg(test)]
-<a href=#221 id=221 data-nosnippet>221</a>    </span><span class="kw">pub fn </span>set_test_header&lt;T: Serialize&gt;(<span class="kw-2">&amp;mut </span><span class="self">self</span>, key: ItemHeaderKey, value: <span class="prelude-ty">Option</span>&lt;T&gt;) {
-<a href=#222 id=222 data-nosnippet>222</a>        <span class="self">self</span>.headers.set_or_remove(key, value);
-<a href=#223 id=223 data-nosnippet>223</a>    }
-<a href=#224 id=224 data-nosnippet>224</a>
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="kw">pub fn </span>debug_with_type(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;, ty: <span class="kw-2">&amp;</span>ItemType) -&gt; fmt::Result {
-<a href=#226 id=226 data-nosnippet>226</a>        f.debug_struct(<span class="string">"Item"</span>)
-<a href=#227 id=227 data-nosnippet>227</a>            .field(<span class="string">"headers"</span>, <span class="kw-2">&amp;</span>ItemHeadersRef::new(ty, <span class="kw-2">&amp;</span><span class="self">self</span>.headers))
-<a href=#228 id=228 data-nosnippet>228</a>            .field(<span class="string">"payload"</span>, <span class="kw-2">&amp;</span>DebugBytes(<span class="kw-2">&amp;</span><span class="self">self</span>.payload))
-<a href=#229 id=229 data-nosnippet>229</a>            .finish()
-<a href=#230 id=230 data-nosnippet>230</a>    }
-<a href=#231 id=231 data-nosnippet>231</a>}
-<a href=#232 id=232 data-nosnippet>232</a>
-<a href=#233 id=233 data-nosnippet>233</a><span class="doccomment">/// Container for item quantities that the item was derived from.
-<a href=#234 id=234 data-nosnippet>234</a>///
-<a href=#235 id=235 data-nosnippet>235</a>/// For example a metric bucket may be derived and aggregated from multiple transactions.
-<a href=#236 id=236 data-nosnippet>236</a></span><span class="attr">#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-<a href=#237 id=237 data-nosnippet>237</a></span><span class="kw">pub struct </span>SourceQuantities {
-<a href=#238 id=238 data-nosnippet>238</a>    <span class="doccomment">/// Transaction quantity.
-<a href=#239 id=239 data-nosnippet>239</a>    </span><span class="kw">pub </span>transactions: usize,
-<a href=#240 id=240 data-nosnippet>240</a>    <span class="doccomment">/// Spans quantity.
-<a href=#241 id=241 data-nosnippet>241</a>    </span><span class="kw">pub </span>spans: usize,
-<a href=#242 id=242 data-nosnippet>242</a>    <span class="doccomment">/// Total number of buckets.
-<a href=#243 id=243 data-nosnippet>243</a>    </span><span class="kw">pub </span>buckets: usize,
-<a href=#244 id=244 data-nosnippet>244</a>}
-<a href=#245 id=245 data-nosnippet>245</a>
-<a href=#246 id=246 data-nosnippet>246</a><span class="kw">impl </span>AddAssign <span class="kw">for </span>SourceQuantities {
-<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">fn </span>add_assign(<span class="kw-2">&amp;mut </span><span class="self">self</span>, other: <span class="self">Self</span>) {
-<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span><span class="self">Self </span>{
-<a href=#249 id=249 data-nosnippet>249</a>            transactions,
-<a href=#250 id=250 data-nosnippet>250</a>            spans,
-<a href=#251 id=251 data-nosnippet>251</a>            buckets,
-<a href=#252 id=252 data-nosnippet>252</a>        } = <span class="self">self</span>;
-<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw-2">*</span>transactions += other.transactions;
-<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw-2">*</span>spans += other.spans;
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw-2">*</span>buckets += other.buckets;
-<a href=#256 id=256 data-nosnippet>256</a>    }
-<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#210 id=210 data-nosnippet>210</a>        <span class="self">self</span>.headers.set(ItemHeaderKey::Environment, environment);
+<a href=#211 id=211 data-nosnippet>211</a>    }
+<a href=#212 id=212 data-nosnippet>212</a>
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="doccomment">/// Whether the content-type header names a container format.
+<a href=#214 id=214 data-nosnippet>214</a>    </span><span class="kw">pub fn </span>is_container(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#215 id=215 data-nosnippet>215</a>        <span class="self">self</span>.content_type().is_some_and(ContentType::is_container)
+<a href=#216 id=216 data-nosnippet>216</a>    }
+<a href=#217 id=217 data-nosnippet>217</a>
+<a href=#218 id=218 data-nosnippet>218</a>    <span class="doccomment">/// Sets arbitrary headers for tests, including invalid and misplaced values.
+<a href=#219 id=219 data-nosnippet>219</a>    </span><span class="attr">#[cfg(test)]
+<a href=#220 id=220 data-nosnippet>220</a>    </span><span class="kw">pub fn </span>set_test_header&lt;T: Serialize&gt;(<span class="kw-2">&amp;mut </span><span class="self">self</span>, key: ItemHeaderKey, value: <span class="prelude-ty">Option</span>&lt;T&gt;) {
+<a href=#221 id=221 data-nosnippet>221</a>        <span class="self">self</span>.headers.set_or_remove(key, value);
+<a href=#222 id=222 data-nosnippet>222</a>    }
+<a href=#223 id=223 data-nosnippet>223</a>
+<a href=#224 id=224 data-nosnippet>224</a>    <span class="kw">pub fn </span>debug_with_type(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;, ty: <span class="kw-2">&amp;</span>ItemType) -&gt; fmt::Result {
+<a href=#225 id=225 data-nosnippet>225</a>        f.debug_struct(<span class="string">"Item"</span>)
+<a href=#226 id=226 data-nosnippet>226</a>            .field(<span class="string">"headers"</span>, <span class="kw-2">&amp;</span>ItemHeadersRef::new(ty, <span class="kw-2">&amp;</span><span class="self">self</span>.headers))
+<a href=#227 id=227 data-nosnippet>227</a>            .field(<span class="string">"payload"</span>, <span class="kw-2">&amp;</span>DebugBytes(<span class="kw-2">&amp;</span><span class="self">self</span>.payload))
+<a href=#228 id=228 data-nosnippet>228</a>            .finish()
+<a href=#229 id=229 data-nosnippet>229</a>    }
+<a href=#230 id=230 data-nosnippet>230</a>}
+<a href=#231 id=231 data-nosnippet>231</a>
+<a href=#232 id=232 data-nosnippet>232</a><span class="doccomment">/// Container for item quantities that the item was derived from.
+<a href=#233 id=233 data-nosnippet>233</a>///
+<a href=#234 id=234 data-nosnippet>234</a>/// For example a metric bucket may be derived and aggregated from multiple transactions.
+<a href=#235 id=235 data-nosnippet>235</a></span><span class="attr">#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+<a href=#236 id=236 data-nosnippet>236</a></span><span class="kw">pub struct </span>SourceQuantities {
+<a href=#237 id=237 data-nosnippet>237</a>    <span class="doccomment">/// Transaction quantity.
+<a href=#238 id=238 data-nosnippet>238</a>    </span><span class="kw">pub </span>transactions: usize,
+<a href=#239 id=239 data-nosnippet>239</a>    <span class="doccomment">/// Spans quantity.
+<a href=#240 id=240 data-nosnippet>240</a>    </span><span class="kw">pub </span>spans: usize,
+<a href=#241 id=241 data-nosnippet>241</a>    <span class="doccomment">/// Total number of buckets.
+<a href=#242 id=242 data-nosnippet>242</a>    </span><span class="kw">pub </span>buckets: usize,
+<a href=#243 id=243 data-nosnippet>243</a>}
+<a href=#244 id=244 data-nosnippet>244</a>
+<a href=#245 id=245 data-nosnippet>245</a><span class="kw">impl </span>AddAssign <span class="kw">for </span>SourceQuantities {
+<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">fn </span>add_assign(<span class="kw-2">&amp;mut </span><span class="self">self</span>, other: <span class="self">Self</span>) {
+<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span><span class="self">Self </span>{
+<a href=#248 id=248 data-nosnippet>248</a>            transactions,
+<a href=#249 id=249 data-nosnippet>249</a>            spans,
+<a href=#250 id=250 data-nosnippet>250</a>            buckets,
+<a href=#251 id=251 data-nosnippet>251</a>        } = <span class="self">self</span>;
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw-2">*</span>transactions += other.transactions;
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw-2">*</span>spans += other.spans;
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw-2">*</span>buckets += other.buckets;
+<a href=#255 id=255 data-nosnippet>255</a>    }
+<a href=#256 id=256 data-nosnippet>256</a>}
 </code></pre></div></section></main></body></html>
