@@ -32,6 +32,15 @@ pub enum AttributeMode {
     ValueOnly,
 }
 
+/// How an event user IP may be retained after project scrubbing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserIpRetention {
+    /// Retain the user IP or its replacement as permitted by the project rules.
+    ApplyRules,
+    /// Only a pseudonymized replacement may supply a fallback ID. Clear the IP field.
+    HashOnly,
+}
+
 /// Advanced project rules and the rules generated from legacy data scrubbing settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProjectPii<'a> {
@@ -42,21 +51,62 @@ pub struct ProjectPii<'a> {
 }
 
 impl<'a> ProjectPii<'a> {
-    /// The advanced and legacy processors, in application order.
-    pub fn processors(self) -> [Option<PiiProcessor<'a>>; 2] {
-        [self.advanced, self.legacy].map(|config| config.map(|c| PiiProcessor::new(c.compiled())))
+    /// Scrub the user in place, then derive and scrub a fallback ID if the final identity allows it.
+    pub fn scrub_event_user(
+        self,
+        user: &mut User,
+        ip_retention: UserIpRetention,
+    ) -> ProcessingResult {
+        let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
+        let (saved_id, last_hashed) = match (self.advanced, self.legacy) {
+            // Without scrubbing, there is no replacement to use as a fallback ID.
+            (None, None) => (None, false),
+            // A single pass leaves its replacement in the IP field for the final ID check.
+            (Some(rule), None) | (None, Some(rule)) => {
+                let hashed = PiiProcessor::new(rule.compiled()).scrub_user_fields(user, &state)?;
+                (None, hashed)
+            }
+            // Preserve an eligible advanced replacement before legacy rules scrub the IP and identifiers.
+            (Some(advanced), Some(legacy)) => {
+                let hashed =
+                    PiiProcessor::new(advanced.compiled()).scrub_user_fields(user, &state)?;
+                let saved_id = hashed.then(|| user.ip_address.clone());
+                let hashed =
+                    PiiProcessor::new(legacy.compiled()).scrub_user_fields(user, &state)?;
+                (saved_id, hashed)
+            }
+        };
+        if user_needs_id(user)
+            && let Some(id) =
+                saved_id.or_else(|| last_hashed.then(|| mem::take(&mut user.ip_address)))
+        {
+            self.set_derived_user_id(user, id, &state)?;
+        }
+        if ip_retention == UserIpRetention::HashOnly {
+            user.ip_address.set_value(None);
+        }
+        Ok(())
     }
 
-    /// Apply destination rules to a replacement before storing it as the user ID.
-    pub fn set_derived_user_id(self, user: &mut User, ip: Annotated<IpAddr>) -> ProcessingResult {
-        let mut destination = User {
-            id: ip.map_value(|ip| ip.into_inner().into()),
-            ..Default::default()
-        };
-        for mut processor in self.processors().into_iter().flatten() {
-            processor.scrub_event_user_fields(&mut destination)?;
+    /// Store the replacement as the user ID and apply rules for its new field.
+    fn set_derived_user_id(
+        self,
+        user: &mut User,
+        ip: Annotated<IpAddr>,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        // Match the PII annotation on User::id when visiting just this field.
+        const ID_ATTRS: FieldAttrs = FieldAttrs::new().pii(Pii::True);
+        user.id = ip.map_value(|ip| ip.into_inner().into());
+        for config in [self.advanced, self.legacy].into_iter().flatten() {
+            let mut processor = PiiProcessor::new(config.compiled());
+            let id_state = state.enter_borrowed(
+                "id",
+                Some(Cow::Borrowed(&ID_ATTRS)),
+                ValueType::for_field(&user.id),
+            );
+            process_value(&mut user.id, &mut processor, &id_state)?;
         }
-        user.id = destination.id;
         remove_replaced_ip(user);
         Ok(())
     }
@@ -74,18 +124,12 @@ impl<'a> ProjectPii<'a> {
         if self.is_empty() || value.env.is_empty() {
             return Ok(());
         }
-        let mut fields = Annotated::new(Event {
-            request: Annotated::new(Request {
-                env: mem::take(&mut value.env),
-                ..Default::default()
-            }),
+        let mut scrubbed = Annotated::new(Request {
+            env: mem::take(&mut value.env),
             ..Default::default()
         });
-        self.scrub_event(&mut fields)?;
-        let scrubbed = fields
-            .into_value()
-            .ok_or(ProcessingAction::DeleteValueHard)?
-            .request;
+        let state = ProcessingState::root().enter_borrowed("request", None, value.value_type());
+        self.scrub_at(&mut scrubbed, &state)?;
         if let Some(r) = scrubbed.0 {
             value.env = r.env;
         } else {
@@ -96,32 +140,52 @@ impl<'a> ProjectPii<'a> {
 
     /// The IP pipeline has already scrubbed the user and request environment at their schema paths.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
+        self.scrub_remaining(event, |event| (&mut event.user, &mut event.request))
+    }
+
+    /// Scrub the accepted replay user and remaining metadata. Request IP rules ran before backfill.
+    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+        if let Some(replay) = replay.value_mut()
+            && let Some(user) = replay.user.value_mut()
+        {
+            self.scrub_event_user(user, UserIpRetention::ApplyRules)?;
+        }
+        self.scrub_remaining(replay, |replay| (&mut replay.user, &mut replay.request))
+    }
+
+    fn scrub_remaining<T: ProcessValue>(
+        self,
+        payload: &mut Annotated<T>,
+        fields: impl Fn(&mut T) -> (&mut Annotated<User>, &mut Annotated<Request>),
+    ) -> ProcessingResult {
         if self.is_empty() {
             return Ok(());
         }
-        let Some(inner) = event.value_mut() else {
+        let Some(inner) = payload.value_mut() else {
             return Ok(());
         };
-        let user = mem::take(&mut inner.user);
-        let env = inner
-            .request
-            .value_mut()
-            .as_mut()
-            .map(|r| mem::take(&mut r.env));
-        self.scrub_event(event)?;
-        if let Some(inner) = event.value_mut() {
-            inner.user = user;
-            if let (Some(request), Some(env)) = (inner.request.value_mut(), env) {
+        let (user, request) = fields(inner);
+        let saved_user = mem::take(user);
+        let saved_env = request.value_mut().as_mut().map(|r| mem::take(&mut r.env));
+        self.scrub_at(payload, ProcessingState::root())?;
+        if let Some(inner) = payload.value_mut() {
+            let (user, request) = fields(inner);
+            *user = saved_user;
+            if let (Some(request), Some(env)) = (request.value_mut(), saved_env) {
                 request.env = env;
             }
         }
         Ok(())
     }
 
-    /// Apply both rule sets to an event at its schema root.
-    fn scrub_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
-        for mut processor in self.processors().into_iter().flatten() {
-            process_value(event, &mut processor, ProcessingState::root())?;
+    fn scrub_at<T: ProcessValue>(
+        self,
+        value: &mut Annotated<T>,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        for config in [self.advanced, self.legacy].into_iter().flatten() {
+            let mut processor = PiiProcessor::new(config.compiled());
+            process_value(value, &mut processor, state)?;
         }
         Ok(())
     }
@@ -151,10 +215,33 @@ impl<'a> PiiProcessor<'a> {
         self
     }
 
-    /// The event user container has no PII flag. Scrub its fields at their schema paths.
-    pub fn scrub_event_user_fields(&mut self, user: &mut User) -> ProcessingResult {
-        let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
-        user.process_child_values(self, &state)
+    /// Scrub the user and report whether this pass hashed a concrete IP for a fallback ID.
+    fn scrub_user_fields(
+        &mut self,
+        user: &mut User,
+        state: &ProcessingState<'_>,
+    ) -> Result<bool, ProcessingAction> {
+        let can_replace = user.id.value().is_none()
+            && user.id.meta().is_empty()
+            && user
+                .ip_address
+                .value()
+                .is_some_and(|ip| ip.address().is_some());
+        user.process_child_values(self, state)?;
+        if can_replace
+            && user
+                .ip_address
+                .value()
+                .is_some_and(|ip| ip.parsed() == ParsedIp::Replacement)
+        {
+            if user.ip_address.meta().is_pseudonymized() {
+                return Ok(true);
+            }
+            if user_needs_id(user) {
+                remove_replaced_ip(user);
+            }
+        }
+        Ok(false)
     }
 
     fn apply_all_rules(
@@ -369,20 +456,7 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let can_replace = user.id.value().is_none()
-            && user.id.meta().is_empty()
-            && user
-                .ip_address
-                .value()
-                .is_some_and(|ip| ip.parsed() != ParsedIp::Replacement);
-        user.process_child_values(self, state)?;
-        if can_replace
-            && user
-                .ip_address
-                .value()
-                .is_some_and(|ip| ip.parsed() == ParsedIp::Replacement)
-            && user_needs_id(user)
-        {
+        if self.scrub_user_fields(user, state)? && user_needs_id(user) {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
             remove_replaced_ip(user);
         }
@@ -402,7 +476,7 @@ impl Processor for PiiProcessor<'_> {
 }
 
 /// Whether a replacement IP may supply the ID after scrubbing the user.
-pub fn user_needs_id(user: &User) -> bool {
+fn user_needs_id(user: &User) -> bool {
     user.id.value().is_none()
         && user.id.meta().is_empty()
         && user.email.value().is_none()

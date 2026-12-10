@@ -1,33 +1,143 @@
-//! Resolve the client address and finish its derived identity before span tag extraction.
+//! Client IP invariants:
+//!
+//! Embedded transaction spans inherit City and ASN from the event. Relay skips IP
+//! resolution and lookup on each child's `client.address` and `user.ip_address`.
+//!
+//! ## Envelope item coverage
+//!
+//! ASN lookup requires `projects:relay-client-asn-lookup` and a local ASN database.
+//!
+//! | Payload | IP source for enrichment | Derived ASN |
+//! | --- | --- | --- |
+//! | Raw CSP report | Connection at ingestion | Event tags after conversion |
+//! | Errors, messages, classified CSP, feedback v2 | Event IP | Event tags |
+//! | Transaction segment and embedded children | Event IP | Span attributes |
+//! | Standalone span | Span address | Span attributes |
+//! | Replay event | Event IP | Replay tags |
+//! | Logs, trace metrics | Address attributes | None |
+//! | Sessions, session aggregates | `attrs.ip_address` marker | None |
+//! | Other items | No lookup on the item itself | None |
+//!
+//! A raw CSP report has no Sentry user or request environment. Relay forwards the
+//! converted event as a `security` item, which can already carry `user.ip_address`.
+//! Crash attachments can produce an error event. Legacy user reports have no IP field.
+//!
+//! ## Request and connection
+//!
+//! - Keep a concrete `user.ip_address`. When backfilling, CSP prefers the connection IP
+//!   and other events prefer `REMOTE_ADDR`. Resolve request `{{auto}}` independently.
+//! - An explicit user `{{auto}}` permits connection backfill when inference is enabled.
+//!   With no user IP, connection backfill requires SDK opt-in or legacy JavaScript, Cocoa, or ObjC.
+//! - SDK `infer_ip: "never"` disables user IP backfill. City and opt-in ASN may still
+//!   use the connection IP.
+//!
+//! ## City and ASN
+//!
+//! - Events and replay metadata apply request IP rules before backfilling the user.
+//!   City and opt-in ASN may use an IP even when storage is disabled or scrubbing removes it.
+//!   If `REMOTE_ADDR` is the only source and is scrubbed, keep eligible enrichment
+//!   without copying the IP to the user or deriving a user ID from it.
+//! - Skip City lookup when `user.geo` is supplied or marked as modified. Skip ASN lookup
+//!   when either destination field is supplied or marked as modified. Honor destination PII rules.
+//! - With the default normalization level, a processing Relay skips City and ASN on events
+//!   already fully normalized by a trusted Relay.
+//!
+//! City lookup with IP storage disabled: <https://github.com/getsentry/relay/pull/4586>.
+//!
+//! ## User identity
+//!
+//! - Inbound filters read the normalized event user before user PII rules run. Embedded
+//!   spans inherit the accepted user’s scrubbed identity.
+//! - A PII pass can supply a fallback ID by hashing a concrete IP when `user.id` starts
+//!   empty with no metadata. A mask or fixed replacement cannot identify a user.
+//! - Prefer the advanced hash, even if legacy rules later remove the IP.
+//!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
+//! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
+//!   Always clear a connection IP admitted only for hashing. Only its hash may supply the ID.
+//!
+//! ## Span enrichment
+//!
+//! - On standalone spans, read `client.address`, then `user.ip_address`, from span attributes.
+//!   Only IP literals can supply a lookup. A hostname, socket name, or modified address blocks fallback.
+//! - Standalone spans can request the connection IP with an explicit address marker (`{{auto}}`).
+//! - Preserve ASN already supplied or scrubbed on a transaction segment or embedded span.
+//! - Standalone spans use the same eligible address for City and ASN. Span PII rules
+//!   apply to the derived attributes.
+
+use std::cell::LazyCell;
 use std::net::IpAddr;
 
 use relay_conventions::attributes::{
-    CLIENT__ADDRESS, CLIENT__AS__NUMBER, CLIENT__AS__ORGANIZATION, USER__IP_ADDRESS,
+    CLIENT__ADDRESS, CLIENT__AS__NUMBER, CLIENT__AS__ORGANIZATION, USER__GEO__CITY,
+    USER__GEO__COUNTRY_CODE, USER__GEO__REGION, USER__GEO__SUBDIVISION, USER__GEO__SUBREGION,
+    USER__IP_ADDRESS,
 };
 use relay_event_schema::processor::{ProcessingAction, ProcessingResult, ValueType};
 use relay_event_schema::protocol::{
-    Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, IpAddr as ProtocolIp,
-    ParsedIp, Request, SpanData, SpanV2, Tags, User,
+    Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, Geo,
+    IpAddr as ProtocolIp, ParsedIp, Request, SpanData, SpanV2, Tags, User,
 };
-use relay_pii::{ProjectPii, user_needs_id};
+use relay_pii::ProjectPii;
+use relay_pii::UserIpRetention::{ApplyRules, HashOnly};
 use relay_protocol::{Annotated, RemarkType, Value};
 
+use self::Unavailable::{MarkedModified, Missing};
+use crate::span::country_subregion::Subregion;
 use crate::{AsnLookup, CityLookup, NormalizationConfig};
 
 const ASN_KEYS: [&str; 2] = [CLIENT__AS__NUMBER, CLIENT__AS__ORGANIZATION];
 
-pub fn redacted<T>(value: &Annotated<T>) -> bool {
-    value.meta().iter_remarks().next().is_some()
+/// Whether a remark records a change to the field, including a change to only part of its value.
+fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
+    field.meta().iter_remarks().any(|remark| match remark.ty {
+        RemarkType::Annotated => false,
+        RemarkType::Removed
+        | RemarkType::Substituted
+        | RemarkType::Masked
+        | RemarkType::Pseudonymized
+        | RemarkType::Encrypted => true,
+    })
 }
 
-/// Use the original address for enrichment, then publish only identity allowed by both
-/// the source and destination PII rules.
+/// Read a present value when its remarks permit using it as a source.
+pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
+    field.value().filter(|_| !has_modifying_remark(field))
+}
+
+/// Result of resolving an IP before inbound filtering.
+#[derive(Default)]
+pub struct ResolvedClientIp {
+    lookup: Option<IpAddr>,
+    // A transport IP admitted only for hashing must never become a filterable user field.
+    hash_only: Option<ProtocolIp>,
+}
+
+impl ResolvedClientIp {
+    /// Address eligible for City and ASN lookup.
+    pub fn lookup(&self) -> Option<IpAddr> {
+        self.lookup
+    }
+
+    /// Apply user PII after inbound filtering and before deriving span tags.
+    pub fn scrub_user(self, user: &mut Annotated<User>, rules: ProjectPii<'_>) -> ProcessingResult {
+        if let Some(ip) = self.hash_only {
+            let user = user.get_or_insert_with(User::default);
+            user.ip_address.set_value(Some(ip));
+            rules.scrub_event_user(user, HashOnly)?;
+        } else if let Some(user) = user.value_mut() {
+            rules.scrub_event_user(user, ApplyRules)?;
+        }
+        Ok(())
+    }
+}
+
+/// Enrich from the original address and retain any hash-only source for post-filter user PII.
 pub fn process_client_ip(
     event: &mut Event,
     config: &NormalizationConfig<'_>,
     rules: ProjectPii<'_>,
-) -> ProcessingResult {
-    let lookup = process_user_ip(
+) -> Result<ResolvedClientIp, ProcessingAction> {
+    let resolved = process_user_ip(
         &mut event.request,
         &mut event.user,
         ClientIpConfig {
@@ -41,9 +151,32 @@ pub fn process_client_ip(
         rules,
     )?;
     if let Some(db) = config.asn_lookup {
-        enrich_event_asn(event, lookup, db, rules);
+        if event.ty.value() == Some(&EventType::Transaction) {
+            enrich_transaction_asn(event, resolved.lookup, db, rules);
+        } else {
+            enrich_asn_tags(&mut event.tags, resolved.lookup, db);
+        }
     }
-    Ok(())
+    Ok(resolved)
+}
+
+/// Fill missing ASN tags from the same address used for the event's City lookup.
+pub fn enrich_asn_tags(tags: &mut Annotated<Tags>, ip: Option<IpAddr>, db: &AsnLookup) {
+    if !has_asn(tags, |tags, k| tags.0.contains(k))
+        && let Some((number, org)) = ip.and_then(|ip| db.lookup(ip))
+    {
+        let tags = &mut tags.get_or_insert_with(Tags::default).0;
+        tags.insert(
+            CLIENT__AS__NUMBER.into(),
+            Annotated::new(number.to_string()),
+        );
+        if let Some(org) = org {
+            tags.insert(
+                CLIENT__AS__ORGANIZATION.into(),
+                Annotated::new(org.to_owned()),
+            );
+        }
+    }
 }
 
 /// Inputs used to resolve a user IP on events and replays.
@@ -56,221 +189,272 @@ pub struct ClientIpConfig<'a> {
     pub security_report: bool,
 }
 
+/// A missing field permits fallback. A modifying remark on the field or a parent stops it.
+enum Unavailable {
+    Missing,
+    MarkedModified,
+}
+
+fn field_value_mut<T>(field: &mut Annotated<T>) -> Result<&mut T, Unavailable> {
+    if has_modifying_remark(field) {
+        return Err(MarkedModified);
+    }
+    field.value_mut().as_mut().ok_or(Missing)
+}
+
+/// Update the request payload's marker and read a concrete address only when needed for fallback.
+fn normalize_request_ip(
+    request: &mut Annotated<Request>,
+    transport: Option<IpAddr>,
+    use_request: bool,
+) -> Result<ProtocolIp, Unavailable> {
+    let env = field_value_mut(&mut field_value_mut(request)?.env)?;
+    let field = field_value_mut(env.get_mut("REMOTE_ADDR").ok_or(Missing)?)?;
+    match field.as_str() {
+        // Resolve the marker in the request payload even if another source supplies the user IP.
+        Some(ProtocolIp::AUTO_MARKER) => {
+            let Some(ip) = transport else {
+                env.remove("REMOTE_ADDR");
+                return Err(Missing);
+            };
+            *field = Value::String(ip.to_string());
+            use_request.then(|| ProtocolIp::from(ip)).ok_or(Missing)
+        }
+        // Parse a literal only when the request can supply the user IP.
+        Some(text) if use_request => ProtocolIp::parse(text).map_err(|_| Missing),
+        // Leave the payload as received when there is no request candidate to read.
+        _ => Err(Missing),
+    }
+}
+
+fn infer_ip_setting(sdk: Option<&ClientSdkInfo>) -> AutoInferSetting {
+    sdk.and_then(|sdk| sdk.settings.value())
+        .map(|settings| settings.infer_ip())
+        .unwrap_or_default()
+}
+
 /// Normalize the request and user in place and return the address eligible for lookup.
 pub fn process_user_ip(
     request: &mut Annotated<Request>,
     user: &mut Annotated<User>,
     config: ClientIpConfig<'_>,
     rules: ProjectPii<'_>,
-) -> Result<Option<IpAddr>, ProcessingAction> {
-    let infer = config
-        .sdk
-        .and_then(|sdk| sdk.settings.value())
-        .map(|settings| settings.infer_ip())
-        .unwrap_or_default();
+) -> Result<ResolvedClientIp, ProcessingAction> {
+    let infer = infer_ip_setting(config.sdk);
     let transport = config.client_ip.filter(|_| {
         infer != AutoInferSetting::Never
             && (config.infer_ip_address
                 || rules.advanced.is_some_and(|r| !r.applications.is_empty()))
     });
-    let existing = user.value();
-    let supplied = existing
-        .and_then(|u| u.ip_address.value())
-        .map(ProtocolIp::parsed);
-    let user_ip_redacted = redacted(user) || existing.is_some_and(|u| redacted(&u.ip_address));
-    let auto = supplied == Some(ParsedIp::Auto);
-    let csp_transport = config.security_report && config.infer_ip_address && transport.is_some();
-    let use_remote = !user_ip_redacted
-        && (supplied.is_none() || auto)
-        && infer != AutoInferSetting::Never
-        && !csp_transport;
-    let mut request_redacted = redacted(request);
-    let remote = request.0.as_mut().and_then(|request| {
-        request_redacted |= redacted(&request.env);
-        let env = request.env.0.as_mut()?;
-        let field = env.get_mut("REMOTE_ADDR")?;
-        request_redacted |= redacted(field);
-        if request_redacted {
-            return None;
+    let supplied = field_value_mut(user).and_then(|user| {
+        let ip = field_value_mut(&mut user.ip_address)?.parsed();
+        if ip == ParsedIp::Auto {
+            user.ip_address.set_value(None);
         }
-        let text = field.as_str()?;
-        if text == "{{auto}}" {
-            let Some(ip) = transport else {
-                env.remove("REMOTE_ADDR");
-                return None;
-            };
-            field.set_value(Some(Value::String(ip.to_string())));
-            return use_remote.then(|| ProtocolIp::from(ip));
-        }
-        if !use_remote {
-            return None;
-        }
-        ProtocolIp::parse(text).ok()
+        Ok(ip)
     });
-
-    // Keep the original request IP for lookup. Only a surviving source can become user.ip_address.
+    let csp_connection = transport.filter(|_| config.security_report && config.infer_ip_address);
+    let use_request = matches!(supplied, Ok(ParsedIp::Auto) | Err(Missing))
+        && csp_connection.is_none()
+        && infer != AutoInferSetting::Never;
+    let remote = normalize_request_ip(request, transport, use_request);
     rules.scrub_request_env(request)?;
-    let from_remote = remote.is_some();
-    let (lookup, backfill) = match supplied {
-        _ if user_ip_redacted => (None, None),
-        Some(ParsedIp::Address(ip)) => (Some(ip), None),
-        Some(ParsedIp::Replacement) => (None, None),
-        _ if let Some(remote) = remote => {
-            let ip = remote.address();
-            let surviving = request
+
+    let connection_retention = if config.infer_ip_address {
+        ApplyRules
+    } else {
+        HashOnly
+    };
+    let (lookup, backfill, ip_retention) = match (supplied, remote) {
+        // Keep a concrete event IP, including one filled by an upstream Relay.
+        (Ok(ParsedIp::Address(ip)), _) => (Some(ip), None, ApplyRules),
+        // A replacement value or a modifying remark blocks lookup and fallback.
+        (Ok(ParsedIp::Replacement) | Err(MarkedModified), _) => (None, None, ApplyRules),
+
+        // A browser report without a user IP uses the connection for backfill.
+        (_, _) if let Some(ip) = csp_connection => (Some(ip), Some(ip.into()), ApplyRules),
+        // A modifying remark on the request, environment, or address blocks connection fallback.
+        (_, Err(MarkedModified)) => (None, None, ApplyRules),
+        // Look up the original request IP. Copy it to the user only if it survives request PII.
+        (_, Ok(ip)) => {
+            let survives = request
                 .value()
                 .and_then(|r| r.env.value()?.get("REMOTE_ADDR"))
-                .is_some_and(|v| v.as_str().is_some() && !redacted(v));
-            (ip, surviving.then_some(remote))
+                .and_then(value_without_modifying_remark)
+                .and_then(Value::as_str)
+                .is_some();
+            (ip.address(), survives.then_some(ip), ApplyRules)
         }
-        _ if csp_transport || !request_redacted => {
-            let infer_transport = csp_transport
-                || auto
-                || infer == AutoInferSetting::Auto
-                || matches!(config.platform, Some("javascript" | "cocoa" | "objc"));
-            (
-                config.client_ip,
-                transport.filter(|_| infer_transport).map(ProtocolIp::from),
-            )
+
+        // An explicit user marker requests a connection backfill on any platform.
+        (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => {
+            (Some(ip), Some(ip.into()), connection_retention)
         }
-        _ => (None, None),
+        // A missing user IP uses the connection for SDK opt-in or legacy client platforms.
+        (Err(Missing), Err(Missing))
+            if let Some(ip) = transport
+                && infer.allows_missing_user_ip_from_connection(config.platform) =>
+        {
+            (Some(ip), Some(ip.into()), connection_retention)
+        }
+        // The envelope IP can still supply a lookup when it cannot backfill the user.
+        (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, ApplyRules),
     };
-    let geo = match existing {
-        Some(u) if u.geo.value().is_some() || redacted(&u.geo) => None,
-        _ => config.geoip_lookup.and_then(|db| db.lookup(lookup?)),
+    let (backfill, hash_only) = match ip_retention {
+        ApplyRules => (backfill, None),
+        HashOnly => (None, backfill),
     };
-    let user = match user.value_mut() {
-        Some(user) => user,
-        missing if backfill.is_some() || geo.is_some() => missing.insert(User::default()),
-        None => return Ok(lookup),
-    };
-    if let Some(geo) = geo {
-        user.geo.set_value(Some(geo));
-    }
-
-    let hash_only = backfill.is_some() && !from_remote && !config.infer_ip_address;
-    if let Some(ip) = backfill {
-        user.ip_address.set_value(Some(ip));
-    } else if auto && !user_ip_redacted {
-        user.ip_address.set_value(None);
-    }
-    let (early, mut last) = match rules.processors() {
-        [early, Some(last)] => (early, last),
-        [Some(last), None] => (None, last),
-        [None, None] => return Ok(lookup),
-    };
-    let id_unset = |u: &User| u.id.value().is_none() && u.id.meta().is_empty();
-    let eligible = id_unset(user)
-        && user
-            .ip_address
-            .value()
-            .is_some_and(|ip| ip.parsed() != ParsedIp::Replacement);
-    let allowed = |ip: &Annotated<ProtocolIp>| {
-        !hash_only
-            || ip
-                .meta()
-                .iter_remarks()
-                .any(|r| r.ty == RemarkType::Pseudonymized)
-    };
-
-    // Only projects with both rule sets need to preserve an intermediate replacement.
-    let (eligible, saved) = match early {
-        None => (eligible, None),
-        Some(mut first) => {
-            first.scrub_event_user_fields(user)?;
-            match user.ip_address.value().map(ProtocolIp::parsed) {
-                Some(ParsedIp::Address(_) | ParsedIp::Auto) => (id_unset(user), None),
-                Some(ParsedIp::Replacement) if eligible && allowed(&user.ip_address) => {
-                    (false, Some(user.ip_address.clone()))
-                }
-                _ => (false, None),
+    let lookup_city = || config.geoip_lookup?.lookup(lookup?);
+    match user.value_mut() {
+        Some(user) => {
+            if let Some(ip) = backfill {
+                user.ip_address.set_value(Some(ip));
+            }
+            if user.geo.value().is_none() && !has_modifying_remark(&user.geo) {
+                user.geo.set_value(lookup_city());
             }
         }
-    };
-
-    last.scrub_event_user_fields(user)?;
-    if user_needs_id(user) {
-        let replacement = saved.or_else(|| {
-            (eligible
-                && user
-                    .ip_address
-                    .value()
-                    .is_some_and(|ip| ip.parsed() == ParsedIp::Replacement)
-                && allowed(&user.ip_address))
-            .then(|| std::mem::take(&mut user.ip_address))
-        });
-        if let Some(ip) = replacement {
-            rules.set_derived_user_id(user, ip)?;
+        slot @ None => {
+            let geo = lookup_city();
+            if backfill.is_some() || geo.is_some() {
+                *slot = Some(User {
+                    ip_address: backfill.into(),
+                    geo: geo.into(),
+                    ..Default::default()
+                });
+            }
         }
     }
-    if hash_only {
-        user.ip_address.set_value(None);
-    }
-    Ok(lookup)
+    Ok(ResolvedClientIp { lookup, hash_only })
 }
 
-fn enrich_event_asn(event: &mut Event, ip: Option<IpAddr>, db: &AsnLookup, rules: ProjectPii<'_>) {
-    let contexts_redacted = redacted(&event.contexts);
-    let trace = event.contexts.0.as_mut().and_then(|c| c.0.get_mut("trace"));
-    let trace_redacted = trace.as_deref().is_some_and(redacted);
-    let trace_data = trace.and_then(|entry| match &mut entry.0.as_mut()?.0 {
-        Context::Trace(trace) => Some(&mut trace.data),
-        _ => None,
-    });
-    let segment_has_asn = contexts_redacted
-        || trace_redacted
-        || has_asn(&event.tags, |tags, k| tags.0.contains(k))
-        || trace_data
-            .as_deref()
-            .is_some_and(|d| has_asn(d, SpanData::contains));
-    if event.ty.value() != Some(&EventType::Transaction) {
-        if !segment_has_asn && let Some((number, org)) = ip.and_then(|ip| db.lookup(ip)) {
-            let tags = &mut event.tags.get_or_insert_with(Tags::default).0;
-            tags.insert(
-                CLIENT__AS__NUMBER.into(),
-                Annotated::new(number.to_string()),
-            );
-            if let Some(org) = org {
-                tags.insert(
-                    CLIENT__AS__ORGANIZATION.into(),
-                    Annotated::new(org.chars().take(200).collect()),
-                );
-            }
-        }
+/// Normalizes the user's geographical information into [`Attributes`].
+///
+/// Does not modify the attributes if there is already user geo information present,
+/// to preserve original values.
+///
+/// This uses [`CLIENT__ADDRESS`] or, when absent, [`USER__IP_ADDRESS`]. Run
+/// [`crate::eap::normalize_client_address`] before [`normalize_user_geo`].
+pub fn normalize_user_geo(
+    attributes: &mut Annotated<Attributes>,
+    info: impl FnOnce(IpAddr) -> Option<Geo>,
+) {
+    enrich_span_ip(attributes, Some(info), None);
+}
+
+/// Enrich missing City and ASN fields from the same eligible address.
+pub fn normalize_span_ip(
+    attributes: &mut Annotated<Attributes>,
+    city: Option<&CityLookup>,
+    asn: Option<&AsnLookup>,
+) {
+    enrich_span_ip(attributes, city.map(|db| move |ip| db.lookup(ip)), asn);
+}
+
+fn enrich_span_ip(
+    attributes: &mut Annotated<Attributes>,
+    city: Option<impl FnOnce(IpAddr) -> Option<Geo>>,
+    asn: Option<&AsnLookup>,
+) {
+    if (city.is_none() && asn.is_none()) || has_modifying_remark(attributes) {
         return;
     }
-    let mut fields = [rules.advanced, rules.legacy]
+    let asn = asn.filter(|_| !has_asn(attributes, |a, k| a.contains_key(k)));
+    let Some(attributes) = attributes.value_mut() else {
+        return;
+    };
+    let city = city.filter(|_| {
+        ![
+            USER__GEO__COUNTRY_CODE,
+            USER__GEO__CITY,
+            USER__GEO__SUBDIVISION,
+            USER__GEO__REGION,
+        ]
         .into_iter()
-        .flatten()
-        .any(|config| !config.applications.is_empty())
-        .then(Attributes::new);
-    if !segment_has_asn
-        && !has_asn(&event.measurements, |m, k| m.contains_key(k))
-        && let Some(data) = trace_data
-        && let Some(ip) = span_ip(data, |key| event.tags.value()?.0.get(key), ip)
-    {
-        insert_span_asn(data, ip, db, rules, &mut fields);
+        .any(|key| attributes.contains_key(key))
+    });
+    if city.is_none() && asn.is_none() {
+        return;
     }
-    for span in event
-        .spans
-        .value_mut()
-        .iter_mut()
-        .flatten()
-        .filter_map(|s| s.value_mut().as_mut())
-    {
-        if !has_asn(&span.data, SpanData::contains)
-            && !has_asn(&span.measurements, |m, k| m.contains_key(k))
-            && !has_asn(&span.tags, |tags, k| tags.contains_key(k))
-            && let Some(ip) = span_ip(&span.data, |key| span.tags.value()?.get(key), None)
+    let Some(source @ Annotated(Some(attr), _)) = attributes
+        .0
+        .get(CLIENT__ADDRESS)
+        .or_else(|| attributes.0.get(USER__IP_ADDRESS))
+    else {
+        return;
+    };
+    let value = &attr.value.value;
+    if has_modifying_remark(source) || has_modifying_remark(value) {
+        return;
+    }
+    let Some(ip) = value.as_str().and_then(|text| text.parse().ok()) else {
+        return;
+    };
+    if let Some((number, org)) = asn.and_then(|db| db.lookup(ip)) {
+        set_asn_fields(attributes, number, org);
+    }
+    if let Some(geo) = city.and_then(|lookup| lookup(ip)) {
+        let subregion = geo
+            .country_code
+            .value()
+            .and_then(|cc| Subregion::from_iso2(cc));
+
+        attributes.insert(USER__GEO__COUNTRY_CODE, geo.country_code);
+        attributes.insert(USER__GEO__CITY, geo.city);
+        attributes.insert(USER__GEO__SUBDIVISION, geo.subdivision);
+        attributes.insert(USER__GEO__REGION, geo.region);
+        if let Some(subregion) = subregion {
+            attributes.insert_if_missing(USER__GEO__SUBREGION, || (subregion as u8).to_string());
+        }
+    }
+}
+
+fn enrich_transaction_asn(
+    event: &mut Event,
+    ip: Option<IpAddr>,
+    db: &AsnLookup,
+    rules: ProjectPii<'_>,
+) {
+    let Some(ip) = ip else { return };
+    // Resolve and scrub the shared attributes once, when a span needs them.
+    let shared = LazyCell::new(|| {
+        let (number, org) = db.lookup(ip)?;
+        let mut fields = Attributes::new();
+        set_asn_fields(&mut fields, number, org);
+        Some(scrubbed_span_fields(fields, rules).collect::<Vec<_>>())
+    });
+    let inherit = |data: &mut Annotated<SpanData>| {
+        if !has_asn(data, SpanData::contains)
+            && let Some(fields) = &*shared
         {
-            insert_span_asn(&mut span.data, ip, db, rules, &mut fields);
+            data.get_or_insert_with(SpanData::default)
+                .other
+                .extend(fields.iter().cloned());
+        }
+    };
+    if !has_asn(&event.tags, |tags, k| tags.0.contains(k))
+        && !has_asn(&event.measurements, |m, k| m.contains_key(k))
+        && let Ok(contexts) = field_value_mut(&mut event.contexts)
+        && let Some(trace) = contexts.0.get_mut("trace")
+        && let Ok(context) = field_value_mut(trace)
+        && let Context::Trace(trace) = &mut context.0
+    {
+        inherit(&mut trace.data);
+    }
+    if let Ok(spans) = field_value_mut(&mut event.spans) {
+        for span in spans.iter_mut().filter_map(|s| field_value_mut(s).ok()) {
+            if !has_asn(&span.measurements, |m, k| m.contains_key(k))
+                && !has_asn(&span.tags, |tags, k| tags.contains_key(k))
+            {
+                inherit(&mut span.data);
+            }
         }
     }
 }
 
 /// Preserve a scrubbed container or either ASN attribute supplied by the SDK.
 fn has_asn<T>(field: &Annotated<T>, contains: impl Fn(&T, &str) -> bool) -> bool {
-    redacted(field)
+    has_modifying_remark(field)
         || field
             .value()
             .is_some_and(|value| ASN_KEYS.into_iter().any(|key| contains(value, key)))
@@ -283,100 +467,150 @@ fn set_asn_fields(fields: &mut Attributes, number: u32, organization: Option<&st
     }
 }
 
-/// Enrich a standalone span using its normalized client address or user IP.
-pub fn enrich_span_asn(attrs: &mut Annotated<Attributes>, db: &AsnLookup) {
-    if has_asn(attrs, |attrs, k| attrs.contains_key(k)) {
-        return;
-    }
-    let Some(attrs) = attrs.value_mut() else {
-        return;
-    };
-    let source = [CLIENT__ADDRESS, USER__IP_ADDRESS]
-        .into_iter()
-        .find_map(|key| attrs.0.get(key));
-    let Some(entry) = source.filter(|a| !redacted(a)).and_then(|a| a.value()) else {
-        return;
-    };
-    let value = &entry.value.value;
-    if !redacted(value)
-        && let Some(ip) = value.as_str().and_then(|s| s.parse().ok())
-        && let Some((number, organization)) = db.lookup(ip)
-    {
-        set_asn_fields(attrs, number, organization);
-    }
-}
-
-fn insert_span_asn(
-    data: &mut Annotated<SpanData>,
-    ip: IpAddr,
-    db: &AsnLookup,
+/// Apply span-attribute rules before generated fields are written to the transaction.
+fn scrubbed_span_fields(
+    fields: Attributes,
     rules: ProjectPii<'_>,
-    fields: &mut Option<Attributes>,
-) {
-    let Some((number, organization)) = db.lookup(ip) else {
-        return;
+) -> impl Iterator<Item = (String, Annotated<Value>)> {
+    let attrs = if rules.is_empty() {
+        fields
+    } else {
+        let mut span = Annotated::new(SpanV2 {
+            attributes: fields.into(),
+            ..Default::default()
+        });
+        relay_pii::eap::scrub(ValueType::Span, &mut span, rules.advanced, rules.legacy)
+            .ok()
+            .and_then(|_| span.into_value()?.attributes.into_value())
+            .unwrap_or_default()
     };
-    let Some(fields) = fields else {
-        let data = data.get_or_insert_with(Default::default);
-        data.insert_value(CLIENT__AS__NUMBER, i64::from(number));
-        if let Some(org) = organization {
-            data.insert_value(CLIENT__AS__ORGANIZATION, org.to_owned());
-        }
-        return;
-    };
-    set_asn_fields(fields, number, organization);
-    // Apply span-format destination rules before extracting transaction spans.
-    let mut span = Annotated::new(SpanV2 {
-        attributes: Annotated::new(std::mem::take(fields)),
-        ..Default::default()
-    });
-    if relay_pii::eap::scrub(ValueType::Span, &mut span, rules.advanced, rules.legacy).is_err() {
-        return;
-    }
-    let Some(attrs) = span.into_value().and_then(|s| s.attributes.into_value()) else {
-        return;
-    };
-    *fields = attrs;
-    let data = data.get_or_insert_with(Default::default);
-    // Move the owned keys and values into span data, reusing the map for the next span.
-    for key in ASN_KEYS {
-        if let Some((key, attr)) = fields.0.remove_entry(key)
-            && let Some(attr) = attr.into_value()
-        {
-            data.other.insert(key, attr.value.value);
-        }
-    }
-}
-
-fn span_ip<'a, T: AsRef<str> + 'a>(
-    data: &Annotated<SpanData>,
-    tag: impl Fn(&str) -> Option<&'a Annotated<T>>,
-    fallback: Option<IpAddr>,
-) -> Option<IpAddr> {
-    for key in [CLIENT__ADDRESS, USER__IP_ADDRESS] {
-        let text = if let Some(v) = data.value().and_then(|d| d.get(key)) {
-            if redacted(v) {
-                return None;
-            }
-            v.as_str()
-        } else if let Some(v) = tag(key) {
-            if redacted(v) {
-                return None;
-            }
-            v.as_str()
-        } else {
-            continue;
-        };
-        return text?.parse().ok();
-    }
-    fallback
+    attrs
+        .0
+        .into_iter()
+        .map(|(key, attr)| (key, attr.and_then(|a| a.value.value)))
 }
 
 #[cfg(test)]
 mod tests {
+    use relay_event_schema::processor::{ProcessingState, process_value};
+    use relay_pii::{PiiConfig, PiiProcessor};
+    use relay_protocol::Remark;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn test_span_ip_source_eligibility() {
+        let city = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let db = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+        let mut source = Attributes::new();
+        source.insert(USER__IP_ADDRESS, "89.160.20.112");
+        let mut user_only = Annotated::new(source.clone());
+        normalize_span_ip(&mut user_only, Some(&city), Some(&db));
+        assert!(user_only.value().unwrap().contains_key(USER__GEO__CITY));
+        let mut city_only = Annotated::new(source.clone());
+        normalize_span_ip(&mut city_only, Some(&city), None);
+        assert!(city_only.value().unwrap().contains_key(USER__GEO__CITY));
+        assert!(user_only.value().unwrap().contains_key(CLIENT__AS__NUMBER));
+
+        // A redacted client address blocks both lookups, including fallback to the user IP.
+        source.insert(CLIENT__ADDRESS, "2600::1");
+        source
+            .get_annotated_value_mut(CLIENT__ADDRESS)
+            .unwrap()
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Substituted, "test"));
+        let mut attrs = Annotated::new(source);
+        normalize_span_ip(&mut attrs, Some(&city), Some(&db));
+        assert!(!attrs.value().unwrap().contains_key(CLIENT__AS__NUMBER));
+        assert!(!attrs.value().unwrap().contains_key(USER__GEO__CITY));
+    }
+
+    #[test]
+    fn test_event_ip_sources_without_connection() {
+        // An HTTP integration test always has at least the loopback peer.
+        let config = NormalizationConfig {
+            infer_ip_address: true,
+            ..Default::default()
+        };
+        for user in [None, Some("192.0.2.1")] {
+            for remote in [None, Some("192.0.2.2")] {
+                let payload = json!({
+                    "platform": "javascript",
+                    "user": {"ip_address": user}, "request": {"env": {"REMOTE_ADDR": remote}},
+                });
+                let mut event = Annotated::<Event>::from_json(&payload.to_string())
+                    .unwrap()
+                    .into_value()
+                    .unwrap();
+                process_client_ip(&mut event, &config, Default::default()).unwrap();
+                assert_eq!(
+                    event.user.value().and_then(|u| u.ip_address.as_str()),
+                    user.or(remote),
+                    "{payload}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_transport_fallback_with_upstream_redaction() {
+        let db = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+        let config = NormalizationConfig {
+            client_ip: Some("1.0.0.1".parse().unwrap()),
+            infer_ip_address: true,
+            asn_lookup: Some(&db),
+            ..Default::default()
+        };
+        for selector in ["$request.env", "$request.env.REMOTE_ADDR"] {
+            let rules: PiiConfig = serde_json::from_value(json!({
+                "applications": { (selector): ["@anything:remove"] }
+            }))
+            .unwrap();
+            let mut event = Annotated::<Event>::from_json(
+                r#"{"platform":"javascript","request":{"env":{"REMOTE_ADDR":"2600::1"}}}"#,
+            )
+            .unwrap();
+            process_value(
+                &mut event,
+                &mut PiiProcessor::new(rules.compiled()),
+                ProcessingState::root(),
+            )
+            .unwrap();
+            let mut event = event.into_value().unwrap();
+            process_client_ip(&mut event, &config, Default::default()).unwrap();
+            assert_eq!(
+                event.user.value().and_then(|u| u.ip_address.as_str()),
+                None,
+                "{selector}"
+            );
+            assert_eq!(
+                event.tags.value().and_then(|t| t.get(CLIENT__AS__NUMBER)),
+                None,
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_has_modifying_remark() {
+        let mut field = Annotated::<String>::empty();
+        field
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Annotated, "note"));
+        assert!(!has_modifying_remark(&field));
+        for ty in [
+            RemarkType::Removed,
+            RemarkType::Substituted,
+            RemarkType::Masked,
+            RemarkType::Pseudonymized,
+            RemarkType::Encrypted,
+        ] {
+            let mut field = field.clone();
+            field.meta_mut().add_remark(Remark::new(ty, "rule"));
+            assert!(has_modifying_remark(&field), "{ty:?}");
+        }
+    }
 
     #[test]
     fn test_ip_fallback_after_both_rule_sets() {
@@ -401,7 +635,13 @@ mod tests {
         .unwrap()
         .into_value()
         .unwrap();
-        process_client_ip(&mut event, &NormalizationConfig::default(), rules).unwrap();
+        let resolved =
+            process_client_ip(&mut event, &NormalizationConfig::default(), rules).unwrap();
+        assert_eq!(
+            event.user.value().unwrap().email.as_str(),
+            Some("sdk@example.org")
+        );
+        resolved.scrub_user(&mut event.user, rules).unwrap();
         let user = event.user.value().unwrap();
         assert!(user.email.value().is_none());
         assert!(user.ip_address.value().is_none());

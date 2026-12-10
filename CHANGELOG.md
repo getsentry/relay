@@ -4,7 +4,7 @@
 
 **Features**:
 
-- Look up the client ASN number and organization for errors and spans before IP scrubbing when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6760](https://github.com/getsentry/relay/pull/6760))
+- Look up the client ASN number and organization for errors, spans, and replay events before IP scrubbing when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6760](https://github.com/getsentry/relay/pull/6760))
 - Add `geoip.asn_path` for a local ASN database. The City database can be configured with `geoip.city_path` or the existing `geoip.path` key. ([#6759](https://github.com/getsentry/relay/pull/6759))
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
@@ -33,8 +33,9 @@
 - Delay shutdown until kafka messages have been drained. ([#6700](https://github.com/getsentry/relay/pull/6700))
 - Improve performance for logs, spans and trace metrics by parsing a user agent only once when it repeats across items. ([#6677](https://github.com/getsentry/relay/pull/6677))
 - Use `multra` instead of `multer` for multipart parsing. ([#6723](https://github.com/getsentry/relay/pull/6723))
-- Update sentry-conventions to 0.34.0. Adds `sentry.user`, `page.server_rendering.age`, and Elixir runtime metric attributes, and moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`. ([#6728](https://github.com/getsentry/relay/pull/6728))
+- Update sentry-conventions to [0.36.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.36.0). Adds `sentry.user`, `page.server_rendering.age`, `client.as.number`, `client.as.organization`, and Elixir runtime metric attributes, and moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`. ([#6728](https://github.com/getsentry/relay/pull/6728), [#6762](https://github.com/getsentry/relay/pull/6762))
 - Increase the maximum depth of stack frame variables from 5 to 10. ([#6733](https://github.com/getsentry/relay/pull/6733))
+- Bound all span expansions/deserializations. ([#6651](https://github.com/getsentry/relay/pull/6651))
 
 ## 26.11.0
 

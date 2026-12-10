@@ -22,14 +22,14 @@ use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
 use crate::CityLookup;
-use crate::client_ip::redacted;
+use crate::client_ip::value_without_modifying_remark;
 use crate::span::TABLE_NAME_REGEX;
 use crate::span::country_subregion::Subregion;
 use crate::span::description::{
     concatenate_host_and_port, scrub_domain_name, scrub_span_description,
 };
 use crate::utils::{
-    MAIN_THREAD_NAME, MOBILE_SDKS, extract_transaction_op, format_user_tag,
+    MAIN_THREAD_NAME, MOBILE_SDKS, extract_transaction_op, get_event_user_tag,
     http_status_code_from_span,
 };
 
@@ -177,7 +177,7 @@ fn extract_tags_for_spans(
             is_mobile,
             start_type,
             span_allowed_hosts,
-            &CityLookup::empty(),
+            None,
         );
 
         shared_tags.copy_into(&mut tags);
@@ -382,17 +382,9 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     }
 
     if let Some(user) = event.user.value() {
-        let user_ip = user
-            .ip_address
-            .as_str()
-            .filter(|_| !redacted(&user.ip_address));
-        if let Some(user) = format_user_tag(
-            user.id.as_str(),
-            user.username.as_str(),
-            user.email.as_str(),
-            user_ip,
-        ) {
-            tags.user = truncate_string(user, max_tag_value_size);
+        let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
+        if let Some(tag) = get_event_user_tag(user) {
+            tags.user = truncate_string(tag, max_tag_value_size);
         }
         if let Some(user_id) = user.id.value() {
             tags.user_id = truncate_string(user_id.as_str().to_owned(), max_tag_value_size);
@@ -879,7 +871,7 @@ pub fn extract_tags(
     is_mobile: bool,
     start_type: Option<&str>,
     span_allowed_hosts: &[String],
-    geoip_lookup: &crate::CityLookup,
+    geoip_lookup: Option<&CityLookup>,
 ) -> SentryTags {
     let mut span_tags = SentryTags::default();
 
@@ -1141,11 +1133,12 @@ pub fn extract_tags(
             }
             // Standalone vital spans don't come from an event with geo data.
             // Derive geo data from the client address inferred on the span.
-            if let Some(client_address) = span
-                .data
-                .value()
-                .and_then(|data| data.get_str(CLIENT__ADDRESS))
-                .and_then(|ip| ip.parse().ok())
+            if let Some(geoip_lookup) = geoip_lookup
+                && let Some(client_address) = span
+                    .data
+                    .value()
+                    .and_then(|data| data.get_str(CLIENT__ADDRESS))
+                    .and_then(|ip| ip.parse().ok())
                 && let Some(geo) = geoip_lookup.lookup(client_address)
                 && let Some(country_code) = geo.country_code.value()
             {
@@ -2561,16 +2554,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.browser_name.value(), Some(&"Chrome".to_owned()));
     }
@@ -2637,16 +2621,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(
             tags.messaging_destination_name.value(),
@@ -2952,16 +2927,7 @@ LIMIT 1
             .unwrap();
         span.description.set_value(Some(description.into()));
 
-        extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        )
+        extract_tags(&span, 200, None, None, false, None, &[], None)
     }
 
     #[test]
@@ -3016,16 +2982,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.action.value(), Some(&"FIND".to_owned()));
 
@@ -3052,16 +3009,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.domain.value(), Some(&"documents_{%s}".to_owned()));
     }
@@ -3432,7 +3380,7 @@ LIMIT 1
         .into_value()
         .unwrap();
 
-        let tags = extract_tags(&span, 200, None, None, false, None, &[], &lookup);
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], Some(&lookup));
         assert_eq!(tags.user_country_code.value(), Some(&"GB".to_owned()));
         assert_eq!(tags.user_subregion.value(), Some(&"154".to_owned()));
     }
@@ -3454,16 +3402,7 @@ LIMIT 1
         .into_value()
         .unwrap();
 
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &CityLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.name.value(), Some(&"my name".to_owned()));
     }

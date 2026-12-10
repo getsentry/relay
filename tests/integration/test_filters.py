@@ -2,12 +2,15 @@ import datetime
 import json
 from pathlib import Path
 from time import sleep
+from uuid import uuid4
 
 import pytest
 
 from sentry_relay.consts import DataCategory
 from sentry_sdk.envelope import Envelope, Item, PayloadRef
 from .consts import Outcome
+from .test_replay_events import generate_replay_sdk_event
+from .test_store import make_error, make_transaction
 
 RELAY_ROOT = Path(__file__).parent.parent.parent
 
@@ -504,6 +507,53 @@ def test_generic_filters_release_condition(
     assert outcomes[0]["reason"] == "old-releases"
 
 
+def test_user_email_filter_before_pii(mini_sentry, relay):
+    config = mini_sentry.add_full_project_config(42)["config"]
+    config["piiConfig"]["applications"]["$user.email"] = ["@anything:remove"]
+    config["filterSettings"]["generic"] = {
+        "version": 1,
+        "filters": [
+            {
+                "id": "test-email",
+                "isEnabled": True,
+                "condition": {
+                    "op": "eq",
+                    "name": "event.user.email",
+                    "value": "qa@example.org",
+                },
+            }
+        ],
+    }
+    config.setdefault("features", []).append("organizations:session-replay")
+    ingress = relay(mini_sentry)
+
+    def send_replay(user):
+        payload = generate_replay_sdk_event(uuid4().hex)
+        payload["user"] = user
+        ingress.send_replay_event(
+            42, payload, envelope_headers={"event_id": payload["event_id"]}
+        )
+
+    for send, item_type in (
+        (lambda user: ingress.send_event(42, make_error({"user": user})), "event"),
+        (
+            lambda user: ingress.send_event(42, make_transaction({"user": user})),
+            "transaction",
+        ),
+        (send_replay, "replay_event"),
+    ):
+        send({"email": "qa@example.org"})
+        outcomes = mini_sentry.get_aggregated_outcomes()
+        assert {o["reason"] for o in outcomes} == {"test-email"}, item_type
+
+        send({"id": "control", "email": "keep@example.org"})
+        envelope = mini_sentry.get_captured_envelope()
+        item = next(i for i in envelope.items if i.type == item_type)
+        user = json.loads(item.get_bytes())["user"]
+        assert user["id"] == "control"
+        assert user.get("email") is None
+
+
 def test_removed_remote_addr_never_reaches_user_ip_filter(
     mini_sentry, relay_with_processing, events_consumer, outcomes_consumer
 ):
@@ -515,6 +565,7 @@ def test_removed_remote_addr_never_reaches_user_ip_filter(
     config["piiConfig"]["applications"]["$request.env.REMOTE_ADDR"] = [
         "@anything:remove"
     ]
+    config["piiConfig"]["applications"]["$user.ip_address"] = ["@anything:remove"]
     config["filterSettings"]["generic"] = {
         "version": 1,
         "filters": [

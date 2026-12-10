@@ -29,8 +29,8 @@ mod validation;
 pub use validation::{EventValidationConfig, validate_event, validate_standalone_span};
 pub mod replay;
 pub use event::{
-    NormalizationConfig, infer_event_type, normalize_event, normalize_event_with_pii,
-    normalize_measurements, normalize_performance_score,
+    AfterFiltering, NormalizationConfig, infer_event_type, normalize_event,
+    normalize_event_before_filter, normalize_measurements, normalize_performance_score,
 };
 pub use normalize::breakdowns::*;
 pub use normalize::*;
@@ -41,7 +41,7 @@ pub use transactions::*;
 pub use trimming::TrimmingProcessor;
 pub use user_agent::*;
 
-pub use self::client_ip::{enrich_span_asn, process_client_ip};
+pub use self::client_ip::normalize_span_ip;
 pub use self::clock_drift::*;
 pub use self::geo::{AsnLookup, CityLookup, GeoIpError};
 
