@@ -192,23 +192,22 @@ impl ItemData {
 
     /// Retrieves the sentry release from an item header.
     pub fn sentry_release(&self) -> Option<&str> {
-        self.headers.get(ItemHeaderKey::SentryRelease)
+        self.headers.get(ItemHeaderKey::Release)
     }
 
     /// Sets the sentry release on an item header.
     pub fn set_sentry_release(&mut self, release: String) {
-        self.headers.set(ItemHeaderKey::SentryRelease, release);
+        self.headers.set(ItemHeaderKey::Release, release);
     }
 
     /// Retrieves the sentry environment from an item header.
     pub fn sentry_environment(&self) -> Option<&str> {
-        self.headers.get(ItemHeaderKey::SentryEnvironment)
+        self.headers.get(ItemHeaderKey::Environment)
     }
 
     /// Sets the sentry environment on an item header.
     pub fn set_sentry_environment(&mut self, environment: String) {
-        self.headers
-            .set(ItemHeaderKey::SentryEnvironment, environment);
+        self.headers.set(ItemHeaderKey::Environment, environment);
     }
 
     /// Whether the content-type header names a container format.
