@@ -1,9 +1,10 @@
 use crate::envelope::ReplayVideoItem;
 use relay_dynamic_config::Feature;
-use relay_event_normalization::{AsnLookup, CityLookup, RawUserAgentInfo, eap, replay};
-use relay_event_schema::processor::{self, ProcessingState};
+use relay_event_normalization::{
+    AsnLookup, CityLookup, NormalizationConfig, RawUserAgentInfo, eap, replay,
+};
 use relay_event_schema::protocol::Replay;
-use relay_pii::PiiProcessor;
+use relay_pii::ProjectPii;
 use relay_protocol::Annotated;
 use relay_replays::recording::{ParseRecordingError, RecordingScrubber, check_recording_size};
 use relay_statsd::metric;
@@ -103,6 +104,7 @@ pub fn normalize(
     replay: &mut Managed<ExpandedReplay>,
     geoip_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
+    rules: ProjectPii<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let meta = replay.headers.meta();
@@ -116,57 +118,37 @@ pub fn normalize(
     replay.try_modify(|replay, _| -> Result<(), Error> {
         if let Some(event) = replay.payload.event_mut() {
             eap::time::normalize(event, time_config)?;
-            replay::normalize(
-                event,
-                client_addr,
-                &user_agent.as_deref(),
+            let config = NormalizationConfig {
+                client_ip: client_addr,
+                infer_ip_address: !ctx
+                    .project_info
+                    .config
+                    .datascrubbing_settings
+                    .scrub_ip_addresses,
+                user_agent: user_agent.as_deref(),
                 geoip_lookup,
-                asn_lookup.filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
-            );
+                asn_lookup: asn_lookup
+                    .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+                ..Default::default()
+            };
+            replay::normalize_with_pii(event, &config, rules)?;
         }
         Ok(())
     })
 }
 
-fn scrub_event(event: &mut Annotated<Replay>, ctx: Context<'_>) -> Result<(), Error> {
-    if let Some(ref config) = ctx.project_info.config.pii_config {
-        let mut processor = PiiProcessor::new(config.compiled());
-        processor::process_value(event, &mut processor, ProcessingState::root())?;
-    }
-
-    let pii_config = ctx.project_info.config.datascrubbing_settings.pii_config();
-
-    if let Some(config) = pii_config {
-        let mut processor = PiiProcessor::new(config.compiled());
-        processor::process_value(event, &mut processor, ProcessingState::root())?;
-    }
-    Ok(())
-}
-
 /// Scrubs a replay recording if configured and enforces its maximum uncompressed size.
 fn process_recordings(
     replay: &mut Managed<ExpandedReplay>,
+    rules: ProjectPii<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let event_id = replay.headers.event_id();
     let limit = ctx.config.max_replay_uncompressed_size();
-    let pii_config = ctx
-        .project_info
-        .config
-        .datascrubbing_settings
-        .pii_config()
-        .as_ref();
-
     let mut scrubber = ctx
         .project_info
         .has_feature(Feature::SessionReplayRecordingScrubbing)
-        .then(|| {
-            RecordingScrubber::new(
-                limit,
-                ctx.project_info.config.pii_config.as_ref(),
-                pii_config,
-            )
-        })
+        .then(|| RecordingScrubber::new(limit, rules.advanced, rules.legacy))
         .filter(|scrubber| !scrubber.is_empty());
 
     replay.try_modify(|replay, _| {
@@ -216,16 +198,19 @@ fn process_recordings(
 /// Will reject if the scrubbing fails, or if the recording exceeds the maximum uncompressed size.
 pub fn scrub(
     replay: &mut Managed<ExpandedReplay>,
+    rules: ProjectPii<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     replay.try_modify(|replay, _| {
         if let Some(event) = replay.payload.event_mut() {
-            scrub_event(event, ctx)
+            rules
+                .scrub_remaining_replay(event)
+                .map_err(Error::from)
                 .inspect_err(|err| relay_log::debug!("failed to scrub pii from replay: {err}"))
         } else {
             Ok(())
         }
     })?;
 
-    process_recordings(replay, ctx)
+    process_recordings(replay, rules, ctx)
 }
