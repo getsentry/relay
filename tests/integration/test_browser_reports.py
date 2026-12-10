@@ -624,3 +624,34 @@ def test_browser_report_release(mini_sentry, relay, release, expected):
             "type": "string",
             "value": expected,
         }
+
+
+def test_browser_report_age_out_of_range(mini_sentry, relay):
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = [
+        "organizations:ourlogs-ingestion",
+        "organizations:browser-report-ingestion",
+    ]
+    relay = relay(mini_sentry)
+
+    relay.send_browser_report(
+        project_id,
+        payload=[
+            {
+                "age": 2**63,
+                "type": "integrity-violation",
+                "url": "https://example.com/index.html",
+                "body": {
+                    "documentURL": "https://example.com/index.html",
+                    "blockedURL": "https://cdn.example.com/app.js",
+                    "destination": "script",
+                    "reportOnly": True,
+                },
+            }
+        ],
+    )
+
+    envelope = mini_sentry.get_captured_envelope()
+    (log,) = json.loads(envelope.items[0].payload.bytes)["items"]
+    assert log["timestamp"] == time_within_delta()

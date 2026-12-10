@@ -225,10 +225,6 @@ pub enum RelayDistributions {
     ///  - `item_type`: The type of the items being counted.
     ///  - `is_container`: Whether this item is a container holding multiple items.
     EnvelopeItemSize,
-    /// The size in bytes of the headers of each envelope.
-    EnvelopeHeaderSize,
-    /// The size in bytes of the header of each envelope item.
-    EnvelopeItemHeaderSize,
     /// The amount of bytes in the item payloads of an envelope pushed to the envelope buffer.
     ///
     /// This is not quite the same as the actual size of a serialized envelope, because it ignores
@@ -362,8 +358,6 @@ impl DistributionMetric for RelayDistributions {
     fn name(&self) -> &'static str {
         match self {
             Self::EnvelopeItemSize => "event.item_size",
-            Self::EnvelopeHeaderSize => "event.envelope_header_size",
-            Self::EnvelopeItemHeaderSize => "event.item_header_size",
             Self::EventSpans => "event.spans",
             Self::BatchesPerPartition => "metrics.buckets.batches_per_partition",
             Self::BucketsPerBatch => "metrics.buckets.per_batch",

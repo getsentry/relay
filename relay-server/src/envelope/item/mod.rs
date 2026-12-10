@@ -5,9 +5,9 @@ use std::fmt;
 use bytes::Bytes;
 use smallvec::SmallVec;
 
+use crate::constants;
 use crate::envelope::{AttachmentType, ContentType, EnvelopeError};
 use crate::integrations::Integration;
-use crate::statsd::RelayDistributions;
 use crate::utils::DebugBytes;
 
 mod attachment;
@@ -94,7 +94,10 @@ impl Item {
     /// Parses an [`Item`] from raw bytes.
     pub fn parse(bytes: Bytes) -> Result<(Item, usize), EnvelopeError> {
         let slice = bytes.as_ref();
-        let mut stream = serde_json::Deserializer::from_slice(slice).into_iter();
+        let bounded = slice
+            .get(..constants::MAX_ITEM_HEADER_SIZE)
+            .unwrap_or(slice);
+        let mut stream = serde_json::Deserializer::from_slice(bounded).into_iter();
 
         let headers: ItemHeaders = match stream.next() {
             None => return Err(EnvelopeError::UnexpectedEof),
@@ -105,10 +108,6 @@ impl Item {
         // Each header is terminated by a UNIX newline.
         let headers_end = stream.byte_offset();
         super::require_termination(slice, headers_end)?;
-
-        relay_statsd::metric!(
-            distribution(RelayDistributions::EnvelopeItemHeaderSize) = headers_end as u64
-        );
 
         // The last header does not require a trailing newline, so `payload_start` may point
         // past the end of the buffer.
