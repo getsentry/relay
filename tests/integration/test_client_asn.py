@@ -386,7 +386,9 @@ def test_replay_scrubs_remote_addr_before_user_backfill(mini_sentry, relay):
     ingress = relay(relay(mini_sentry, options=options), options=options)
     ip = "89.160.20.112"
     for user, expected_id in [
+        # REMOTE_ADDR is the only IP. Removing it leaves no source for a user ID.
         ({}, None),
+        # The SDK also supplied user.ip_address, so its hash becomes the user ID.
         ({"ip_address": ip}, hmac.digest(b"", ip.encode(), "sha1").hex().upper()),
     ]:
         replay = generate_replay_sdk_event(uuid4().hex)
