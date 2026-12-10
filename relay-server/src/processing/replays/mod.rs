@@ -198,27 +198,17 @@ impl processing::Processor for ReplaysProcessor {
         let mut replay = process::expand(replays)?;
 
         validate::validate(&replay).reject(&replay)?;
-        let rules = relay_pii::ProjectPii {
-            advanced: ctx.project_info.config.pii_config.as_ref(),
-            legacy: ctx
-                .project_info
-                .config
-                .datascrubbing_settings
-                .pii_config()
-                .as_ref(),
-        };
         process::normalize(
             &mut replay,
             self.geoip_lookup.as_ref(),
             self.asn_lookup.as_ref(),
-            rules,
             ctx,
         )?;
         filter::filter(&replay, ctx).reject(&replay)?;
 
         let mut replay = self.limiter.enforce_quotas(replay, ctx).await?;
 
-        process::scrub(&mut replay, rules, ctx)?;
+        process::scrub(&mut replay, ctx)?;
 
         Ok(Output::just(ReplaysOutput(replay)))
     }
