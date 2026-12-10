@@ -138,7 +138,7 @@ impl processing::Processor for ErrorsProcessor {
         process::process(&mut error, ctx)?;
 
         process::finalize(&mut error, ctx)?;
-        process::normalize(
+        let after_filter = process::normalize(
             &mut error,
             self.geoip_lookup.as_ref(),
             self.asn_lookup.as_ref(),
@@ -146,6 +146,10 @@ impl processing::Processor for ErrorsProcessor {
         )?;
 
         filter::filter(&error, ctx).reject(&error)?;
+        error.try_modify(|error, _| {
+            crate::processing::utils::event::after_filtering(after_filter, &mut error.event, ctx)
+                .map_err(Error::from)
+        })?;
 
         dynamic_sampling::apply(&mut error, ctx);
 

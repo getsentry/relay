@@ -100,7 +100,7 @@ pub fn normalize(
             Default::default(),
         )?;
         if let Some(db) = asn_lookup {
-            enrich_asn_tags(&mut replay_value.tags, ip, db);
+            enrich_asn_tags(&mut replay_value.tags, ip.lookup(), db);
         }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);

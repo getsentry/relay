@@ -12,8 +12,10 @@ use relay_base_schema::project::ProjectId;
 use relay_config::ConfigSnapshot;
 use relay_config::NormalizationLevel;
 use relay_dynamic_config::Feature;
-use relay_event_normalization::{AsnLookup, CityLookup};
-use relay_event_normalization::{ClockDriftProcessor, normalize_event_with_pii, validate_event};
+use relay_event_normalization::{AfterFiltering, AsnLookup, CityLookup};
+use relay_event_normalization::{
+    ClockDriftProcessor, normalize_event_before_filter, validate_event,
+};
 use relay_event_normalization::{
     CombinedMeasurementsConfig, EventValidationConfig, MeasurementsConfig, NormalizationConfig,
     RawUserAgentInfo, TransactionNameConfig,
@@ -22,7 +24,7 @@ use relay_event_schema::processor::{self, ProcessingState};
 use relay_event_schema::protocol::{Event, Metrics, OtelContext, RelayInfo};
 use relay_filter::FilterStatKey;
 use relay_metrics::MetricNamespace;
-use relay_pii::{ProjectPii, UserIpRetention};
+use relay_pii::ProjectPii;
 use relay_protocol::Annotated;
 use relay_protocol::Empty;
 use relay_quotas::DataCategory;
@@ -183,6 +185,30 @@ pub fn finalize<'a>(
     Ok(())
 }
 
+/// Apply destination rules before sampling the event or inheriting its user on spans.
+pub fn after_filtering(
+    pending: AfterFiltering,
+    event: &mut Annotated<Event>,
+    ctx: Context<'_>,
+) -> Result<(), ProcessingError> {
+    pending.apply(
+        event,
+        project_pii(ctx.project_info),
+        ctx.config
+            .aggregator_config_for(MetricNamespace::Spans)
+            .max_tag_value_length,
+        &ctx.global_config.options.http_span_allowed_hosts,
+    )?;
+    Ok(())
+}
+
+fn project_pii(info: &ProjectInfo) -> ProjectPii<'_> {
+    ProjectPii {
+        advanced: info.config.pii_config.as_ref(),
+        legacy: info.config.datascrubbing_settings.pii_config().as_ref(),
+    }
+}
+
 /// Performs event normalization and surrounding bookkeeping.
 pub fn normalize(
     headers: &EnvelopeHeaders,
@@ -192,38 +218,24 @@ pub fn normalize(
     ctx: Context,
     geoip_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
-) -> Result<EventFullyNormalized, ProcessingError> {
+) -> Result<(EventFullyNormalized, AfterFiltering), ProcessingError> {
     if event.value().is_empty() {
         // NOTE(iker): only processing relays create events from
         // attachments, so these events won't be normalized in
         // non-processing relays even if the config is set to run full
         // normalization.
-        return Ok(event_fully_normalized);
+        return Ok((event_fully_normalized, AfterFiltering::default()));
     }
 
-    let ip_pii_rules = ProjectPii {
-        advanced: ctx.project_info.config.pii_config.as_ref(),
-        legacy: ctx
-            .project_info
-            .config
-            .datascrubbing_settings
-            .pii_config()
-            .as_ref(),
-    };
+    let ip_pii_rules = project_pii(ctx.project_info);
     let full_normalization = match ctx.config.normalization_level() {
         NormalizationLevel::Full => true,
         NormalizationLevel::Default => {
             if ctx.config.processing_enabled() && event_fully_normalized.0 {
-                // The later PII pass skips these fields because normalization usually scrubs them.
-                if !ip_pii_rules.is_empty()
-                    && let Some(event) = event.value_mut()
-                {
+                if let Some(event) = event.value_mut() {
                     ip_pii_rules.scrub_request_env(&mut event.request)?;
-                    if let Some(user) = event.user.value_mut() {
-                        ip_pii_rules.scrub_event_user(user, UserIpRetention::ApplyRules)?;
-                    }
                 }
-                return Ok(event_fully_normalized);
+                return Ok((event_fully_normalized, AfterFiltering::default()));
             }
 
             ctx.config.processing_enabled()
@@ -245,7 +257,7 @@ pub fn normalize(
         .unwrap_or(DEFAULT_EVENT_RETENTION)
         .into();
 
-    utils::log_transaction_name_metrics(event, |event| {
+    let pending = utils::log_transaction_name_metrics(event, |event| {
         let event_validation_config = EventValidationConfig {
             received_at: Some(headers.meta().received_at()),
             max_secs_in_past: Some(retention_days * 24 * 3600),
@@ -324,17 +336,18 @@ pub fn normalize(
                 );
                 ProcessingError::InvalidTransaction
             })?;
-            normalize_event_with_pii(event, &normalization_config, ip_pii_rules)?;
+            let pending =
+                normalize_event_before_filter(event, &normalization_config, ip_pii_rules)?;
             if full_normalization && has_unprintable_fields(event) {
                 metric!(counter(RelayCounters::EventCorrupted) += 1);
             }
-            Result::<_, ProcessingError>::Ok(())
+            Result::<_, ProcessingError>::Ok(pending)
         })
     })?;
 
     event_fully_normalized.0 |= full_normalization;
 
-    Ok(event_fully_normalized)
+    Ok((event_fully_normalized, pending))
 }
 
 /// Status for applying some filters that don't drop the event.
@@ -435,11 +448,7 @@ pub fn scrub(
     }
 
     metric!(timer(RelayTimers::EventProcessingPii), {
-        ProjectPii {
-            advanced: config.pii_config.as_ref(),
-            legacy: config.datascrubbing_settings.pii_config().as_ref(),
-        }
-        .scrub_remaining_event(event)
+        project_pii(project_info).scrub_remaining_event(event)
     })?;
     Ok(())
 }

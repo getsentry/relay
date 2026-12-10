@@ -45,6 +45,8 @@
 //!
 //! ## User identity
 //!
+//! - Inbound filters read the normalized event user before user PII rules run. Embedded
+//!   spans inherit the accepted user’s scrubbed identity.
 //! - A PII pass can supply a fallback ID by hashing a concrete IP when `user.id` starts
 //!   empty with no metadata. A mask or fixed replacement cannot identify a user.
 //! - Prefer the advanced hash, even if legacy rules later remove the IP.
@@ -101,14 +103,40 @@ pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
     field.value().filter(|_| !has_modifying_remark(field))
 }
 
-/// Use the original address for enrichment, then publish only identity allowed by both
-/// the source and destination PII rules.
+/// Result of resolving an IP before inbound filtering.
+#[derive(Default)]
+pub struct ResolvedClientIp {
+    lookup: Option<IpAddr>,
+    // A transport IP admitted only for hashing must never become a filterable user field.
+    hash_only: Option<ProtocolIp>,
+}
+
+impl ResolvedClientIp {
+    /// Address eligible for City and ASN lookup.
+    pub fn lookup(&self) -> Option<IpAddr> {
+        self.lookup
+    }
+
+    /// Apply user PII after inbound filtering and before deriving span tags.
+    pub fn scrub_user(self, user: &mut Annotated<User>, rules: ProjectPii<'_>) -> ProcessingResult {
+        if let Some(ip) = self.hash_only {
+            let user = user.get_or_insert_with(User::default);
+            user.ip_address.set_value(Some(ip));
+            rules.scrub_event_user(user, HashOnly)?;
+        } else if let Some(user) = user.value_mut() {
+            rules.scrub_event_user(user, ApplyRules)?;
+        }
+        Ok(())
+    }
+}
+
+/// Enrich from the original address and retain any hash-only source for post-filter user PII.
 pub fn process_client_ip(
     event: &mut Event,
     config: &NormalizationConfig<'_>,
     rules: ProjectPii<'_>,
-) -> ProcessingResult {
-    let lookup = process_user_ip(
+) -> Result<ResolvedClientIp, ProcessingAction> {
+    let resolved = process_user_ip(
         &mut event.request,
         &mut event.user,
         ClientIpConfig {
@@ -121,15 +149,14 @@ pub fn process_client_ip(
         },
         rules,
     )?;
-    let Some(db) = config.asn_lookup else {
-        return Ok(());
-    };
-    if event.ty.value() == Some(&EventType::Transaction) {
-        enrich_transaction_asn(event, lookup, db, rules);
-    } else {
-        enrich_asn_tags(&mut event.tags, lookup, db);
+    if let Some(db) = config.asn_lookup {
+        if event.ty.value() == Some(&EventType::Transaction) {
+            enrich_transaction_asn(event, resolved.lookup, db, rules);
+        } else {
+            enrich_asn_tags(&mut event.tags, resolved.lookup, db);
+        }
     }
-    Ok(())
+    Ok(resolved)
 }
 
 /// Fill missing ASN tags from the same address used for the event's City lookup.
@@ -211,7 +238,7 @@ pub fn process_user_ip(
     user: &mut Annotated<User>,
     config: ClientIpConfig<'_>,
     rules: ProjectPii<'_>,
-) -> Result<Option<IpAddr>, ProcessingAction> {
+) -> Result<ResolvedClientIp, ProcessingAction> {
     let infer = infer_ip_setting(config.sdk);
     let transport = config.client_ip.filter(|_| {
         infer != AutoInferSetting::Never
@@ -272,9 +299,12 @@ pub fn process_user_ip(
         // The envelope IP can still supply a lookup when it cannot backfill the user.
         (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, ApplyRules),
     };
+    let (backfill, hash_only) = match ip_retention {
+        ApplyRules => (backfill, None),
+        HashOnly => (None, backfill),
+    };
     let lookup_city = || config.geoip_lookup?.lookup(lookup?);
-    let user = match user.value_mut() {
-        // Fill eligible fields on the existing user, preserving supplied or redacted geo.
+    match user.value_mut() {
         Some(user) => {
             if let Some(ip) = backfill {
                 user.ip_address.set_value(Some(ip));
@@ -282,24 +312,19 @@ pub fn process_user_ip(
             if user.geo.value().is_none() && !has_modifying_remark(&user.geo) {
                 user.geo.set_value(lookup_city());
             }
-            user
         }
-        // Create a user only when an IP or City lookup result needs to be stored.
         slot @ None => {
             let geo = lookup_city();
-            if backfill.is_none() && geo.is_none() {
-                return Ok(lookup);
+            if backfill.is_some() || geo.is_some() {
+                *slot = Some(User {
+                    ip_address: backfill.into(),
+                    geo: geo.into(),
+                    ..Default::default()
+                });
             }
-            slot.insert(User {
-                ip_address: backfill.into(),
-                geo: geo.into(),
-                ..Default::default()
-            })
         }
-    };
-
-    rules.scrub_event_user(user, ip_retention)?;
-    Ok(lookup)
+    }
+    Ok(ResolvedClientIp { lookup, hash_only })
 }
 
 /// Normalizes the user's geographical information into [`Attributes`].
@@ -609,7 +634,13 @@ mod tests {
         .unwrap()
         .into_value()
         .unwrap();
-        process_client_ip(&mut event, &NormalizationConfig::default(), rules).unwrap();
+        let resolved =
+            process_client_ip(&mut event, &NormalizationConfig::default(), rules).unwrap();
+        assert_eq!(
+            event.user.value().unwrap().email.as_str(),
+            Some("sdk@example.org")
+        );
+        resolved.scrub_user(&mut event.user, rules).unwrap();
         let user = event.user.value().unwrap();
         assert!(user.email.value().is_none());
         assert!(user.ip_address.value().is_none());

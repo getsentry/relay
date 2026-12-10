@@ -135,8 +135,8 @@ impl Processor for TransactionProcessor {
         process::prepare_data(&mut tx, &mut ctx)?;
 
         relay_log::trace!("Normalize transaction");
-        let mut tx = process::normalize(
-            tx,
+        let after_filter = process::normalize(
+            &mut tx,
             ctx,
             self.geoip_lookup.as_ref(),
             self.asn_lookup.as_ref(),
@@ -144,6 +144,7 @@ impl Processor for TransactionProcessor {
 
         relay_log::trace!("Filter transaction");
         let filters_status = process::run_inbound_filters(&tx, ctx)?;
+        process::after_filtering(&mut tx, after_filter, ctx)?;
 
         relay_log::trace!("Processing profile");
         process::process_profile(&mut tx, ctx);

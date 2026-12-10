@@ -8,6 +8,7 @@ import pytest
 from sentry_relay.consts import DataCategory
 from sentry_sdk.envelope import Envelope, Item, PayloadRef
 from .consts import Outcome
+from .test_store import make_error, make_transaction
 
 RELAY_ROOT = Path(__file__).parent.parent.parent
 
@@ -504,6 +505,38 @@ def test_generic_filters_release_condition(
     assert outcomes[0]["reason"] == "old-releases"
 
 
+def test_user_email_filter_before_pii(mini_sentry, relay):
+    config = mini_sentry.add_full_project_config(42)["config"]
+    config["piiConfig"]["applications"]["$user.email"] = ["@anything:remove"]
+    config["filterSettings"]["generic"] = {
+        "version": 1,
+        "filters": [
+            {
+                "id": "test-email",
+                "isEnabled": True,
+                "condition": {
+                    "op": "eq",
+                    "name": "event.user.email",
+                    "value": "qa@example.org",
+                },
+            }
+        ],
+    }
+    ingress = relay(mini_sentry)
+    for make_event in (make_error, make_transaction):
+        ingress.send_event(42, make_event({"user": {"email": "qa@example.org"}}))
+        outcomes = mini_sentry.get_aggregated_outcomes()
+        assert {o["reason"] for o in outcomes} == {"test-email"}
+
+        ingress.send_event(
+            42, make_event({"user": {"id": "control", "email": "keep@example.org"}})
+        )
+        item = mini_sentry.get_captured_envelope().items[0]
+        user = item.payload.json["user"]
+        assert user["id"] == "control"
+        assert user.get("email") is None
+
+
 def test_removed_remote_addr_never_reaches_user_ip_filter(
     mini_sentry, relay_with_processing, events_consumer, outcomes_consumer
 ):
@@ -515,6 +548,7 @@ def test_removed_remote_addr_never_reaches_user_ip_filter(
     config["piiConfig"]["applications"]["$request.env.REMOTE_ADDR"] = [
         "@anything:remove"
     ]
+    config["piiConfig"]["applications"]["$user.ip_address"] = ["@anything:remove"]
     config["filterSettings"]["generic"] = {
         "version": 1,
         "filters": [
