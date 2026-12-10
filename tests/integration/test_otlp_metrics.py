@@ -763,7 +763,7 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
 
 
 def test_otlp_metrics_ucum_units(mini_sentry, relay_with_processing, items_consumer):
-    """UCUM units are converted to Sentry metric units."""
+    """UCUM units are converted to Sentry metric units, and unknown units to `none`."""
     items_consumer = items_consumer()
     project_id = 42
     project_config = mini_sentry.add_full_project_config(project_id)
@@ -790,6 +790,8 @@ def test_otlp_metrics_ucum_units(mini_sentry, relay_with_processing, items_consu
         "%": "percent",
         "{request}": "none",
         "ms": "millisecond",
+        "requests": "none",
+        "m/s": "none",
     }
 
     def gauge(i, unit):

@@ -153,9 +153,11 @@ pub fn otel_to_sentry_trace_metrics<E>(
 
 /// Converts an OpenTelemetry (UCUM) unit to a Sentry [`MetricUnit`].
 ///
-/// Units without a UCUM mapping fall back to Sentry's unit names.
-fn otel_unit_to_sentry_unit(unit: &str) -> Option<MetricUnit> {
-    let unit = match unit {
+/// Units without a UCUM mapping fall back to Sentry's unit names. Everything else, including
+/// UCUM annotations like `{request}`, becomes [`MetricUnit::None`], since custom units are not
+/// supported.
+fn otel_unit_to_sentry_unit(unit: &str) -> MetricUnit {
+    match unit {
         "us" => MetricUnit::Duration(DurationUnit::MicroSecond),
         "min" => MetricUnit::Duration(DurationUnit::Minute),
         "h" => MetricUnit::Duration(DurationUnit::Hour),
@@ -178,17 +180,17 @@ fn otel_unit_to_sentry_unit(unit: &str) -> Option<MetricUnit> {
         "1" => MetricUnit::Fraction(FractionUnit::Ratio),
         "%" => MetricUnit::Fraction(FractionUnit::Percent),
 
-        // Curly braces are UCUM annotations for dimensionless counts, e.g. `{request}`.
-        unit if unit.starts_with('{') && unit.ends_with('}') => MetricUnit::None,
-        unit => return unit.parse().ok(),
-    };
-    Some(unit)
+        unit => match unit.parse() {
+            Ok(MetricUnit::Custom(_)) | Err(_) => MetricUnit::None,
+            Ok(unit) => unit,
+        },
+    }
 }
 
 /// Information shared by all data points of a metric.
 struct Metric {
     name: String,
-    unit: Option<MetricUnit>,
+    unit: MetricUnit,
     attributes: Attributes,
 }
 
@@ -235,7 +237,7 @@ impl<'a> Point<'a> {
             span_id: Annotated::empty(),
             name: Annotated::new(self.metric.name.clone()),
             ty: Annotated::new(ty),
-            unit: Annotated::from(self.metric.unit),
+            unit: Annotated::new(self.metric.unit),
             value: Annotated::new(Value::F64(value)),
             attributes: Annotated::new(attributes),
             other: Default::default(),
