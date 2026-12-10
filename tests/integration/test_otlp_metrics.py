@@ -429,8 +429,8 @@ def test_otlp_metrics_conversion(
         item(
             "http.server.duration",
             "histogram",
-            10.0,
-            492,
+            30.0,
+            454,
             {
                 "sentry.metric_unit": {"stringValue": "millisecond"},
                 "sentry._internal.bucket_counts": {
@@ -447,7 +447,6 @@ def test_otlp_metrics_conversion(
                     }
                 },
                 "sentry._internal.histogram_count": {"intValue": "3"},
-                "sentry._internal.histogram_sum": {"doubleValue": 30.0},
                 "sentry._internal.histogram_min": {"doubleValue": 5.0},
                 "sentry._internal.histogram_max": {"doubleValue": 15.0},
                 "sentry._internal.histogram_kind": {"stringValue": "explicit"},
@@ -545,7 +544,6 @@ def test_otlp_metrics_downscaled_histogram(
                 "sentry._internal.bucket_lowers": array("doubleValue", lowers),
                 "sentry._internal.bucket_uppers": array("doubleValue", uppers),
                 "sentry._internal.histogram_count": {"intValue": "41"},
-                "sentry._internal.histogram_sum": {"doubleValue": 840.75},
                 "sentry._internal.histogram_min": {"doubleValue": 0.5},
                 "sentry._internal.histogram_max": {"doubleValue": 40.5},
                 "sentry._internal.histogram_kind": {"stringValue": "explicit"},
@@ -554,7 +552,7 @@ def test_otlp_metrics_downscaled_histogram(
                 "sentry.metric_type": {"stringValue": "histogram"},
                 "sentry.metric_unit": {"stringValue": "millisecond"},
                 "sentry.origin": {"stringValue": "auto.otlp.metrics"},
-                "sentry.payload_size_bytes": {"intValue": "948"},
+                "sentry.payload_size_bytes": {"intValue": "910"},
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(
                         ts,
@@ -563,7 +561,7 @@ def test_otlp_metrics_downscaled_histogram(
                         precision="us",
                     )
                 },
-                "sentry.value": {"doubleValue": 840.75 / 41},
+                "sentry.value": {"doubleValue": 840.75},
             },
             "clientSampleRate": 1.0,
             "downsampledRetentionDays": 390,
@@ -575,7 +573,7 @@ def test_otlp_metrics_downscaled_histogram(
                     {"dataCategory": DataCategory.TRACE_METRIC, "quantity": "1"},
                     {
                         "dataCategory": DataCategory.TRACE_METRIC_BYTE,
-                        "quantity": "948",
+                        "quantity": "910",
                     },
                 ],
                 "keyId": "123",

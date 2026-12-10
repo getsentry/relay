@@ -36,7 +36,6 @@ const BUCKET_LOWERS: &str = "sentry._internal.bucket_lowers";
 const BUCKET_UPPERS: &str = "sentry._internal.bucket_uppers";
 const BUCKET_COUNTS: &str = "sentry._internal.bucket_counts";
 const HISTOGRAM_COUNT: &str = "sentry._internal.histogram_count";
-const HISTOGRAM_SUM: &str = "sentry._internal.histogram_sum";
 const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
 const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
 const HISTOGRAM_KIND: &str = "sentry._internal.histogram_kind";
@@ -496,13 +495,12 @@ impl Histogram {
 
         let mut attributes = point.attributes.clone();
         attributes.insert(HISTOGRAM_COUNT, i64::try_from(count).unwrap_or(i64::MAX));
-        if let Some(sum) = sum {
-            attributes.insert(HISTOGRAM_SUM, sum);
-        }
-        if let Some(min) = min {
+        // Without a minimum or maximum, the outer bounds of the buckets are used, they are finite.
+        let (first, last) = (buckets.first(), buckets.last());
+        if let Some(min) = min.or(first.map(|b| b.lower)) {
             attributes.insert(HISTOGRAM_MIN, min);
         }
-        if let Some(max) = max {
+        if let Some(max) = max.or(last.map(|b| b.upper)) {
             attributes.insert(HISTOGRAM_MAX, max);
         }
         attributes.insert(HISTOGRAM_KIND, kind.as_str());
@@ -511,9 +509,8 @@ impl Histogram {
         }
         attributes.insert(HISTOGRAM_MERGE_SHIFT, i64::from(shift));
 
-        // Without a sum, the mean is approximated from the bucket midpoints.
-        let value = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum())
-            / count as f64;
+        // Without a sum, the sum is approximated from the bucket midpoints.
+        let value = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum());
         if !value.is_finite() {
             return Ok(dropped);
         }
@@ -1016,7 +1013,7 @@ mod tests {
             "name": "http.server.duration",
             "type": "histogram",
             "unit": "millisecond",
-            "value": 10.0,
+            "value": 30.0,
             "attributes": {
               "sentry._internal.bucket_counts": {
                 "type": "array",
@@ -1059,10 +1056,6 @@ mod tests {
                 "type": "double",
                 "value": 5.0
               },
-              "sentry._internal.histogram_sum": {
-                "type": "double",
-                "value": 30.0
-              },
               "sentry._internal.point_id": {
                 "type": "string",
                 "value": "[point_id]"
@@ -1078,17 +1071,22 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_histogram_without_min_max() {
-        // The open-ended first and last bucket collapse onto their finite bound.
+    fn test_parse_histogram_without_min_max_sum() {
+        // The open-ended first and last bucket collapse onto their finite bound, which are the
+        // minimum and maximum. The sum is estimated from the bucket midpoints.
         let (metrics, dropped) = convert(histogram(serde_json::json!({
             "count": "3",
-            "sum": 20.0,
             "bucketCounts": ["1", "0", "2"],
             "explicitBounds": [0.0, 10.0]
         })));
 
         assert_eq!(dropped, 0);
         insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [1, 2], "lowers": [0.0, 10.0], "uppers": [0.0, 10.0]}"#);
+        let metric = metrics[0].value().unwrap();
+        assert_eq!(metric.value.value(), Some(&Value::F64(20.0)));
+        let attributes = metric.attributes.value().unwrap();
+        assert_eq!(attributes.get_value(HISTOGRAM_MIN), Some(&Value::F64(0.0)));
+        assert_eq!(attributes.get_value(HISTOGRAM_MAX), Some(&Value::F64(10.0)));
     }
 
     #[test]
@@ -1205,10 +1203,6 @@ mod tests {
           "sentry._internal.histogram_scale": {
             "type": "integer",
             "value": 0
-          },
-          "sentry._internal.histogram_sum": {
-            "type": "double",
-            "value": 6.0
           },
           "sentry._internal.point_id": {
             "type": "string",
