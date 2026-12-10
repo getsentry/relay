@@ -96,6 +96,7 @@ pub fn normalize(
                 infer_ip_address: true,
                 security_report: false,
             },
+            // Replay applies project PII rules to the whole replay event after filtering.
             Default::default(),
         )?;
         if let Some(db) = asn_lookup {
