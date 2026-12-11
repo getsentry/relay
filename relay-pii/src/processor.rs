@@ -211,12 +211,12 @@ impl<'a> PiiProcessor<'a> {
         let id_was_empty = user.id.value().is_none() && user.id.meta().is_empty();
         let before = user.ip_address.value().map(IpAddr::parsed);
         user.process_child_values(self, state)?;
-        let after = user.ip_address.value().map(IpAddr::parsed);
-
         if id_was_empty
-            && let (Some(ParsedIp::Address(_)), Some(ParsedIp::Replacement)) = (before, after)
+            && let Some(ParsedIp::Address(_)) = before
+            && let Some(ip) = user.ip_address.value()
+            && ip.parsed() == ParsedIp::Replacement
         {
-            if user.ip_address.meta().is_pseudonymized() {
+            if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
                 return Ok(true);
             }
             if user_needs_id(user) {
@@ -1746,8 +1746,34 @@ mod tests {
         let mut processor = PiiProcessor::new(config.compiled());
         process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
         let user = event.value().unwrap().user.value().unwrap();
-        assert!(user.ip_address.meta().is_pseudonymized());
+        assert!(
+            user.ip_address
+                .meta()
+                .is_fully_pseudonymized(user.ip_address.as_str().unwrap())
+        );
         assert_eq!(user.id.as_str(), None);
+    }
+
+    #[test]
+    fn test_partial_ip_hash_does_not_supply_id() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "rules": {
+                "last-octet": {
+                    "type": "pattern",
+                    "pattern": "[0-9]+$",
+                    "redaction": {"method": "hash"}
+                }
+            },
+            "applications": {"$user.ip_address": ["last-octet"]}
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"192.0.2.42"}}"#).unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        let user = event.value().unwrap().user.value().unwrap();
+        assert!(user.id.value().is_none());
+        assert!(user.ip_address.value().is_none());
     }
 
     #[test]

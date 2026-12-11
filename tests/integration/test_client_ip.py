@@ -344,6 +344,17 @@ def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
         ),
     )
 
+    # With IP storage disabled, only a hash of the entire connection IP may survive.
+    ipv6 = "2001:db8:1234:abcd::1:1234"
+    tx = transaction(None, {})
+    tx["platform"] = "javascript"
+    ingress.send_event(42, tx, headers={"X-Forwarded-For": ipv6})
+    payload = mini_sentry.get_captured_envelope().get_transaction_event()
+    expected = hmac.digest(b"", ipv6.encode(), "sha1").hex().upper()
+    assert payload["user"]["id"] == expected
+    assert payload["user"].get("ip_address") is None
+    assert payload["spans"][0]["sentry_tags"]["user"] == f"id:{expected}"
+
 
 def test_transaction_user_skips_placeholders(mini_sentry, relay):
     @dataclass(frozen=True, kw_only=True)
