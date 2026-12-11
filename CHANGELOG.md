@@ -54,6 +54,7 @@
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
 - Add dimensioned rate-limits to cache fast path. ([#6778](https://github.com/getsentry/relay/pull/6778))
 - Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
+- Store OTLP histograms in a typed trace metric value, which the store expands into the same attributes as before. ([#6847](https://github.com/getsentry/relay/pull/6847))
 - Skip sorting span attributes during trimming when all of them fit. ([#6814](https://github.com/getsentry/relay/pull/6814))
 
 ## 26.11.0
