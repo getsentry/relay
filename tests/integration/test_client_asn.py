@@ -783,10 +783,17 @@ def test_client_ip_hash_survives_relay_hops(
 def test_transaction_user_skips_placeholders(mini_sentry, relay):
     project = mini_sentry.add_basic_project_config(42)
     rules = project["config"]["piiConfig"]["applications"]
-    rules.update({"$user.ip_address": ["@ip"], "$user.email": ["@email"]})
+    rules.update(
+        {
+            "$user.ip_address": ["@ip"],
+            "$user.email": ["@email"],
+            "$user.username": ["@anything:mask"],
+        }
+    )
     ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
     for fields, expected_tag in [
         ({}, None),
+        ({"username": "alice"}, None),
         ({"email": "alice@example.org"}, None),
         ({"email": "alice@example.org", "id": "alice"}, "id:alice"),
     ]:
@@ -795,25 +802,38 @@ def test_transaction_user_skips_placeholders(mini_sentry, relay):
         ingress.send_event(42, tx)
         event = mini_sentry.get_captured_envelope().get_transaction_event()
         assert (event.get("user") or {}).get("id") == fields.get("id")
+        if "username" in fields:
+            assert event["user"]["username"] == "*****"
         if "email" in fields:
             assert event["user"]["email"] == "[email]"
         tags = event["spans"][0].get("sentry_tags") or {}
         assert tags.get("user") == expected_tag
 
 
-def test_mask_ip_hash_at_user_id(mini_sentry, relay):
+def test_transaction_user_skips_masks_and_keeps_hashes(mini_sentry, relay):
     project = mini_sentry.add_basic_project_config(42)
-    project["config"]["piiConfig"]["applications"].update(
-        {**HASH_USER_IP, "$user.id": ["@anything:mask"]}
-    )
+    # Replace the fixture's blanket email substitution so the mask sees the original email.
+    project["config"]["piiConfig"]["applications"] = {
+        **HASH_USER_IP,
+        "$user.id": ["@anything:mask"],
+        "$user.email": ["@anything:mask"],
+    }
     ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
-    for supplied, expected in [({}, IP_HASH), ({"id": IP_HASH}, "*" * len(IP_HASH))]:
+    for supplied, expected_id, expected_tag in [
+        ({}, IP_HASH, f"id:{IP_HASH}"),
+        ({"id": IP_HASH}, "*" * len(IP_HASH), None),
+        ({"id": "123", "username": "alice"}, "***", "username:alice"),
+        ({"email": "alice@example.org"}, None, None),
+    ]:
         tx = transaction(IP, {})
         tx["user"].update(supplied)
         ingress.send_event(42, tx)
         event = mini_sentry.get_captured_envelope().get_transaction_event()
-        assert event["user"]["id"] == expected
-        assert event["spans"][0]["sentry_tags"]["user"] == f"id:{expected}"
+        assert event["user"].get("id") == expected_id
+        if "email" in supplied:
+            assert event["user"]["email"] == "*" * len(supplied["email"])
+        tags = event["spans"][0]["sentry_tags"]
+        assert tags.get("user") == expected_tag
 
 
 def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
