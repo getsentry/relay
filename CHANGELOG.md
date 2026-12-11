@@ -33,6 +33,7 @@
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
 - Reject envelopes with an envelope header larger than 7 MiB or an item header larger than 10 KiB. ([#6812](https://github.com/getsentry/relay/pull/6812))
  - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
+- Reject OTLP histogram data points whose sum, minimum or maximum contradict their buckets with an `invalid_otlp_aggregates` outcome. ([#6846](https://github.com/getsentry/relay/pull/6846))
 
 **Internal**:
 
