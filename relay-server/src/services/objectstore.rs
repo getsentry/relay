@@ -321,7 +321,7 @@ impl Error {
             result = self.kind.as_str(),
             type = kind.as_str(),
             attempts = self.attempts.to_string(),
-            is_client_error = is_client_error,
+            is_client_error = is_client_error.to_string(),
         );
         if is_client_error {
             return;
