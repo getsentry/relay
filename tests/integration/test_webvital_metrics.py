@@ -121,7 +121,6 @@ def test_v1_transaction(
             "attributes": {
                 "sentry.metric_name": {"stringValue": "browser.web_vital.cls"},
                 "sentry.sdk.name": {"stringValue": "raven-node"},
-                "sentry._internal.cooccuring.unit.none": {"boolValue": True},
                 "sentry.metric_unit": {"stringValue": "none"},
                 "sentry.sdk.version": {"stringValue": "2.6.3"},
                 "sentry._internal.cooccuring.name.browser.web_vital.cls": {
@@ -135,7 +134,6 @@ def test_v1_transaction(
                 },
                 "sentry.span_id": {"stringValue": "968cff94913ebb07"},
                 "sentry.payload_size_bytes": {"intValue": "193"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
                 "sentry.platform": {"stringValue": "node"},
                 "sentry.segment.name": {"stringValue": "pageload"},
@@ -172,8 +170,6 @@ def test_v1_transaction(
                 "sentry.payload_size_bytes": {"intValue": "193"},
                 "sentry.metric_type": {"stringValue": "distribution"},
                 "sentry.platform": {"stringValue": "node"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "sentry.segment.name": {"stringValue": "pageload"},
                 "sentry.environment": {"stringValue": "production"},
             },
@@ -207,10 +203,8 @@ def test_v1_transaction(
                 },
                 "sentry.span_id": {"stringValue": "a6f029fbe0e2389a"},
                 "sentry.payload_size_bytes": {"intValue": "227"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.platform": {"stringValue": "node"},
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "sentry.segment.name": {"stringValue": "pageload"},
                 "sentry.environment": {"stringValue": "production"},
             },
@@ -241,12 +235,10 @@ def test_v1_transaction(
                 "sentry.metric_type": {"stringValue": "distribution"},
                 "sentry.span_id": {"stringValue": "968cff94913ebb07"},
                 "sentry.payload_size_bytes": {"intValue": "193"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(expect_resolution="ns")
                 },
                 "sentry.platform": {"stringValue": "node"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "sentry.segment.name": {"stringValue": "pageload"},
                 "sentry.environment": {"stringValue": "production"},
             },
@@ -274,7 +266,6 @@ def test_v1_transaction(
                 "sentry.value": {"doubleValue": 500.0},
                 "browser.name": {"stringValue": "Chrome"},
                 "sentry.metric.source": {"stringValue": "span"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.span_id": {"stringValue": "968cff94913ebb07"},
                 "sentry.payload_size_bytes": {"intValue": "194"},
                 "sentry.platform": {"stringValue": "node"},
@@ -282,7 +273,6 @@ def test_v1_transaction(
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(expect_resolution="ns")
                 },
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "sentry.segment.name": {"stringValue": "pageload"},
                 "sentry.environment": {"stringValue": "production"},
             },
@@ -300,45 +290,6 @@ def test_v1_transaction(
     items.sort(key=lambda item: item["attributes"]["sentry.metric_name"]["stringValue"])
 
     assert expected_metrics == items
-
-
-def expected_score_metric(vital, span_id, ratio, extra_attributes=None):
-    """The `browser.web_vital.<vital>.score` metric Relay emits next to the value metric."""
-    name = f"browser.web_vital.{vital}.score"
-    return {
-        "organizationId": "1",
-        "projectId": "42",
-        "traceId": "ff62a8b040f340bda5d830223def1d81",
-        "itemId": matches_any(),
-        "itemType": "TRACE_ITEM_TYPE_METRIC",
-        "timestamp": time_within_delta(),
-        "attributes": {
-            "sentry.metric_name": {"stringValue": name},
-            f"sentry._internal.cooccuring.name.{name}": {"boolValue": True},
-            "sentry.metric_type": {"stringValue": "distribution"},
-            "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
-            "sentry.metric_unit": {"stringValue": "ratio"},
-            "sentry._internal.cooccuring.unit.ratio": {"boolValue": True},
-            "sentry.value": {"doubleValue": ratio},
-            "user_agent.original": {
-                "stringValue": "RelayIntegrationTests/1.0.0 Firefox/42.0"
-            },
-            "browser.name": {"stringValue": "Firefox"},
-            "browser.version": {"stringValue": "42.0"},
-            "sentry.metric.source": {"stringValue": "span"},
-            "sentry.span_id": {"stringValue": span_id},
-            "sentry.payload_size_bytes": {"intValue": matches_any()},
-            "sentry.timestamp_precise": {
-                "intValue": time_within_delta(expect_resolution="ns")
-            },
-            **(extra_attributes or {}),
-        },
-        "clientSampleRate": 1.0,
-        "serverSampleRate": 1.0,
-        "retentionDays": 90,
-        "received": time_within_delta(),
-        "downsampledRetentionDays": 90,
-    }
 
 
 # Test v1 legacy metrics, with all values sent on spans.  Includes performance score
@@ -487,7 +438,6 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
             "timestamp": time_within_delta(),
             "attributes": {
                 "sentry.metric_name": {"stringValue": "browser.web_vital.cls"},
-                "sentry._internal.cooccuring.unit.none": {"boolValue": True},
                 "sentry.metric_unit": {"stringValue": "none"},
                 "score.cls": {"doubleValue": 0.0},
                 "sentry._internal.cooccuring.name.browser.web_vital.cls": {
@@ -501,7 +451,6 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
                 "browser.version": {"stringValue": "42.0"},
                 "score.weight.cls": {"doubleValue": 0.25},
                 "sentry.metric.source": {"stringValue": "span"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.span_id": {"stringValue": "bd429c44b67a3eb1"},
                 "sentry.payload_size_bytes": {"intValue": "214"},
                 "sentry.timestamp_precise": {
@@ -539,14 +488,12 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
                 "browser.name": {"stringValue": "Firefox"},
                 "browser.version": {"stringValue": "42.0"},
                 "sentry.metric.source": {"stringValue": "span"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.span_id": {"stringValue": "bd429c44b67a3eb1"},
                 "sentry.payload_size_bytes": {"intValue": "214"},
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(expect_resolution="ns")
                 },
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
             },
             "clientSampleRate": 1.0,
             "serverSampleRate": 1.0,
@@ -586,9 +533,7 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
                     "stringValue": "3d9428087fda4ba0936788b70a7587d0"
                 },
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "score.weight.inp": {"doubleValue": 1.0},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "sentry.segment.name": {
                     "stringValue": "/page/with/click/interaction/*/*"
                 },
@@ -630,9 +575,7 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
                 },
                 "sentry.span_id": {"stringValue": "bd429c44b67a3eb1"},
                 "sentry.payload_size_bytes": {"intValue": "214"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
             },
             "clientSampleRate": 1.0,
             "serverSampleRate": 1.0,
@@ -668,9 +611,7 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
                 },
                 "sentry.span_id": {"stringValue": "bd429c44b67a3eb1"},
                 "sentry.payload_size_bytes": {"intValue": "218"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
             },
             "clientSampleRate": 1.0,
             "serverSampleRate": 1.0,
@@ -679,34 +620,6 @@ def test_v1_spans(mini_sentry, relay_with_processing, items_consumer, spans_cons
             "downsampledRetentionDays": 90,
         },
     ]
-    # Each vital with a score also emits the score as its own `ratio` metric
-    expected_metrics.extend(
-        [
-            expected_score_metric("cls", "bd429c44b67a3eb1", ratio=0.0),
-            expected_score_metric("fcp", "bd429c44b67a3eb1", ratio=0.9999981846359844),
-            expected_score_metric("lcp", "bd429c44b67a3eb1", ratio=0.9995380458572936),
-            expected_score_metric("ttfb", "bd429c44b67a3eb1", ratio=0.0),
-            expected_score_metric(
-                "inp",
-                "cd429c44b67a3eb1",
-                ratio=0.9948129113413748,
-                extra_attributes={
-                    "sentry.replay_id": {
-                        "stringValue": "8477286c8e5148b386b71ade38374d58"
-                    },
-                    "sentry.profile_id": {
-                        "stringValue": "3d9428087fda4ba0936788b70a7587d0"
-                    },
-                    "sentry.segment.name": {
-                        "stringValue": "/page/with/click/interaction/*/*"
-                    },
-                    "sentry._meta.fields.attributes.sentry.segment.name": {
-                        "stringValue": '{"meta":{"value":{"":{"rem":[["int","s",34,37],["**/interaction/*/**","s"]],"val":"/page/with/click/interaction/jane/123"}}}}',
-                    },
-                },
-            ),
-        ]
-    )
     expected_metrics = [dict(sorted(item.items())) for item in expected_metrics]
     expected_metrics.sort(
         key=lambda item: item["attributes"]["sentry.metric_name"]["stringValue"]
@@ -854,7 +767,6 @@ def test_v2(
             "attributes": {
                 "browser.version": {"stringValue": "42.0"},
                 "sentry.metric_name": {"stringValue": "browser.web_vital.cls"},
-                "sentry._internal.cooccuring.unit.none": {"boolValue": True},
                 "sentry.metric_unit": {"stringValue": "none"},
                 "sentry._internal.cooccuring.name.browser.web_vital.cls": {
                     "boolValue": True
@@ -869,7 +781,6 @@ def test_v2(
                 },
                 "sentry.span_id": {"stringValue": "eee19b7ec3c1b175"},
                 "sentry.payload_size_bytes": {"intValue": "150"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
                 "browser.name": {"stringValue": "Firefox"},
             },
@@ -903,9 +814,7 @@ def test_v2(
                 },
                 "sentry.span_id": {"stringValue": "eee19b7ec3c1b175"},
                 "sentry.payload_size_bytes": {"intValue": "150"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "browser.name": {"stringValue": "Firefox"},
             },
             "clientSampleRate": 1.0,
@@ -942,8 +851,6 @@ def test_v2(
                     "stringValue": "3d9428087fda4ba0936788b70a7587d0"
                 },
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "browser.name": {"stringValue": "Firefox"},
             },
             "clientSampleRate": 1.0,
@@ -976,9 +883,7 @@ def test_v2(
                 },
                 "sentry.span_id": {"stringValue": "eee19b7ec3c1b175"},
                 "sentry.payload_size_bytes": {"intValue": "150"},
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
                 "sentry.metric_type": {"stringValue": "distribution"},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "browser.name": {"stringValue": "Firefox"},
             },
             "clientSampleRate": 1.0,
@@ -1012,8 +917,6 @@ def test_v2(
                 "sentry.timestamp_precise": {
                     "intValue": time_within_delta(expect_resolution="ns")
                 },
-                "sentry._internal.cooccuring.type.distribution": {"boolValue": True},
-                "sentry._internal.cooccuring.unit.millisecond": {"boolValue": True},
                 "browser.name": {"stringValue": "Firefox"},
             },
             "clientSampleRate": 1.0,

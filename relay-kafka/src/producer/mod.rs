@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use rdkafka::error::KafkaError;
 use rdkafka::message::Header;
 use rdkafka::producer::BaseRecord;
+use rdkafka_sys::RDKafkaErrorCode;
 use relay_statsd::metric;
 use sentry_arroyo::backends::ProducerError;
 use sentry_arroyo::backends::kafka::config_blob::ProducerSelector;
@@ -75,6 +77,23 @@ pub enum ClientError {
     /// because the buffer is too small.
     #[error("failed to encode protobuf because the buffer is too small")]
     ProtobufEncodingFailed,
+}
+
+#[derive(Debug, Error)]
+enum FlushError {
+    #[error(transparent)]
+    Kafka(#[from] KafkaError),
+    #[error(transparent)]
+    Task(#[from] tokio::task::JoinError),
+}
+
+impl FlushError {
+    fn is_timeout(&self) -> bool {
+        matches!(
+            self,
+            Self::Kafka(KafkaError::Flush(RDKafkaErrorCode::OperationTimedOut))
+        )
+    }
 }
 
 /// Describes the type which can be sent using kafka producer provided by this crate.
@@ -164,8 +183,14 @@ struct TopicProducer {
 }
 
 impl TopicProducer {
-    async fn wait_empty(&self) {
-        self.producer.context().inflight().wait_empty().await
+    async fn flush_for(&self, timeout: Duration) -> Result<(), FlushError> {
+        if self.producer.in_flight_count() == 0 {
+            return Ok(());
+        }
+
+        let producer = Arc::clone(&self.producer);
+        tokio::task::spawn_blocking(move || producer.flush_for(timeout)).await??;
+        Ok(())
     }
 }
 
@@ -191,11 +216,8 @@ fn reload_config(jitter: Duration) -> ReloadConfig {
         // stall produce for no benefit.
         ignore_key_ordering: true,
         jitter,
-        // A drain timeout drops the old producer during a config reload, dropping its messages
-        // without sending a delivery callback. This leaves the InflightCounter hanging.
-        //
-        // Allow one day for draining to make this unlikely. `Duration::MAX` would overflow
-        // Arroyo's deadline calculation.
+        // Give the retired producer up to a day to retry delivery before Arroyo purges its
+        // remaining messages. The replacement producer accepts new messages during this drain.
         drain_timeout: Duration::from_secs(24 * 60 * 60),
         ..ReloadConfig::default()
     }
@@ -291,14 +313,9 @@ impl Producer {
             record = record.headers(headers);
         }
 
-        // In theory the delivery callback can run before `produce_record` returns, so increment
-        // the reference counter before:
-        producer.context().inflight().increment();
-
         producer
             .produce_record(record)
-            .map_err(ClientError::SendFailed)
-            .inspect_err(|_| producer.context().inflight().decrement())?;
+            .map_err(ClientError::SendFailed)?;
 
         Ok(topic_name)
     }
@@ -374,9 +391,23 @@ impl KafkaClient {
 
     /// Await until all messages have been delivered.
     pub async fn wait_empty(&self) {
-        for producer in self.producers.values() {
-            for topic_producer in &producer.topic_producers.producers {
-                topic_producer.wait_empty().await;
+        let mut retry = true;
+        while retry {
+            retry = false;
+            for producer in self.producers.values() {
+                for topic_producer in &producer.topic_producers.producers {
+                    match topic_producer.flush_for(Duration::from_secs(1)).await {
+                        Ok(()) => {}
+                        Err(error) if error.is_timeout() => retry = true,
+                        Err(error) => {
+                            relay_log::error!(
+                                error = &error as &dyn std::error::Error,
+                                "error while flushing Kafka producers",
+                            );
+                            return;
+                        }
+                    }
+                }
             }
         }
     }
@@ -612,11 +643,11 @@ mod tests {
         client
             .send(KafkaTopic::Events, None, None, "event", b"payload")
             .unwrap();
-        assert_eq!(producer.context().inflight().get(), 1);
+        assert_eq!(producer.in_flight_count(), 1);
 
-        producer.context().inflight().wait_empty().await;
+        client.wait_empty().await;
 
-        assert_eq!(producer.context().inflight().get(), 0);
+        assert_eq!(producer.in_flight_count(), 0);
     }
 
     /// Every shard needs its own producer, since each is a separate physical

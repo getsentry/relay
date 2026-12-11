@@ -111,6 +111,7 @@ def test_spansv2_basic(
             "is_segment": True,
             "name": "some op",
             "status": "ok",
+            "retention_days": 666,  # Ensure that clients cannot overwrite trusted relay fields
             "attributes": {
                 "foo": {"value": "bar", "type": "string"},
                 "array": {"value": ["foo", "bar"], "type": "array"},

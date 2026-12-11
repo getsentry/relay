@@ -49,7 +49,7 @@ impl<E: Edition> Lookup<E> {
 
     /// Unix timestamp when the database was built.
     pub fn build_epoch(&self) -> UnixTimestamp {
-        UnixTimestamp::from_secs(self.reader.metadata.build_epoch)
+        UnixTimestamp::from_secs(self.reader.metadata().build_epoch)
     }
 
     /// Looks up an IP and decodes this edition's record.
@@ -70,7 +70,7 @@ impl<E: Edition> Lookup<E> {
 impl<E> fmt::Debug for Lookup<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Lookup")
-            .field("build_epoch", &self.reader.metadata.build_epoch)
+            .field("build_epoch", &self.reader.metadata().build_epoch)
             .finish()
     }
 }
