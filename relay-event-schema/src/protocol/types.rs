@@ -487,14 +487,6 @@ impl IpAddr {
         self.parsed
     }
 
-    /// Returns a concrete address when the field contains one.
-    pub fn address(&self) -> Option<net::IpAddr> {
-        match self.parsed {
-            ParsedIp::Address(ip) => Some(ip),
-            ParsedIp::Auto | ParsedIp::Replacement => None,
-        }
-    }
-
     /// Returns the original field text or its replacement.
     pub fn as_str(&self) -> &str {
         self.text.as_str()
