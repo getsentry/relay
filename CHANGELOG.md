@@ -55,6 +55,7 @@
 - Add dimensioned rate-limits to cache fast path. ([#6778](https://github.com/getsentry/relay/pull/6778))
 - Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
 - Skip sorting span attributes during trimming when all of them fit. ([#6814](https://github.com/getsentry/relay/pull/6814))
+- Add the `relay.otel-metrics.max-histogram-buckets` global option to limit the stored buckets of histograms converted from OTLP metrics. ([#6845](https://github.com/getsentry/relay/pull/6845))
 
 ## 26.11.0
 
