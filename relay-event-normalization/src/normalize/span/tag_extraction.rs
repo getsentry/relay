@@ -109,7 +109,9 @@ pub(crate) fn extract_span_tags_from_event(
     }
 
     let mut shared = extract_shared_tags(event, max_tag_value_size);
-    let start_type = get_event_start_type(event, &shared);
+    let start_type = (shared.mobile.as_str() == Some("true"))
+        .then(|| get_event_start_type(event))
+        .flatten();
     if let Some(user) = event.user.value() {
         // We scrub the user before deriving tags so user-specific rules apply to every copy.
         // Embedded span tags used to be scrubbed in place. Preserve their `_meta` even
@@ -146,7 +148,9 @@ pub fn extract_span_tags(
     span_allowed_hosts: &[String],
 ) {
     let shared = extract_shared_tags(event, max_tag_value_size);
-    let start_type = get_event_start_type(event, &shared);
+    let start_type = (shared.mobile.as_str() == Some("true"))
+        .then(|| get_event_start_type(event))
+        .flatten();
     extract_tags_for_spans(
         spans,
         max_tag_value_size,
@@ -165,7 +169,7 @@ fn extract_tags_for_spans(
 ) {
     // TODO: To prevent differences between metrics and payloads, we should not extract tags here
     // when they have already been extracted by a downstream relay.
-    let is_mobile = shared_tags.is_mobile();
+    let is_mobile = shared_tags.mobile.as_str() == Some("true");
 
     let ttid = timestamp_by_op(spans, "ui.load.initial_display");
     let ttfd = timestamp_by_op(spans, "ui.load.full_display");
@@ -247,10 +251,6 @@ struct SharedTags {
 }
 
 impl SharedTags {
-    fn is_mobile(&self) -> bool {
-        self.mobile.as_str() == Some("true")
-    }
-
     fn copy_into(&self, tags: &mut SentryTags) {
         let Self {
             browser_name,
@@ -469,7 +469,7 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     if let Some(os_context) = event.context::<OsContext>()
         && let Some(os_name) = os_context.name.value()
     {
-        if tags.is_mobile() {
+        if tags.mobile.as_str() == Some("true") {
             // For mabile spans, only extract os_name if app context exists.
             // This tells us if the span originated from
             // an app (as opposed to mobile browser) since we are currently focused on
@@ -1641,11 +1641,7 @@ pub fn span_op_to_category(op: &str) -> Option<&str> {
 }
 
 /// Returns the fallback start type for mobile spans without their own start type.
-fn get_event_start_type(event: &Event, shared: &SharedTags) -> Option<&'static str> {
-    if !shared.is_mobile() {
-        return None;
-    }
-
+fn get_event_start_type(event: &Event) -> Option<&'static str> {
     if event.measurement(APP_START_COLD).is_some() {
         Some("cold")
     } else if event.measurement(APP_START_WARM).is_some() {
