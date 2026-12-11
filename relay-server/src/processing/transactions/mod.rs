@@ -67,7 +67,7 @@ impl OutcomeError for Error {
 /// A processor for transactions.
 pub struct TransactionProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: Option<CityLookup>,
+    city_lookup: Option<CityLookup>,
     asn_lookup: Option<AsnLookup>,
 }
 
@@ -75,12 +75,12 @@ impl TransactionProcessor {
     /// Creates a new transaction processor.
     pub fn new(
         limiter: Arc<QuotaRateLimiter>,
-        geoip_lookup: Option<CityLookup>,
+        city_lookup: Option<CityLookup>,
         asn_lookup: Option<AsnLookup>,
     ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
             asn_lookup,
         }
     }
@@ -138,7 +138,7 @@ impl Processor for TransactionProcessor {
         let after_filter = process::normalize(
             &mut tx,
             ctx,
-            self.geoip_lookup.as_ref(),
+            self.city_lookup.as_ref(),
             self.asn_lookup.as_ref(),
         )?;
 

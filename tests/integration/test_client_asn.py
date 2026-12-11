@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-import pytest
 from sentry_sdk.envelope import Envelope
 
 from .test_replay_events import generate_replay_sdk_event
@@ -178,43 +177,13 @@ PROCESSING_PROJECTS = (
 )
 
 
-@pytest.mark.parametrize(
-    "processing_options, forwarders, projects",
-    [
-        pytest.param(
-            DB, (), PROCESSING_PROJECTS, id="processing"
-        ),  # The processor owns the database.
-        pytest.param(
-            {},
-            (),
-            (ProjectCase(id="enabled", events=(NO_ASN, SDK_NUMBER)),),
-            id="no-database",
-        ),
-        pytest.param(
-            {},
-            (DB,),
-            (ProjectCase(id="forwarder-only", events=(LOOKUP,)),),
-            id="forwarder-only",
-        ),  # The forwarder's ASN survives processing without a database.
-    ],
-)
 def test_client_asn(
-    mini_sentry,
-    relay,
-    relay_with_processing,
-    events_consumer,
-    spans_consumer,
-    processing_options,
-    forwarders,
-    projects,
+    mini_sentry, relay, relay_with_processing, events_consumer, spans_consumer
 ):
     events = events_consumer()
     spans = spans_consumer()
-    ingress = relay_with_processing(options=processing_options)
-    for options in forwarders:
-        ingress = relay(ingress, options=options)
 
-    for project_id, case in enumerate(projects, start=42):
+    def check_project(ingress, project_id, case: ProjectCase):
         project = mini_sentry.add_full_project_config(
             project_id, extra={"config": deepcopy(case.config)}
         )
@@ -266,6 +235,19 @@ def test_client_asn(
                 "eeeeeeeeeeeeeeee",
             }, (case.id, event.id)
 
+    processor = relay_with_processing(options=DB)
+    for project_id, case in enumerate(PROCESSING_PROJECTS, start=42):
+        check_project(processor, project_id, case)
+
+    # Without a database the processor can only preserve supplied ASN fields.
+    without_db = relay_with_processing()
+    check_project(
+        without_db, 98, ProjectCase(id="no-database", events=(NO_ASN, SDK_NUMBER))
+    )
+    # Use the same processor to verify that the forwarder's lookup survives.
+    forwarder = relay(without_db, options=DB)
+    check_project(forwarder, 99, ProjectCase(id="forwarder-only", events=(LOOKUP,)))
+
 
 def test_client_ip_enrichment_at_ingress(
     mini_sentry,
@@ -310,7 +292,9 @@ def test_client_ip_enrichment_at_ingress(
         # A server SDK's user or request address can differ from the SDK's transport.
         request = {"env": {"REMOTE_ADDR": server_ip}}
         for fields, ip, city, asn in [
+            # REMOTE_ADDR takes priority over the SDK's transport address.
             ({"request": request}, server_ip, "Milton", "209"),
+            # An explicit user IP takes priority over both.
             (
                 {"request": request, "user": {"ip_address": client_ip}},
                 client_ip,
@@ -329,9 +313,12 @@ def test_client_ip_enrichment_at_ingress(
             assert dict(event["tags"])[NUMBER] == asn
 
         for client, user, setting, address, city, asn in [
+            # Only opt-in lets an addressless span use the connection IP.
             (None, None, "auto", client_ip, "Linköping", 29518),
             (None, None, "never", None, None, None),
+            # A user IP supplies lookups without creating client.address.
             (None, server_ip, "never", None, "Milton", 209),
+            # An explicit client.address wins over the connection and the user IP.
             (server_ip, None, "auto", server_ip, "Milton", 209),
             (server_ip, client_ip, "never", server_ip, "Milton", 209),
         ]:
@@ -345,37 +332,58 @@ def test_client_ip_enrichment_at_ingress(
             assert attrs.get("user.geo.city", {}).get("value") == city
 
 
-@pytest.mark.parametrize(
-    "enabled,scrub_org", [(True, False), (False, False), (True, True)]
-)
-def test_replay_city_and_asn(mini_sentry, relay, enabled, scrub_org):
-    project = mini_sentry.add_full_project_config(42)
-    features = ["organizations:session-replay"]
-    if enabled:
-        features.append(ASN_FEATURE)
-    project["config"]["features"] = features
-    if scrub_org:
-        project["config"]["piiConfig"]["applications"][f"tags.'{ORG}'"] = [
-            "@anything:remove"
-        ]
+def test_replay_city_and_asn(mini_sentry, relay):
     ingress = relay(mini_sentry, options={"geoip": {**CITY_DB, **DB["geoip"]}})
-    for supplied in ({}, {NUMBER: "42"}):
-        replay = generate_replay_sdk_event(uuid4().hex)
-        replay["user"]["ip_address"] = "89.160.20.112"
-        replay["tags"].update(supplied)
-        ingress.send_replay_event(
-            42, replay, envelope_headers={"event_id": replay["event_id"]}
-        )
-        envelope = mini_sentry.get_captured_envelope()
-        item = next(i for i in envelope.items if i.type == "replay_event")
-        payload = json.loads(item.payload.bytes)
-        assert payload["user"]["geo"]["city"] == "Linköping"
-        tags = dict(payload["tags"])
-        expected_number = supplied.get(NUMBER, "29518" if enabled else None)
-        assert tags.get(NUMBER) == expected_number
-        assert (tags.get(ORG) is not None) == (
-            enabled and not supplied and not scrub_org
-        )
+    # Replay tags are strings, including an SDK-supplied ASN number.
+    sdk_number = EventCase(
+        id="sdk-number", supplied={NUMBER: "42"}, expected={NUMBER: "42"}
+    )
+    projects = (
+        ProjectCase(
+            id="enabled",
+            config={"features": [ASN_FEATURE]},
+            events=(
+                EventCase(id="lookup", expected={NUMBER: "29518", ORG: "Bredband2 AB"}),
+                sdk_number,
+            ),
+        ),  # Fill both tags only when the SDK supplied neither.
+        ProjectCase(
+            id="disabled",
+            config={"features": []},
+            events=(NO_ASN, sdk_number),
+        ),  # Turning off ASN leaves City and SDK tags intact.
+        ProjectCase(
+            id="scrub-organization",
+            config={"features": [ASN_FEATURE]},
+            applications={f"tags.'{ORG}'": ["@anything:remove"]},
+            events=(
+                EventCase(id="number-only", expected={NUMBER: "29518"}),
+                sdk_number,
+            ),
+        ),  # Replay scrubbing removes the organization after lookup.
+    )
+    for project_id, case in enumerate(projects, start=42):
+        config = mini_sentry.add_full_project_config(project_id)["config"]
+        config["features"] = ["organizations:session-replay", *case.config["features"]]
+        config["piiConfig"]["applications"].update(case.applications)
+        for event in case.events:
+            replay = generate_replay_sdk_event(uuid4().hex)
+            replay["user"]["ip_address"] = "89.160.20.112"
+            replay["tags"].update(event.supplied)
+            ingress.send_replay_event(
+                project_id, replay, envelope_headers={"event_id": replay["event_id"]}
+            )
+            envelope = mini_sentry.get_captured_envelope()
+            item = next(i for i in envelope.items if i.type == "replay_event")
+            payload = json.loads(item.payload.bytes)
+            assert payload["user"]["geo"]["city"] == "Linköping", (case.id, event.id)
+            tags = dict(payload["tags"])
+            for key in (NUMBER, ORG):
+                assert tags.get(key) == event.expected.get(key), (
+                    case.id,
+                    event.id,
+                    key,
+                )
 
 
 def test_replay_scrubs_remote_addr_before_user_backfill(mini_sentry, relay):
@@ -438,6 +446,17 @@ def test_fully_normalized_event_skips_ip_enrichment(
     assert NUMBER not in dict(event.get("tags") or [])
 
 
+@dataclass(frozen=True, kw_only=True)
+class PopCase:
+    id: str
+    platform: str
+    expected_ip: str | None
+    expected_asn: str | None
+    sdk_settings: dict[str, str] = field(default_factory=dict)
+    scrub_ip: bool = False
+    features: tuple[str, ...] = (ASN_FEATURE,)
+
+
 def test_client_ip_through_full_normalizing_pop(
     mini_sentry,
     relay,
@@ -459,32 +478,64 @@ def test_client_ip_through_full_normalizing_pop(
     ip = "89.160.20.112"
     headers = {"X-Forwarded-For": f"{ip}, 1.0.0.1"}
 
-    for project_id, (platform, sdk, store, feature, expected_ip) in enumerate(
-        [
-            ("python", {}, True, True, None),
-            ("javascript", {}, True, True, ip),
-            ("python", {"infer_ip": "auto"}, True, True, ip),
-            ("python", {"infer_ip": "never"}, True, True, None),
-            ("python", {}, False, True, None),
-            ("python", {}, True, False, None),
-        ],
-        start=42,
-    ):
+    cases = (
+        PopCase(
+            id="server-default",
+            platform="python",
+            expected_ip=None,
+            expected_asn="29518",
+        ),  # A server SDK's connection IP can supply lookups without being stored.
+        PopCase(
+            id="browser-default",
+            platform="javascript",
+            expected_ip=ip,
+            expected_asn="29518",
+        ),  # Browser SDKs infer the user IP by default.
+        PopCase(
+            id="opt-in",
+            platform="python",
+            sdk_settings={"infer_ip": "auto"},
+            expected_ip=ip,
+            expected_asn="29518",
+        ),  # Explicit opt-in enables backfill for a server SDK.
+        PopCase(
+            id="opt-out",
+            platform="python",
+            sdk_settings={"infer_ip": "never"},
+            expected_ip=None,
+            expected_asn="29518",
+        ),  # Opting out of backfill still permits City and ASN lookups.
+        PopCase(
+            id="scrub-ip",
+            platform="python",
+            scrub_ip=True,
+            expected_ip=None,
+            expected_asn="29518",
+        ),  # Disabling IP storage keeps both lookup results.
+        PopCase(
+            id="asn-disabled",
+            platform="python",
+            features=(),
+            expected_ip=None,
+            expected_asn=None,
+        ),  # The ASN flag has no effect on City.
+    )
+    for project_id, case in enumerate(cases, start=42):
         project = mini_sentry.add_full_project_config(project_id)["config"]
-        project["features"] = [ASN_FEATURE] if feature else []
-        project["datascrubbingSettings"] = {"scrubIpAddresses": not store}
+        project["features"] = list(case.features)
+        project["datascrubbingSettings"] = {"scrubIpAddresses": case.scrub_ip}
         pop.send_event(
             project_id,
-            make_error({"platform": platform, "sdk": {"settings": sdk}}),
+            make_error(
+                {"platform": case.platform, "sdk": {"settings": case.sdk_settings}}
+            ),
             headers=headers,
         )
         event, _ = events.get_event()
         user = event.get("user") or {}
-        assert user.get("ip_address") == expected_ip
-        assert (user.get("geo") or {}).get("city") == "Linköping"
-        assert dict(event.get("tags") or []).get(NUMBER) == (
-            "29518" if feature else None
-        )
+        assert user.get("ip_address") == case.expected_ip, case.id
+        assert (user.get("geo") or {}).get("city") == "Linköping", case.id
+        assert dict(event.get("tags") or []).get(NUMBER) == case.expected_asn, case.id
 
     # Once the PoP removes an explicit source, the processor must not substitute XFF.
     for project_id, selector, fields in [
@@ -509,67 +560,65 @@ def test_client_ip_through_full_normalizing_pop(
         assert dict(event.get("tags") or []).get(NUMBER) == "29518"
 
 
-@pytest.mark.parametrize(
-    "keys, case",
-    [
-        pytest.param(
-            (
-                "$user.ip_address",
-                "$span.data.'client.address'",
-                "$span.attributes.'client.address'.value",
-            ),
-            LOOKUP,
-            id="source",
-        ),  # The ASN survives removal of its source on the first hop.
-        pytest.param(
-            (
-                "tags.'client.as.number'",
-                "$span.data.'client.as.number'",
-                "contexts.trace.data.'client.as.number'",
-                "$span.attributes.'client.as.number'.value",
-            ),
-            EventCase(id="removed-sdk-number", supplied={NUMBER: 42}, expected={}),
-            id="destination",
-        ),  # The second hop leaves the removed SDK number absent.
-    ],
-)
 def test_client_asn_preserves_upstream_removal(
-    mini_sentry,
-    relay,
-    relay_with_processing,
-    events_consumer,
-    spans_consumer,
-    keys,
-    case,
+    mini_sentry, relay, relay_with_processing, events_consumer, spans_consumer
 ):
-    project = mini_sentry.add_full_project_config(42)
-    project["config"].setdefault("features", []).append(ASN_FEATURE)
-    rules = project["config"]["piiConfig"]["applications"]
-    rules.update({key: ["@anything:remove"] for key in keys})
-    supplied = case.supplied
     events = events_consumer()
     spans = spans_consumer()
     processing = relay_with_processing(options=DB)
     forwarder = relay(processing, options=DB)
     headers = {"X-Forwarded-For": "2600::1"}
-    forwarder.send_event(
-        42, make_error({"user": {"ip_address": IP}, "tags": supplied}), headers=headers
-    )
-    forwarder.send_event(42, transaction(IP, supplied), headers=headers)
-    forwarder.send_envelope(42, standalone_span(project, IP, supplied), headers=headers)
 
-    error, _ = events.get_event()
-    tags = dict(error.get("tags", []))
-    expected = case.expected
-    expected_tags = {k: str(v) for k, v in expected.items()}
-    for key in (NUMBER, ORG):
-        assert tags.get(key) == expected_tags.get(key)
-    for _ in range(3):
-        span = spans.get_span()
+    def check_project(project_id, *, keys, case: EventCase):
+        project = mini_sentry.add_full_project_config(project_id)
+        project["config"].setdefault("features", []).append(ASN_FEATURE)
+        rules = project["config"]["piiConfig"]["applications"]
+        rules.update({key: ["@anything:remove"] for key in keys})
+        error = make_error({"user": {"ip_address": IP}, "tags": case.supplied})
+        forwarder.send_event(project_id, error, headers=headers)
+        forwarder.send_event(
+            project_id, transaction(IP, case.supplied), headers=headers
+        )
+        forwarder.send_envelope(
+            project_id, standalone_span(project, IP, case.supplied), headers=headers
+        )
+
+        error, _ = events.get_event()
+        tags = dict(error.get("tags", []))
+        expected_tags = {k: str(v) for k, v in case.expected.items()}
         for key in (NUMBER, ORG):
-            assert (span["attributes"].get(key) or {}).get("value") == expected.get(
-                key
-            ), span["span_id"]
+            assert tags.get(key) == expected_tags.get(key), (case.id, key)
+        for _ in range(3):
+            span = spans.get_span()
+            for key in (NUMBER, ORG):
+                attr = span["attributes"].get(key) or {}
+                assert attr.get("value") == case.expected.get(key), (
+                    case.id,
+                    span["span_id"],
+                    key,
+                )
+
+    # Removing the source IP at ingress must preserve the ASN it supplied.
+    check_project(
+        42,
+        keys=(
+            "$user.ip_address",
+            "$span.data.'client.address'",
+            "$span.attributes.'client.address'.value",
+        ),
+        case=LOOKUP,
+    )
+    # The processor must not look up a replacement for a scrubbed SDK number.
+    check_project(
+        43,
+        keys=(
+            "tags.'client.as.number'",
+            "$span.data.'client.as.number'",
+            "contexts.trace.data.'client.as.number'",
+            "$span.attributes.'client.as.number'.value",
+        ),
+        case=EventCase(id="removed-sdk-number", supplied={NUMBER: 42}, expected={}),
+    )
 
 
 def test_client_asn_address_selection(
@@ -587,28 +636,23 @@ def test_client_asn_address_selection(
     processing = relay_with_processing(options={"geoip": {**CITY_DB, **DB["geoip"]}})
     headers = {"X-Forwarded-For": IP}
 
-    for addr, expected in [
-        (
-            "{{auto}}",
-            {NUMBER: 15169, ORG: "Google Inc."},
-        ),  # Resolve the marker from the transport IP.
-        (
-            "2600::1",
-            {NUMBER: 237, ORG: "Merit Network Inc."},
-        ),  # Prefer the supplied IPv6 address over the transport IP.
-        ("192.0.2.1", {}),  # A valid IP missing from the database yields no ASN.
-        ("example.invalid", {}),  # A hostname cannot supply an IP for lookup.
+    for addr, expected_address, expected_asn in [
+        # Resolve the marker from the connection before lookup.
+        ("{{auto}}", IP, {NUMBER: 15169, ORG: "Google Inc."}),
+        # An explicit IPv6 address overrides the forwarded IPv4 address.
+        ("2600::1", "2600::1", {NUMBER: 237, ORG: "Merit Network Inc."}),
+        ("192.0.2.1", "192.0.2.1", {}),  # Valid IP missing from the database.
+        ("example.invalid", "example.invalid", {}),  # Hostnames cannot supply an IP.
     ]:
         processing.send_envelope(
             42, standalone_span(project, addr, {}), headers=headers
         )
         attrs = spans.get_span()["attributes"]
+        assert attrs["client.address"]["value"] == expected_address
+        assert "user.geo.city" not in attrs
         assert {
             key: attrs[key]["value"] for key in attrs.keys() & {NUMBER, ORG}
-        } == expected
-        if addr == "example.invalid":
-            assert attrs["client.address"]["value"] == addr
-            assert "user.geo.city" not in attrs
+        } == expected_asn
 
     # Embedded spans inherit enrichment from the transaction's user IP.
     tx = transaction("89.160.20.112", {})
@@ -640,11 +684,14 @@ def test_client_asn_address_selection(
     tx["contexts"]["trace"]["data"] = {"client.address": "{{auto}}"}
     tx["spans"][0]["data"] = {"user.ip_address": "{{auto}}"}
     processing.send_event(42, tx, headers=headers)
-    for _ in range(2):
-        span = spans.get_span()
-        key = "client.address" if span["is_segment"] else "user.ip_address"
-        assert span["attributes"][key]["value"] == "{{auto}}"
-        assert span["attributes"][NUMBER]["value"] == 237
+    by_segment = {
+        span["is_segment"]: span["attributes"]
+        for span in (spans.get_span(), spans.get_span())
+    }
+    for is_segment, key in [(True, "client.address"), (False, "user.ip_address")]:
+        attrs = by_segment[is_segment]
+        assert attrs[key]["value"] == "{{auto}}"
+        assert attrs[NUMBER]["value"] == 237
 
     processing.send_event(
         42, make_error({"user": {"ip_address": "{{auto}}"}}), headers=headers
@@ -738,111 +785,164 @@ class HashCase:
     expected_remote: str | None
 
 
-@pytest.mark.parametrize(
-    "applications, settings, cases",
-    [
-        pytest.param(
-            HASH_AND_REMOVE_REMOTE,
-            {"scrubIpAddresses": True},
-            (
-                HashCase(
-                    id="explicit",
-                    event={"user": {"ip_address": IP}},
-                    expected_id=IP_HASH,
-                    expected_remote=None,
-                ),  # The explicit IP supplies the hash.
-                HashCase(
-                    id="removed-remote",
-                    event={"request": {"env": {"REMOTE_ADDR": IP}}},
-                    expected_id=None,
-                    expected_remote=None,
-                ),  # The removed address supplies only ASN.
-                HashCase(
-                    id="auto",
-                    event={"user": {"ip_address": "{{auto}}"}},
-                    expected_id=IP_HASH,
-                    expected_remote=None,
-                ),  # The marker hashes the transport IP.
-            ),
-            id="remove-remote",
-        ),  # Remove the request IP and disable IP storage.
-        pytest.param(
-            HASH_USER_IP,
-            {"scrubIpAddresses": False},
-            (
-                HashCase(
-                    id="retained-remote",
-                    event={"request": {"env": {"REMOTE_ADDR": IP}}},
-                    expected_id=IP_HASH,
-                    expected_remote=IP,
-                ),  # The retained address supplies the hash.
-            ),
-            id="keep-remote",
-        ),  # Keep the request IP and hash the user IP.
-    ],
-)
-def test_client_ip_hash_survives_relay_hops(
-    mini_sentry, relay, applications, settings, cases
-):
-    project = mini_sentry.add_basic_project_config(
-        42,
-        extra={
-            "config": {"features": [ASN_FEATURE], "datascrubbingSettings": settings}
-        },
-    )
-    project["config"]["piiConfig"]["applications"].update(applications)
-
+def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
     options = {**DB, "normalization": {"level": "full"}}
     upstream = relay(mini_sentry, options=options)
     ingress = relay(upstream, options=options)
 
-    def check(payload, case):
-        assert payload.get("user", {}).get("id") == case.expected_id, case.id
-        assert payload.get("user", {}).get("ip_address") is None, case.id
-        assert (payload.get("request", {}).get("env") or {}).get(
-            "REMOTE_ADDR"
-        ) == case.expected_remote, case.id
-        assert dict(payload["tags"])[NUMBER] == "15169", case.id
+    def check_project(
+        project_id, *, applications, scrub_ips, cases: tuple[HashCase, ...]
+    ):
+        config = mini_sentry.add_basic_project_config(project_id)["config"]
+        config["features"] = [ASN_FEATURE]
+        config["datascrubbingSettings"] = {"scrubIpAddresses": scrub_ips}
+        config["piiConfig"]["applications"].update(applications)
 
-    for case in cases:
-        ingress.send_event(42, case.event, headers={"X-Forwarded-For": IP})
-        check(mini_sentry.get_captured_envelope().get_event(), case)
+        for case in cases:
+            ingress.send_event(project_id, case.event, headers={"X-Forwarded-For": IP})
+            payload = mini_sentry.get_captured_envelope().get_event()
+            user = payload.get("user") or {}
+            assert user.get("id") == case.expected_id, case.id
+            assert user.get("ip_address") is None, case.id
+            env = payload.get("request", {}).get("env") or {}
+            assert env.get("REMOTE_ADDR") == case.expected_remote, case.id
+            assert dict(payload["tags"])[NUMBER] == "15169", case.id
+
+    check_project(
+        42,
+        applications=HASH_AND_REMOVE_REMOTE,
+        scrub_ips=True,
+        cases=(
+            HashCase(
+                id="explicit",
+                event={"user": {"ip_address": IP}},
+                expected_id=IP_HASH,
+                expected_remote=None,
+            ),  # The hash survives even when IP storage is disabled.
+            HashCase(
+                id="removed-remote",
+                event={"request": {"env": {"REMOTE_ADDR": IP}}},
+                expected_id=None,
+                expected_remote=None,
+            ),  # A removed request IP supplies ASN but cannot identify the user.
+            HashCase(
+                id="auto",
+                event={"user": {"ip_address": "{{auto}}"}},
+                expected_id=IP_HASH,
+                expected_remote=None,
+            ),  # The marker lets Relay hash the connection IP.
+        ),
+    )
+    check_project(
+        43,
+        applications=HASH_USER_IP,
+        scrub_ips=False,
+        cases=(
+            HashCase(
+                id="retained-remote",
+                event={"request": {"env": {"REMOTE_ADDR": IP}}},
+                expected_id=IP_HASH,
+                expected_remote=IP,
+            ),  # A retained request IP can supply the user hash.
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class UserCase:
+    id: str
+    supplied: dict[str, str]
+    expected_user: dict[str, str]
+    expected_tag: str | None
 
 
 def test_transaction_user_skips_placeholders(mini_sentry, relay):
-    project = mini_sentry.add_basic_project_config(42)
-    rules = project["config"]["piiConfig"]["applications"]
-    rules.update({"$user.ip_address": ["@ip"], "$user.email": ["@email"]})
     ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
-    for fields, expected_tag in [
-        ({}, None),
-        ({"email": "alice@example.org"}, None),
-        ({"email": "alice@example.org", "id": "alice"}, "id:alice"),
-    ]:
-        tx = transaction(IP, {})
-        tx["user"].update(fields)
-        ingress.send_event(42, tx)
-        event = mini_sentry.get_captured_envelope().get_transaction_event()
-        assert (event.get("user") or {}).get("id") == fields.get("id")
-        if "email" in fields:
-            assert event["user"]["email"] == "[email]"
-        tags = event["spans"][0].get("sentry_tags") or {}
-        assert tags.get("user") == expected_tag
 
+    def check_project(project_id, *, rules, cases: tuple[UserCase, ...]):
+        project = mini_sentry.add_basic_project_config(project_id)
+        # Replace the fixture's blanket email substitution so each project controls redaction.
+        project["config"]["piiConfig"]["applications"] = rules
 
-def test_mask_ip_hash_at_user_id(mini_sentry, relay):
-    project = mini_sentry.add_basic_project_config(42)
-    project["config"]["piiConfig"]["applications"].update(
-        {**HASH_USER_IP, "$user.id": ["@anything:mask"]}
+        for case in cases:
+            tx = transaction(IP, {})
+            tx["user"].update(case.supplied)
+            ingress.send_event(project_id, tx)
+            event = mini_sentry.get_captured_envelope().get_transaction_event()
+            user = event.get("user") or {}
+            for key in ("id", "username", "email"):
+                assert user.get(key) == case.expected_user.get(key), (case.id, key)
+            tags = event["spans"][0].get("sentry_tags") or {}
+            assert tags.get("user") == case.expected_tag, case.id
+
+    check_project(
+        42,
+        rules={
+            "$user.ip_address": ["@ip"],
+            "$user.email": ["@email"],
+            "$user.username": ["@anything:mask"],
+        },
+        cases=(
+            UserCase(
+                id="replaced-ip",
+                supplied={},
+                expected_user={},
+                expected_tag=None,
+            ),  # The fixed [ip] replacement must never become a fallback ID.
+            UserCase(
+                id="masked-username",
+                supplied={"username": "alice"},
+                expected_user={"username": "*****"},
+                expected_tag=None,
+            ),  # Keep the mask on the event but omit it from the span.
+            UserCase(
+                id="replaced-email",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "[email]"},
+                expected_tag=None,
+            ),  # A shared placeholder would collapse distinct users into one.
+            UserCase(
+                id="id-with-replaced-email",
+                supplied={"email": "alice@example.org", "id": "alice"},
+                expected_user={"email": "[email]", "id": "alice"},
+                expected_tag="id:alice",
+            ),  # Replacing the email leaves the SDK ID usable.
+        ),
     )
-    ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
-    for supplied, expected in [({}, IP_HASH), ({"id": IP_HASH}, "*" * len(IP_HASH))]:
-        tx = transaction(IP, {})
-        tx["user"].update(supplied)
-        ingress.send_event(42, tx)
-        event = mini_sentry.get_captured_envelope().get_transaction_event()
-        assert event["user"]["id"] == expected
-        assert event["spans"][0]["sentry_tags"]["user"] == f"id:{expected}"
+    check_project(
+        43,
+        rules={
+            **HASH_USER_IP,
+            "$user.id": ["@anything:mask"],
+            "$user.email": ["@anything:mask"],
+        },
+        cases=(
+            UserCase(
+                id="relay-hashed-ip",
+                supplied={},
+                expected_user={"id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),  # Relay marks the hash as pseudonymized, so it remains usable.
+            UserCase(
+                id="sdk-id-matching-hash",
+                supplied={"id": IP_HASH},
+                expected_user={"id": "*" * len(IP_HASH)},
+                expected_tag=None,
+            ),  # The same text from the SDK has no such metadata and gets masked.
+            UserCase(
+                id="masked-id-with-username",
+                supplied={"id": "123", "username": "alice"},
+                expected_user={"id": "***", "username": "alice"},
+                expected_tag="username:alice",
+            ),  # Skip the masked ID and fall back to the clean username.
+            UserCase(
+                id="masked-email",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "*" * len("alice@example.org")},
+                expected_tag=None,
+            ),  # A masked email blocks IP backfill but cannot supply a span tag.
+        ),
+    )
 
 
 def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
@@ -859,7 +959,7 @@ def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
     upstream = relay(mini_sentry, options=options)
     ingress = relay(upstream, options=options)
 
-    def check(envelope, expected_id):
+    def check(envelope, expected_id, expected_tag):
         event = next(
             item.payload.json for item in envelope.items if item.type == "transaction"
         )
@@ -870,20 +970,17 @@ def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
         assert event["contexts"]["trace"]["data"][NUMBER] == 15169
         tags = event["spans"][0].get("sentry_tags") or {}
         assert tags.get("user.ip") is None
-        assert tags.get("user") == (f"id:{expected_id}" if expected_id else None)
+        assert tags.get("user") == expected_tag
 
-    for address, expected_id in (
-        (
-            "{{auto}}",
-            None,
-        ),  # Scrubbing REMOTE_ADDR leaves the marker without an ID source.
-        (IP, IP_HASH),  # The explicit user IP supplies the hash.
+    for address, expected_id, expected_tag in (
+        ("{{auto}}", None, None),  # Scrubbing REMOTE_ADDR removes the marker's source.
+        (IP, IP_HASH, f"id:{IP_HASH}"),  # The explicit user IP supplies the hash.
     ):
         tx = transaction(address, {})
         tx["request"] = {"env": {"REMOTE_ADDR": IP}}
         tx["spans"][0]["data"] = {}
         ingress.send_event(42, tx)
-        check(mini_sentry.get_captured_envelope(), expected_id)
+        check(mini_sentry.get_captured_envelope(), expected_id, expected_tag)
 
 
 def test_remote_addr_identity_and_lookup(mini_sentry, relay):

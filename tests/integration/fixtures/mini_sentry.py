@@ -379,7 +379,12 @@ def mini_sentry(request):  # noqa
         return jsonify({"event_id": uuid.uuid4().hex})
 
     @app.route("/api/42/envelope/", methods=["POST"])
-    def store_event():
+    @app.route("/api/<int:project_id>/envelope/", methods=["POST"])
+    def store_event(project_id=42):
+        # Project 42 also accepts envelopes from tests without a project config.
+        if project_id != 42 and project_id not in sentry.project_configs:
+            raise AssertionError(f"Unknown project: {project_id}")
+
         assert (
             flask_request.headers.get("Content-Encoding", "") == "zstd"
         ), "Relay should always compress store requests"

@@ -129,7 +129,7 @@ impl From<RateLimits> for Error {
 /// A processor for Replays.
 pub struct ReplaysProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: Option<CityLookup>,
+    city_lookup: Option<CityLookup>,
     asn_lookup: Option<AsnLookup>,
 }
 
@@ -137,12 +137,12 @@ impl ReplaysProcessor {
     /// Creates a new [`Self`].
     pub fn new(
         limiter: Arc<QuotaRateLimiter>,
-        geoip_lookup: Option<CityLookup>,
+        city_lookup: Option<CityLookup>,
         asn_lookup: Option<AsnLookup>,
     ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
             asn_lookup,
         }
     }
@@ -209,7 +209,7 @@ impl processing::Processor for ReplaysProcessor {
         };
         process::normalize(
             &mut replay,
-            self.geoip_lookup.as_ref(),
+            self.city_lookup.as_ref(),
             self.asn_lookup.as_ref(),
             rules,
             ctx,
