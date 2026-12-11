@@ -267,8 +267,7 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let is_valid = |ip: &IpAddr| ip.parsed() != ParsedIp::Replacement;
-        let ip_was_valid = user.ip_address.value().is_none_or(is_valid);
+        let before = user.ip_address.value().map(IpAddr::parsed);
 
         // Recurse into the user and does PII processing on fields.
         user.process_child_values(self, state)?;
@@ -277,7 +276,7 @@ impl Processor for PiiProcessor<'_> {
             || user.username.value().is_some()
             || user.email.value().is_some();
 
-        let ip_is_still_valid = user.ip_address.value().is_none_or(is_valid);
+        let after = user.ip_address.value().map(IpAddr::parsed);
 
         // If the IP address has become invalid as part of PII processing, we move it into the user
         // ID. That ensures people can do IP hashing and still have a correct users-affected count.
@@ -288,7 +287,15 @@ impl Processor for PiiProcessor<'_> {
         // If there are any other fields set that take priority over the IP for uniquely
         // identifying a user (has_other_fields), we do not want to do anything. The value will be
         // wiped out in renormalization anyway.
-        if ip_was_valid && !has_other_fields && !ip_is_still_valid {
+        if !has_other_fields
+            && matches!(
+                (before, after),
+                (
+                    Some(ParsedIp::Address(_) | ParsedIp::Auto),
+                    Some(ParsedIp::Replacement)
+                )
+            )
+        {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
             user.ip_address.meta_mut().add_remark(Remark::new(
                 RemarkType::Removed,
