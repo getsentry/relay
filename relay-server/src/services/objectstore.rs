@@ -315,20 +315,22 @@ impl Error {
     }
 
     fn log(&self, kind: MessageKind) {
+        let is_client_error = self.kind.is_client_error();
         relay_statsd::metric!(
             counter(RelayCounters::AttachmentUpload) += self.amount,
             result = self.kind.as_str(),
             type = kind.as_str(),
             attempts = self.attempts.to_string(),
+            is_client_error = is_client_error,
         );
-        if self.kind.is_client_error() {
+        if is_client_error {
             return;
         }
         relay_log::error!(
             error = &self.kind as &dyn std::error::Error,
             amount = self.amount,
             attempts = self.attempts,
-            type = kind.as_str(),
+            tags.type = kind.as_str(),
             "failed to upload {} attachment(s) to objectstore in {} attempt(s)",
             self.amount,
             self.attempts
