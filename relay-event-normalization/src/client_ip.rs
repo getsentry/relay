@@ -47,8 +47,10 @@
 //!
 //! - Inbound filters read the normalized event user before user PII rules run. Embedded
 //!   spans inherit the accepted user’s scrubbed identity.
-//! - A PII pass can supply a fallback ID by hashing a concrete IP when `user.id` starts
-//!   empty with no metadata. A mask or fixed replacement cannot identify a user.
+//! - IP validation discards hashes. To keep affected-user counts accurate, move the hash
+//!   to `user.id` when no other identifier survives. See <https://github.com/getsentry/relay/pull/692>.
+//! - Only a hash of a concrete IP qualifies, and `user.id` must start empty with no metadata.
+//!   A mask or fixed replacement cannot identify a user.
 //! - Prefer the advanced hash, even if legacy rules later remove the IP.
 //!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
