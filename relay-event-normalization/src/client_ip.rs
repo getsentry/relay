@@ -2,9 +2,12 @@
 //!
 //! ## Span enrichment
 //!
-//! - On standalone spans, read `client.address`, then `user.ip_address`, from span attributes.
-//!   Only IP literals can supply a lookup. A hostname, socket name, or modified address blocks fallback.
-//! - Standalone spans can request the connection IP with an explicit address marker (`{{auto}}`).
+//! - Legacy standalone spans infer missing `client.address`. Span containers
+//!   require version 2 with `infer_ip: "auto"` for missing-address inference.
+//! - Explicit `{{auto}}` markers on either address request the connection IP,
+//!   even with `infer_ip: "never"`.
+//! - After inference, prefer `client.address` over `user.ip_address`. Only IP
+//!   literals qualify. A hostname, socket name, or modified address blocks fallback.
 
 use std::net::IpAddr;
 
