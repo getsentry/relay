@@ -517,11 +517,11 @@ impl Meta {
         self.remarks().iter()
     }
 
-    /// Whether scrubbing hashed this value without also masking, replacing or removing it.
-    pub fn is_pseudonymized(&self) -> bool {
-        self.iter_remarks()
-            .any(|r| r.ty == RemarkType::Pseudonymized)
-            && self.preserves_user_identity()
+    /// Whether one hash covers the entire value without other redactions.
+    pub fn is_fully_pseudonymized(&self, value: &str) -> bool {
+        self.iter_remarks().any(|remark| {
+            remark.ty == RemarkType::Pseudonymized && remark.range == Some((0, value.len()))
+        }) && self.preserves_user_identity()
     }
 
     /// Whether the scrubbing history permits using this value to identify a user.
