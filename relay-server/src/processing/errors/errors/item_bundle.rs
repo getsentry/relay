@@ -72,10 +72,20 @@ impl SentryError for ItemBundle {
 
         let event = utils::take_item::<EventItem>(items);
 
-        let item_bundle = expand_item_bundle(item_bundle.data().payload())
-            .map_err(ProcessingError::InvalidItemBundle)?;
-
         let mut attachments = attachments;
+        let item_bundle = match expand_item_bundle(item_bundle.data().payload()) {
+            Ok(expanded) => expanded,
+            // A payload without the magic was not encoded by a Sentry SDK. Keep it as a plain
+            // attachment of the envelope's event instead of dropping the event.
+            Err(ItemBundleError::InvalidMagic) if event.is_some() => {
+                let mut item_bundle = item_bundle;
+                item_bundle.set_attachment_type(AttachmentType::Attachment);
+                attachments.push(item_bundle);
+                ExpandedItemBundle::default()
+            }
+            Err(err) => return Err(ProcessingError::InvalidItemBundle(err).into()),
+        };
+
         attachments.extend(item_bundle.attachments);
 
         #[cfg_attr(not(feature = "processing"), expect(unused_mut))]
@@ -532,6 +542,37 @@ mod tests {
             expand_item_bundle(Bytes::from("xxxx")),
             Err(ItemBundleError::InvalidMagic)
         ));
+    }
+
+    #[test]
+    fn test_invalid_magic_keeps_event_and_attachment() {
+        for payload in [&b"not an item bundle"[..], b"", &[0; 16]] {
+            let mut items = create_envelope_items(Bytes::copy_from_slice(payload));
+
+            let parsed = ItemBundle::try_expand(&mut items, ctx()).unwrap().unwrap();
+
+            // The envelope's own event is kept.
+            assert!(parsed.event.to_json().unwrap().contains("hello world"));
+            assert_eq!(parsed.attachments.len(), 1);
+            assert_eq!(
+                parsed.attachments[0].attachment_type(),
+                AttachmentType::Attachment
+            );
+            assert_eq!(parsed.attachments[0].filename(), Some("item_bundle.dat"));
+            assert_eq!(parsed.attachments[0].data().payload(), payload);
+        }
+    }
+
+    #[test]
+    fn test_invalid_magic_without_event_is_rejected() {
+        let mut item_bundle = AttachmentItem::new();
+        item_bundle.set_attachment_type(AttachmentType::ItemBundle);
+        item_bundle
+            .data_mut()
+            .set_payload(ContentType::OctetStream, &b"not an item bundle"[..]);
+        let mut items = vec![item_bundle.into()];
+
+        assert!(ItemBundle::try_expand(&mut items, ctx()).is_err());
     }
 
     #[test]
