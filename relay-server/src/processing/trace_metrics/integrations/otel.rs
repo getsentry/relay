@@ -5,7 +5,7 @@ use relay_event_schema::protocol::trace_metric::container::{
     ContainerMetadata, InferIp, InferUserAgent, IngestSettings,
 };
 use relay_otel::descriptors::Decodable;
-use relay_otel::otel_metrics::MetricsData;
+use relay_otel::otel_metrics::{AggregationTemporality, Metric, MetricsData, metric};
 use relay_quotas::DataCategory;
 
 use crate::Envelope;
@@ -109,6 +109,7 @@ fn expand(
     let mut metrics = Vec::new();
     let mut total_size = 0;
     let mut dropped = 0;
+    let mut cumulative = 0;
 
     for resource_metrics in parsed.resource_metrics {
         let resource = resource_metrics.resource.as_ref();
@@ -118,7 +119,8 @@ fn expand(
                 // Every data point and exemplar copies the resource, scope and point attributes,
                 // so a small payload can expand far beyond its own size. Each trace metric is
                 // checked as soon as it is created, which stops the conversion at the limit.
-                dropped += relay_otel::otel_to_sentry_trace_metrics(
+                let is_cumulative = is_cumulative(&metric);
+                let invalid = relay_otel::otel_to_sentry_trace_metrics(
                     metric,
                     resource,
                     scope,
@@ -139,6 +141,10 @@ fn expand(
                         Ok(())
                     },
                 )?;
+                match is_cumulative {
+                    true => cumulative += invalid,
+                    false => dropped += invalid,
+                }
             }
         }
     }
@@ -153,8 +159,32 @@ fn expand(
         records.add(dropped);
         records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), dropped);
     }
+    if cumulative > 0 {
+        let cumulative = (DataCategory::TraceMetric, cumulative);
+        records.add(cumulative);
+        records.reject_err(
+            Error::Invalid(DiscardReason::CumulativeOtlpInvalid),
+            cumulative,
+        );
+    }
 
     create_intermediates(headers, metrics)
+}
+
+/// Returns `true` for metrics with cumulative temporality, which are not supported.
+///
+/// Cumulative is the default temporality of most OpenTelemetry SDKs.
+fn is_cumulative(metric: &Metric) -> bool {
+    let cumulative = AggregationTemporality::Cumulative as i32;
+    match &metric.data {
+        // Cumulative up/down counters are supported as gauges.
+        Some(metric::Data::Sum(sum)) => {
+            sum.is_monotonic && sum.aggregation_temporality == cumulative
+        }
+        Some(metric::Data::Histogram(h)) => h.aggregation_temporality == cumulative,
+        Some(metric::Data::ExponentialHistogram(h)) => h.aggregation_temporality == cumulative,
+        Some(metric::Data::Gauge(_) | metric::Data::Summary(_)) | None => false,
+    }
 }
 
 fn create_intermediates(

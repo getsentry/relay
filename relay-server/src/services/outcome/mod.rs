@@ -373,6 +373,9 @@ pub enum DiscardReason {
     /// (Relay) A trace metric that is not valid after normalization.
     InvalidTraceMetric,
 
+    /// (Relay) An OTLP metric with cumulative temporality, which is not supported.
+    CumulativeOtlpInvalid,
+
     /// (Relay) A span is not valid after normalization.
     InvalidSpan,
 
@@ -472,6 +475,7 @@ impl DiscardReason {
             DiscardReason::Profiling(reason) => reason,
             DiscardReason::InvalidLog => "invalid_log",
             DiscardReason::InvalidTraceMetric => "invalid_trace_metric",
+            DiscardReason::CumulativeOtlpInvalid => "cumulative_otlp_invalid",
             DiscardReason::InvalidSpan => "invalid_span",
             DiscardReason::InvalidFlamegraph => "invalid_flamegraph",
             DiscardReason::InvalidSpanAttachment => "invalid_span_attachment",
