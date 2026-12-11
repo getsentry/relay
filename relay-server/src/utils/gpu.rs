@@ -76,6 +76,7 @@ fn is_scope_item(item: &Item) -> bool {
             | AttachmentType::ViewHierarchy
             | AttachmentType::Flamegraph
             | AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::NvShaderDebug
             | AttachmentType::CompiledShader => false,
         },
@@ -107,7 +108,7 @@ fn is_scope_item(item: &Item) -> bool {
 /// The GPU crash dump whose presence triggers the split.
 pub fn is_gpu_dump_item(item: &Item) -> bool {
     matches!(item, Item::Attachment(attachment)
-        if attachment.attachment_type() == AttachmentType::NvGpuDump)
+        if attachment.attachment_type().is_gpu_dump())
 }
 
 /// The dump plus the debug info moved onto the GPU envelope alongside it.
@@ -115,6 +116,7 @@ pub fn is_gpu_crash_item(item: &AttachmentItem) -> bool {
     // New attachment subtypes must explicitly opt into or out of the GPU envelope.
     match item.attachment_type() {
         AttachmentType::NvGpuDump
+        | AttachmentType::NvCudaDump
         | AttachmentType::NvShaderDebug
         | AttachmentType::CompiledShader => true,
         AttachmentType::Attachment
@@ -181,12 +183,16 @@ mod tests {
         assert!(!is_scope_item(
             &attachment(AttachmentType::NvGpuDump).into()
         ));
+        assert!(!is_scope_item(
+            &attachment(AttachmentType::NvCudaDump).into()
+        ));
         assert!(!is_scope_item(&attachment(AttachmentType::Minidump).into()));
     }
 
     #[test]
     fn test_is_gpu_crash_item() {
         assert!(is_gpu_crash_item(&attachment(AttachmentType::NvGpuDump)));
+        assert!(is_gpu_crash_item(&attachment(AttachmentType::NvCudaDump)));
         assert!(is_gpu_crash_item(&attachment(
             AttachmentType::NvShaderDebug
         )));

@@ -237,6 +237,7 @@ impl UploadContext<'_> {
             // decision instead of inlining them into the envelope.
             AttachmentType::Minidump
             | AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::NvShaderDebug
             | AttachmentType::CompiledShader => &self.upload_minidumps,
             AttachmentType::AppleCrashReport
@@ -328,6 +329,9 @@ impl<'a> AttachmentStrategy for MinidumpAttachmentStrategy<'a> {
         match field.file_name() {
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_GPUDUMP_SUFFIX) => {
                 return AttachmentType::NvGpuDump;
+            }
+            Some(name) if name.ends_with(constants::ATTACHMENT_NV_CUDA_DUMP_SUFFIX) => {
+                return AttachmentType::NvCudaDump;
             }
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_DBG_SUFFIX) => {
                 return AttachmentType::NvShaderDebug;

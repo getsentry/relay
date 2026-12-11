@@ -199,7 +199,7 @@ fn take_gpu_crash(
 
     if !items
         .iter()
-        .any(|item| item.attachment_type() == AttachmentType::NvGpuDump)
+        .any(|item| item.attachment_type().is_gpu_dump())
     {
         return None;
     }
@@ -229,6 +229,7 @@ fn is_cpu_dump_item(item: &AttachmentItem) -> bool {
         | AttachmentType::ViewHierarchy
         | AttachmentType::Flamegraph
         | AttachmentType::NvGpuDump
+        | AttachmentType::NvCudaDump
         | AttachmentType::NvShaderDebug
         | AttachmentType::CompiledShader => false,
     }

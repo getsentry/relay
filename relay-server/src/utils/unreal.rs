@@ -15,8 +15,9 @@ use symbolic_unreal::{
 };
 
 use crate::constants::{
-    ATTACHMENT_CSO_SUFFIX, ATTACHMENT_NV_DBG_SUFFIX, ATTACHMENT_NV_GPUDUMP_SUFFIX,
-    ITEM_NAME_BREADCRUMBS1, ITEM_NAME_BREADCRUMBS2, ITEM_NAME_EVENT, SENTRY_CRASH_PAYLOAD_KEY,
+    ATTACHMENT_CSO_SUFFIX, ATTACHMENT_NV_CUDA_DUMP_SUFFIX, ATTACHMENT_NV_DBG_SUFFIX,
+    ATTACHMENT_NV_GPUDUMP_SUFFIX, ITEM_NAME_BREADCRUMBS1, ITEM_NAME_BREADCRUMBS2, ITEM_NAME_EVENT,
+    SENTRY_CRASH_PAYLOAD_KEY,
 };
 use crate::envelope::{AttachmentItem, AttachmentType, ContentType, EventItem, UserReportItem};
 use crate::services::processor::ProcessingError;
@@ -61,6 +62,9 @@ fn extract_items(
                 self::ITEM_NAME_BREADCRUMBS2 => (ContentType::MsgPack, AttachmentType::Breadcrumbs),
                 name if name.ends_with(self::ATTACHMENT_NV_GPUDUMP_SUFFIX) => {
                     (ContentType::OctetStream, AttachmentType::NvGpuDump)
+                }
+                name if name.ends_with(self::ATTACHMENT_NV_CUDA_DUMP_SUFFIX) => {
+                    (ContentType::OctetStream, AttachmentType::NvCudaDump)
                 }
                 name if name.ends_with(self::ATTACHMENT_NV_DBG_SUFFIX) => {
                     (ContentType::OctetStream, AttachmentType::NvShaderDebug)
