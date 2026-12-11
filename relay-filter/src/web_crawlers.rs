@@ -97,6 +97,10 @@ mod tests {
     struct TestFilterable<'a>(UserAgent<'a>);
 
     impl<'a> Filterable for TestFilterable<'a> {
+        fn datatype(&self) -> &'static str {
+            "test"
+        }
+
         fn user_agent(&self) -> UserAgent<'_> {
             self.0.clone()
         }

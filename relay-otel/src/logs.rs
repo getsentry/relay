@@ -3,7 +3,7 @@
 //! This module provides functionality to convert OpenTelemetry log records
 //! into Sentry's internal log format (`OurLog`).
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use opentelemetry_proto::tonic::common::v1::any_value::Value as OtelValue;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, InstrumentationScope};
 use opentelemetry_proto::tonic::logs::v1::LogRecord as OtelLogRecord;
@@ -13,6 +13,7 @@ use relay_conventions::attributes::{EVENT__NAME, SENTRY__ORIGIN, SENTRY__PLATFOR
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel, SpanId, Timestamp, TraceId};
 use relay_protocol::{Annotated, Object};
 
+use crate::utils::nanos_to_utc;
 use crate::{
     otel_array_to_sentry_array, otel_kvlist_to_string, otel_resource_to_platform,
     otel_scope_into_attributes, otel_value_to_attribute,
@@ -135,13 +136,6 @@ pub fn otel_to_sentry_log(
         attributes: Annotated::new(attribute_data),
         other: Object::default(),
     }
-}
-
-fn nanos_to_utc(ts: u64) -> Option<DateTime<Utc>> {
-    i64::try_from(ts)
-        .ok()
-        .filter(|&ts| ts > 0)
-        .map(DateTime::from_timestamp_nanos)
 }
 
 #[cfg(test)]
