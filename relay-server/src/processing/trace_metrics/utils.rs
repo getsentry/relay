@@ -1,6 +1,19 @@
-use relay_event_schema::protocol::{TraceMetric, attributes_memory_size, value_memory_size};
+use relay_event_schema::protocol::{
+    MetricType, TraceMetric, attributes_memory_size, value_memory_size, value_size,
+};
+use relay_protocol::{Object, Value};
 
 use crate::envelope::WithHeader;
+
+pub const HISTOGRAM_COUNT: &str = "sentry._internal.histogram_count";
+pub const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
+pub const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
+pub const HISTOGRAM_KIND: &str = "sentry._internal.histogram_kind";
+pub const HISTOGRAM_SCALE: &str = "sentry._internal.histogram_scale";
+pub const HISTOGRAM_MERGE_SHIFT: &str = "sentry._internal.histogram_merge_shift";
+pub const BUCKET_LOWERS: &str = "sentry._internal.bucket_lowers";
+pub const BUCKET_UPPERS: &str = "sentry._internal.bucket_uppers";
+pub const BUCKET_COUNTS: &str = "sentry._internal.bucket_counts";
 
 /// Returns the calculated size of a trace metric.
 ///
@@ -28,14 +41,40 @@ pub fn calculate_size(metric: &TraceMetric) -> u64 {
     let mut total_size = 0;
 
     total_size += metric.name.value().map_or(0, |s| s.len());
-    // Currently always a number (8 bytes), but could be a string for sets in the future.
-    total_size += relay_event_schema::protocol::value_size(&metric.value);
+    total_size += match (metric.ty.value(), metric.value.value()) {
+        (Some(MetricType::Histogram), Some(Value::Object(fields))) => histogram_size(fields),
+        // Currently always a number (8 bytes), but could be a string for sets in the future.
+        _ => value_size(&metric.value),
+    };
 
     if let Some(attributes) = metric.attributes.value() {
         total_size += relay_event_schema::protocol::attributes_size(attributes);
     }
 
     u64::try_from(total_size).unwrap_or(u64::MAX).max(1)
+}
+
+/// Sized as stored, fields count with their internal attribute names.
+fn histogram_size(fields: &Object<Value>) -> usize {
+    fields
+        .iter()
+        .map(|(key, value)| {
+            let key = match key.as_str() {
+                "sum" => "",
+                "count" => HISTOGRAM_COUNT,
+                "min" => HISTOGRAM_MIN,
+                "max" => HISTOGRAM_MAX,
+                "kind" => HISTOGRAM_KIND,
+                "scale" => HISTOGRAM_SCALE,
+                "merge_shift" => HISTOGRAM_MERGE_SHIFT,
+                "bucket_lowers" => BUCKET_LOWERS,
+                "bucket_uppers" => BUCKET_UPPERS,
+                "bucket_counts" => BUCKET_COUNTS,
+                key => key,
+            };
+            key.len() + value_size(value)
+        })
+        .sum()
 }
 
 /// Approximates the memory footprint of a trace metric.
@@ -45,6 +84,12 @@ pub fn calculate_memory_size(metric: &TraceMetric) -> usize {
     let mut memory_size = std::mem::size_of_val(metric);
 
     memory_size += metric.name.value().map_or(0, |s| s.len());
+    // Only histogram values allocate, numbers are inline.
+    if let (Some(MetricType::Histogram), Some(Value::Object(_))) =
+        (metric.ty.value(), metric.value.value())
+    {
+        memory_size += value_memory_size(&metric.value);
+    }
 
     if let Some(attributes) = metric.attributes.value() {
         memory_size += attributes_memory_size(attributes);
