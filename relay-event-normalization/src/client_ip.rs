@@ -278,15 +278,18 @@ pub fn process_user_ip_and_geo(
         // A modifying remark on the request, environment, or address blocks connection fallback.
         (_, Err(MarkedModified)) => (None, None, ApplyRules),
         // Look up the original request IP. Copy it to the user only if it survives request PII.
-        (_, Ok(ip)) => {
-            let survives = request
-                .value()
-                .and_then(|r| r.env.value()?.get("REMOTE_ADDR"))
-                .and_then(value_without_modifying_remark)
-                .and_then(Value::as_str)
-                .is_some();
-            (ip.address(), survives.then_some(ip), ApplyRules)
-        }
+        (_, Ok(ip)) => match ip.parsed() {
+            ParsedIp::Address(address) => {
+                let survives = request
+                    .value()
+                    .and_then(|r| r.env.value()?.get("REMOTE_ADDR"))
+                    .and_then(value_without_modifying_remark)
+                    .and_then(Value::as_str)
+                    .is_some();
+                (Some(address), survives.then_some(ip), ApplyRules)
+            }
+            ParsedIp::Auto | ParsedIp::Replacement => (None, None, ApplyRules),
+        },
 
         // An explicit user marker requests a connection backfill on any platform.
         (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => {
