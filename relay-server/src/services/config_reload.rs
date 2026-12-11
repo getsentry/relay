@@ -15,6 +15,9 @@ pub struct ConfigReloadService {
     /// Every topic's producer takes its new broker settings from here.
     #[cfg(feature = "processing")]
     kafka_client: Option<Arc<KafkaClient>>,
+    /// The Kafka config blob last handed to the producers.
+    #[cfg(feature = "processing")]
+    kafka_config_blob: Option<Vec<u8>>,
 }
 
 impl ConfigReloadService {
@@ -26,22 +29,32 @@ impl ConfigReloadService {
             config,
             #[cfg(feature = "processing")]
             kafka_client,
+            #[cfg(feature = "processing")]
+            kafka_config_blob: None,
         }
     }
 
-    /// Hands the reloaded Kafka config to producers that can swap their client.
+    /// Hands the Kafka config to producers that can swap their client, if it changed.
     #[cfg(feature = "processing")]
-    fn push_kafka_config(&self) {
+    fn push_kafka_config(&mut self) {
         let Some(client) = &self.kafka_client else {
             return;
         };
 
-        match self.config.current().kafka_config_blob() {
-            Ok(blob) => client.push_kafka_config(&blob),
-            Err(error) => relay_log::error!(
-                error = &error as &dyn std::error::Error,
-                "could not build the kafka config blob",
-            ),
+        let blob = match self.config.current().kafka_config_blob() {
+            Ok(blob) => blob,
+            Err(error) => {
+                relay_log::error!(
+                    error = error.as_ref() as &dyn std::error::Error,
+                    "could not load the kafka config blob",
+                );
+                return;
+            }
+        };
+
+        if self.kafka_config_blob.as_ref() != Some(&blob) {
+            client.push_kafka_config(&blob);
+            self.kafka_config_blob = Some(blob);
         }
     }
 
@@ -66,8 +79,7 @@ impl ConfigReloadService {
                 relay_statsd::metric!(counter(RelayCounters::ConfigReload) += 1);
                 relay_log::info!("configuration reloaded!");
                 // `reload` reports any reloadable change, so this also fires for one that
-                // left the Kafka config alone. Arroyo compares the resolved config and
-                // ignores a push that changes nothing, so a redundant one is harmless.
+                // left the Kafka config alone. Unchanged blobs are not pushed.
                 #[cfg(feature = "processing")]
                 self.push_kafka_config();
             }
@@ -80,9 +92,6 @@ impl Service for ConfigReloadService {
     type Interface = ();
 
     async fn run(mut self, mut rx: Receiver<Self::Interface>) {
-        #[cfg(not(test))]
-        let mut shutdown_handle = relay_system::Controller::shutdown_handle();
-
         let Some(interval) = self.config.current().config_reload_interval() else {
             // No interval -> nothing to do.
             return;
@@ -90,18 +99,10 @@ impl Service for ConfigReloadService {
 
         relay_log::info!("watching for configuration changes every {interval:?}");
 
-        // Other tests may set the shutdown handle and never reset it.
-        #[cfg(not(test))]
-        let shutdown = shutdown_handle.notified();
-        #[cfg(test)]
-        let shutdown = std::future::pending::<()>();
-        tokio::pin!(shutdown);
-
         loop {
             tokio::select! {
-                _ = &mut shutdown => break,
-                None = rx.recv() => break,
                 _ = tokio::time::sleep(interval) => self.handle_reload().await,
+                None = rx.recv() => break,
             }
         }
     }

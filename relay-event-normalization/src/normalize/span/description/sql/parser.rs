@@ -16,6 +16,12 @@ use crate::span::TABLE_NAME_REGEX;
 /// because not everything in SQL is an expression.
 const MAX_EXPRESSION_DEPTH: usize = 64;
 
+/// Maximum size of a SQL query in bytes.
+///
+/// Large queries can create deeply nested [`Expr`]s, which in some cases cause stack overflows
+/// inside the [`sqlparser`] library before we can safely decompose them.
+const MAX_PARSABLE_QUERY: usize = 10_000;
+
 /// Derive the SQL dialect from `db_system` (the value obtained from `span.data.system`)
 /// and try to parse the query into an AST.
 pub fn parse_query(
@@ -55,6 +61,10 @@ pub fn normalize_parsed_queries(
     db_system: Option<&str>,
     string: &str,
 ) -> Result<(String, Vec<Statement>), ()> {
+    if string.len() > MAX_PARSABLE_QUERY {
+        return Err(());
+    }
+
     let mut parsed = parse_query(db_system, string).map_err(|_| ())?;
     let _ = VisitMut::visit(&mut parsed, &mut NormalizeVisitor);
     let _ = VisitMut::visit(&mut parsed, &mut MaxDepthVisitor::new());
@@ -244,9 +254,7 @@ impl VisitorMut for NormalizeVisitor {
                 ..
             } => {
                 Self::simplify_table_alias(alias);
-                if let Some(ident) = with_offset_alias {
-                    Self::scrub_name(ident);
-                }
+                with_offset_alias.as_mut().map(Self::scrub_name);
             }
             TableFactor::NestedJoin { alias, .. } => {
                 Self::simplify_table_alias(alias);
@@ -283,11 +291,17 @@ impl VisitorMut for NormalizeVisitor {
             } => {
                 Self::scrub_name(name);
                 for ExprWithAlias { expr: _, alias } in columns {
-                    if let Some(alias) = alias {
-                        Self::scrub_name(alias);
-                    }
+                    alias.as_mut().map(Self::scrub_name);
                 }
                 Self::simplify_table_alias(alias);
+            }
+            TableFactor::UnpivotExpr {
+                expression: _, // Visited separately by the derived visitor.
+                value_alias,
+                attribute_alias,
+            } => {
+                Self::scrub_name(value_alias);
+                attribute_alias.as_mut().map(Self::scrub_name);
             }
             // Not altering the following directly, might revisit later:
             TableFactor::OpenJsonTable { .. } => {}
@@ -303,7 +317,10 @@ impl VisitorMut for NormalizeVisitor {
             // Simple values like numbers and strings are replaced by a placeholder:
             Expr::Value(x) => *x = Self::placeholder(),
             // `IN (val1, val2, val3)` is replaced by `IN (%s)`.
-            Expr::InList { list, .. } => *list = vec![Expr::Value(Self::placeholder())],
+            Expr::In {
+                target: InTarget::List(list),
+                ..
+            } => *list = vec![Expr::Value(Self::placeholder())],
             // `"table"."col"` is replaced by `col`.
             Expr::CompoundIdentifier(parts) => {
                 Self::simplify_compound_identifier(parts);
@@ -432,7 +449,10 @@ impl VisitorMut for NormalizeVisitor {
             }
             Statement::Savepoint { name } => Self::erase_name(name),
             Statement::ReleaseSavepoint { name } => Self::erase_name(name),
-            Statement::Declare { stmts } => {
+            Statement::Declare {
+                stmts,
+                separator: _,
+            } => {
                 for Declare {
                     names, for_query, ..
                 } in stmts
@@ -470,9 +490,7 @@ impl VisitorMut for NormalizeVisitor {
                             not_valid: _,
                         } => match constraint {
                             TableConstraint::Unique(UniqueConstraint { name, .. }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
                             }
                             TableConstraint::ForeignKey(ForeignKeyConstraint {
                                 name,
@@ -480,9 +498,7 @@ impl VisitorMut for NormalizeVisitor {
                                 referred_columns,
                                 ..
                             }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
                                 for column in columns {
                                     Self::scrub_name(column);
                                 }
@@ -491,34 +507,24 @@ impl VisitorMut for NormalizeVisitor {
                                 }
                             }
                             TableConstraint::Check(CheckConstraint { name, .. }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
                             }
                             TableConstraint::Index(IndexConstraint { name, .. }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
                             }
                             TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                                 opt_index_name,
                                 ..
                             }) => {
-                                if let Some(name) = opt_index_name {
-                                    Self::scrub_name(name);
-                                }
+                                opt_index_name.as_mut().map(Self::scrub_name);
                             }
                             TableConstraint::PrimaryKey(PrimaryKeyConstraint {
                                 name,
                                 index_name,
                                 ..
                             }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
-                                if let Some(name) = index_name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
+                                index_name.as_mut().map(Self::scrub_name);
                             }
                             TableConstraint::PrimaryKeyUsingIndex(ConstraintUsingIndex {
                                 name,
@@ -530,10 +536,30 @@ impl VisitorMut for NormalizeVisitor {
                                 index_name,
                                 characteristics: _,
                             }) => {
-                                if let Some(name) = name {
-                                    Self::scrub_name(name);
-                                }
+                                name.as_mut().map(Self::scrub_name);
                                 Self::scrub_name(index_name);
+                            }
+                            TableConstraint::Exclude(ExcludeConstraint {
+                                name,
+                                index_method,
+                                elements,
+                                include,
+                                where_clause: _, // Already visited by the derived visitor.
+                                characteristics: _,
+                            }) => {
+                                name.as_mut().map(Self::scrub_name);
+                                index_method.as_mut().map(Self::scrub_name);
+                                for element in elements {
+                                    // The column expression was already visited, but the operator
+                                    // class is not annotated with `visit_relation`.
+                                    if let Some(operator_class) = &mut element.column.operator_class
+                                    {
+                                        Self::simplify_object_name(&mut operator_class.0);
+                                    }
+                                }
+                                for column in include {
+                                    Self::scrub_name(column);
+                                }
                             }
                         },
                         AlterTableOperation::AddColumn { column_def, .. } => {
@@ -579,11 +605,15 @@ impl VisitorMut for NormalizeVisitor {
                 "%s".clone_into(path);
             }
             Statement::Call(_) => {}
-            Statement::Copy { source, values, .. } => {
+            Statement::Copy {
+                source, payload, ..
+            } => {
                 if let CopySource::Table { columns, .. } = source {
                     Self::simplify_compound_identifier(columns);
                 }
-                *values = vec![Some("..".into())];
+                if let Some(payload) = payload {
+                    "..\n".clone_into(&mut payload.data);
+                }
             }
             Statement::CopyIntoSnowflake {
                 files,
@@ -735,9 +765,7 @@ impl VisitorMut for NormalizeVisitor {
                         lock_type: _,
                     } = table;
                     Self::scrub_name(table);
-                    if let Some(alias) = alias {
-                        Self::scrub_name(alias);
-                    }
+                    alias.as_mut().map(Self::scrub_name);
                 }
             }
             Statement::UnlockTables => {}
@@ -852,6 +880,22 @@ impl Dialect for DialectWithParameters {
         self.0.supports_group_by_expr()
     }
 
+    fn supports_unpivot_expr(&self) -> bool {
+        self.0.supports_unpivot_expr()
+    }
+
+    fn supports_exclude_constraint(&self) -> bool {
+        self.0.supports_exclude_constraint()
+    }
+
+    fn supports_in_table_expression(&self) -> bool {
+        self.0.supports_in_table_expression()
+    }
+
+    fn supports_copy_from_stdin_data(&self) -> bool {
+        self.0.supports_copy_from_stdin_data()
+    }
+
     fn parse_prefix(
         &self,
         parser: &mut sqlparser::parser::Parser,
@@ -896,6 +940,37 @@ mod tests {
             normalize_parsed_queries(None, query).unwrap().0,
             "SELECT .. + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s + %s"
         );
+    }
+
+    /// Builds `SELECT 1+1+1...` of exactly `len` bytes, the deepest AST per byte of input.
+    fn deep_expression(len: usize) -> String {
+        let mut query = "SELECT 1".to_owned();
+        while query.len() < len {
+            query += "+1";
+        }
+        query.truncate(len);
+        query
+    }
+
+    #[test]
+    fn parse_at_size_limit() {
+        let query = deep_expression(MAX_PARSABLE_QUERY);
+        assert!(normalize_parsed_queries(None, &query).is_ok());
+    }
+
+    #[test]
+    fn parse_above_size_limit() {
+        let query = deep_expression(MAX_PARSABLE_QUERY + 1);
+        assert!(normalize_parsed_queries(None, &query).is_err());
+    }
+
+    /// A truncated description fails to parse, so the half-built AST is dropped recursively.
+    #[test]
+    fn parse_truncated_expression_at_size_limit() {
+        let mut query = deep_expression(MAX_PARSABLE_QUERY - 3);
+        query += "+..";
+        assert_eq!(query.len(), MAX_PARSABLE_QUERY);
+        assert!(normalize_parsed_queries(None, &query).is_err());
     }
 
     #[test]

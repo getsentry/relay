@@ -55,7 +55,7 @@ impl<E: Edition> Lookup<E> {
     /// Unix timestamp when the database was built.
     pub fn build_epoch(&self) -> Option<UnixTimestamp> {
         Some(UnixTimestamp::from_secs(
-            self.reader.as_ref()?.metadata.build_epoch,
+            self.reader.as_ref()?.metadata().build_epoch,
         ))
     }
 

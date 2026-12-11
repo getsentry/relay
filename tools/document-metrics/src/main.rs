@@ -105,7 +105,7 @@ fn parse_variant_parts(attrs: &[syn::Attribute]) -> Result<(String, Vec<String>)
 /// Returns the final type name from a path in format `path::to::Type`.
 fn get_path_type(mut path: syn::Path) -> Option<syn::Ident> {
     let last_segment = path.segments.pop()?;
-    Some(last_segment.into_value().ident)
+    Some(last_segment.ident)
 }
 
 /// Returns the variant name and string value of a match arm in format `Type::Variant => "value"`.
@@ -126,7 +126,7 @@ fn get_match_pair(arm: syn::Arm) -> Option<(syn::Ident, String)> {
 
 /// Returns the metric type of a trait implementation.
 fn get_metric_type(imp: &mut syn::ItemImpl) -> Option<MetricType> {
-    let (_, path, _) = imp.trait_.take()?;
+    let (path, _) = imp.trait_.take()?;
     let trait_name = get_path_type(path)?;
 
     if trait_name == "TimerMetric" {
