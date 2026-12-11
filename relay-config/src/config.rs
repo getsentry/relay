@@ -263,8 +263,6 @@ pub struct OverridableConfig {
     pub public_key: Option<String>,
     /// Outcome source
     pub outcome_source: Option<String>,
-    /// shutdown timeout
-    pub shutdown_timeout: Option<String>,
     /// Server name reported in the Sentry SDK.
     pub server_name: Option<String>,
 }
@@ -657,6 +655,10 @@ pub struct Limits {
     pub max_expanded_trace_metric_operations: usize,
     /// The maximum size in bytes of spans that can result from a span expansion.
     pub max_expanded_span_bytes: ByteSize,
+    /// The maximum total number of bytes that can result from a log expansion.
+    pub max_expanded_logs_size: ByteSize,
+    /// The maximum total number of bytes that can result from a trace metric expansion.
+    pub max_expanded_trace_metrics_size: ByteSize,
     /// The maximum payload size for a span.
     pub max_span_size: ByteSize,
     /// The maximum amount of standalone transaction spans per envelope.
@@ -697,13 +699,21 @@ pub struct Limits {
     /// The maximum number of seconds a query is allowed to take across retries. Individual requests
     /// have lower timeouts. Defaults to 30 seconds.
     pub query_timeout: u64,
-    /// The maximum number of seconds to wait for pending envelopes after receiving a shutdown
-    /// signal.
-    pub shutdown_timeout: u64,
     /// Server keep-alive timeout in seconds.
     ///
     /// By default, keep-alive is set to 5 seconds.
     pub keepalive_timeout: u64,
+    /// How long Relay waits for a request on an HTTP/1.1 connection, in seconds.
+    ///
+    /// Relay closes the connection if the request headers don't arrive in time. This also
+    /// applies to idle connections waiting for their next request.
+    ///
+    /// Behind a proxy like nginx, set this higher than the proxy's keep-alive timeout.
+    /// Otherwise Relay can close a connection just as the proxy sends a request on it,
+    /// and the client gets an error.
+    ///
+    /// Defaults to 5 seconds.
+    pub header_read_timeout: u64,
     /// Server idle timeout in seconds.
     ///
     /// The idle timeout limits the amount of time a connection is kept open without activity.
@@ -753,6 +763,8 @@ impl Default for Limits {
             max_expanded_span_operations: 3_000_000,
             max_expanded_trace_metric_operations: 3_000_000,
             max_expanded_span_bytes: ByteSize::mebibytes(20),
+            max_expanded_logs_size: ByteSize::mebibytes(100),
+            max_expanded_trace_metrics_size: ByteSize::mebibytes(100),
             max_span_size: ByteSize::mebibytes(10),
             max_standalone_span_count: 25,
             max_container_size: ByteSize::mebibytes(12),
@@ -763,8 +775,8 @@ impl Default for Limits {
             max_thread_count: num_cpus::get(),
             max_pool_concurrency: 1,
             query_timeout: 30,
-            shutdown_timeout: 10,
             keepalive_timeout: 5,
+            header_read_timeout: 5,
             idle_timeout: None,
             max_connections: None,
             tcp_listen_backlog: 1024,
@@ -1207,6 +1219,20 @@ pub struct Processing {
     /// at once. Keep it well below how often the Kafka config is expected to change. Tests set
     /// this to `0` to observe a swap without waiting.
     pub reloading_producer_jitter_secs: u64,
+    /// The shared Kafka config blob, as the JSON values file of the `ops-kafka` sentry-options
+    /// namespace. Usually set to `${file:/path/to/values.json}`.
+    ///
+    /// The blob is read from `options.config_blob`. When set, Kafka producers take their
+    /// clusters and client settings from it instead of from `kafka_config` and
+    /// `secondary_kafka_configs`. Topic names still come from `topics`. Like any other file
+    /// reference, it is re-read on every `relay.config_reload_interval`.
+    ///
+    /// The file follows the [sentry-options values format], and `config_blob` is Arroyo's
+    /// [`ConfigBlob`].
+    ///
+    /// [sentry-options values format]: https://github.com/getsentry/sentry-options/blob/b40ee5e1d5f904ce1bd0455ab58314b71c6899d2/docs/architecture.md#values--targets
+    /// [`ConfigBlob`]: https://github.com/getsentry/arroyo/blob/50d308f3bab13fbcf1583a414d3c6585e3b06887/rust-arroyo/src/backends/kafka/config_blob.rs#L38
+    pub kafka_config_blob: Option<String>,
     /// Redis hosts to connect to for storing state for rate limits.
     pub redis: Option<RedisConfigs>,
     /// Maximum chunk size of attachments for Kafka.
@@ -1251,6 +1277,7 @@ impl Default for Processing {
             topics: TopicAssignments::default(),
             kafka_validate_topics: false,
             reloading_producer_jitter_secs: 60,
+            kafka_config_blob: None,
             redis: None,
             attachment_chunk_size: ByteSize::mebibytes(1),
             projectconfig_cache_prefix: "relayconfig".to_owned(),
@@ -1260,6 +1287,18 @@ impl Default for Processing {
             objectstore: ObjectstoreServiceConfig::default(),
         }
     }
+}
+
+/// Extracts the Kafka config blob out of a sentry-options values file.
+///
+/// The file looks like `{"options": {"config_blob": {...}}}`.
+fn extract_kafka_config_blob(values: &str) -> anyhow::Result<Vec<u8>> {
+    let values: serde_json::Value =
+        serde_json::from_str(values).context("kafka_config_blob is not valid JSON")?;
+    let blob = values
+        .pointer("/options/config_blob")
+        .context("kafka_config_blob has no options.config_blob")?;
+    Ok(serde_json::to_vec(blob)?)
 }
 
 /// Picks a cluster name for the default `kafka_config` that no secondary config uses.
@@ -1846,12 +1885,6 @@ impl ConfigInner {
             self.values.outcomes.source = overrides.outcome_source.clone();
         }
 
-        if let Some(shutdown_timeout) = &overrides.shutdown_timeout
-            && let Ok(shutdown_timeout) = shutdown_timeout.parse::<u64>()
-        {
-            self.values.limits.shutdown_timeout = shutdown_timeout;
-        }
-
         if let Some(server_name) = overrides.server_name.clone() {
             self.values.sentry.server_name = Some(server_name.into());
         }
@@ -1938,11 +1971,14 @@ impl ConfigInner {
         if self.values.processing.kafka_config != other.values.processing.kafka_config
             || self.values.processing.secondary_kafka_configs
                 != other.values.processing.secondary_kafka_configs
+            || self.values.processing.kafka_config_blob != other.values.processing.kafka_config_blob
         {
             relay_log::debug!("updating kafka config");
             self.values.processing.kafka_config = other.values.processing.kafka_config.clone();
             self.values.processing.secondary_kafka_configs =
                 other.values.processing.secondary_kafka_configs.clone();
+            self.values.processing.kafka_config_blob =
+                other.values.processing.kafka_config_blob.clone();
             changed = true;
         }
 
@@ -2660,9 +2696,19 @@ impl ConfigSnapshot {
             .max_expanded_trace_metric_operations
     }
 
-    /// Returns the maximum number of spans than can be generated from a span expansion.
+    /// Returns the maximum number of bytes than can be generated from a span expansion.
     pub fn max_expanded_span_bytes(&self) -> ByteSize {
         self.inner.values.limits.max_expanded_span_bytes
+    }
+
+    /// Returns the maximum number of bytes that can be generated from a log expansion.
+    pub fn max_expanded_logs_size(&self) -> ByteSize {
+        self.inner.values.limits.max_expanded_logs_size
+    }
+
+    /// Returns the maximum number of bytes that can be generated from a trace metric expansion.
+    pub fn max_expanded_trace_metrics_size(&self) -> ByteSize {
+        self.inner.values.limits.max_expanded_trace_metrics_size
     }
 
     /// Returns the maximum payload size of a span in bytes.
@@ -2782,17 +2828,18 @@ impl ConfigSnapshot {
         Duration::from_secs(self.inner.values.limits.query_timeout)
     }
 
-    /// The maximum number of seconds to wait for pending envelopes after receiving a shutdown
-    /// signal.
-    pub fn shutdown_timeout(&self) -> Duration {
-        Duration::from_secs(self.inner.values.limits.shutdown_timeout)
-    }
-
     /// Returns the server keep-alive timeout in seconds.
     ///
     /// By default keep alive is set to a 5 seconds.
     pub fn keepalive_timeout(&self) -> Duration {
         Duration::from_secs(self.inner.values.limits.keepalive_timeout)
+    }
+
+    /// Returns how long Relay waits for a request on an HTTP/1.1 connection.
+    ///
+    /// This also limits how long idle connections stay open.
+    pub fn header_read_timeout(&self) -> Duration {
+        Duration::from_secs(self.inner.values.limits.header_read_timeout)
     }
 
     /// Returns the server idle timeout in seconds.
@@ -2892,15 +2939,20 @@ impl ConfigSnapshot {
         Duration::from_secs(self.inner.values.processing.reloading_producer_jitter_secs)
     }
 
-    /// Builds the Kafka config blob describing every configured topic.
+    /// Returns the Kafka config blob describing every topic Relay produces to.
     ///
-    /// # This is a stand-in
-    ///
-    /// The blob is meant to be opaque to Relay: one is published per region covering every
-    /// cluster and topic, and Relay passes the bytes to Arroyo without interpreting them. That
-    /// delivery channel does not yet exist, so this builds a blob out of Relay's own
-    /// `kafka_config`, `secondary_kafka_configs` and `topics` instead.
-    pub fn kafka_config_blob(&self) -> Result<Vec<u8>, KafkaConfigError> {
+    /// Uses the shared blob from `processing.kafka_config_blob` if set. The blob is opaque to
+    /// Relay and passed to Arroyo as-is. Otherwise, a blob is built from Relay's own
+    /// `kafka_config`, `secondary_kafka_configs` and `topics`.
+    pub fn kafka_config_blob(&self) -> anyhow::Result<Vec<u8>> {
+        match &self.inner.values.processing.kafka_config_blob {
+            Some(values) => extract_kafka_config_blob(values),
+            None => Ok(self.generate_kafka_config_blob()?),
+        }
+    }
+
+    /// Builds a Kafka config blob out of Relay's own Kafka config.
+    fn generate_kafka_config_blob(&self) -> Result<Vec<u8>, KafkaConfigError> {
         // Sorted throughout, so an unchanged config always serializes to the same bytes and the
         // caller can skip pushing by comparing them.
         let mut clusters = BTreeMap::new();
@@ -3383,9 +3435,57 @@ processing:
         );
 
         assert!(matches!(
-            config.current().kafka_config_blob(),
+            config.current().generate_kafka_config_blob(),
             Err(KafkaConfigError::AmbiguousTopic(topic)) if topic == "outcomes-topic"
         ));
+    }
+
+    /// With a shared blob, Relay's own Kafka config is ignored.
+    #[cfg(feature = "processing")]
+    #[test]
+    fn test_kafka_config_blob_from_file() {
+        use sentry_arroyo::backends::kafka::config_blob::{ConfigBlob, ProducerSelector};
+
+        let dir = tempfile::tempdir().unwrap();
+        let blob_path = dir.path().join("values.json");
+        fs::write(
+            &blob_path,
+            r#"{"options": {"config_blob": {
+                "clusters": {"events": {"config": {"bootstrap.servers": "shared:9092"}}},
+                "topics": {"events-topic": {"physical_topics": [{"cluster": "events"}]}}
+            }}}"#,
+        )
+        .unwrap();
+
+        let config = processing_config(&format!(
+            r#"
+processing:
+  enabled: true
+  kafka_config_blob: "${{file:{}}}"
+  kafka_config:
+    - {{name: "bootstrap.servers", value: "own:9092"}}
+  topics:
+    ingest-events: "events-topic"
+"#,
+            blob_path.display()
+        ));
+
+        let blob = config.current().kafka_config_blob().unwrap();
+        let resolved = ConfigBlob::parse(&blob)
+            .unwrap()
+            .producer_config(&ProducerSelector::new("events-topic", "relay"))
+            .unwrap();
+        assert_eq!(
+            resolved
+                .config
+                .get_config_value("bootstrap.servers")
+                .unwrap(),
+            "shared:9092"
+        );
+
+        fs::write(&blob_path, r#"{"options": {}}"#).unwrap();
+        config.reload().unwrap();
+        assert!(config.current().kafka_config_blob().is_err());
     }
 
     /// Broker settings reload; topic assignments do not, since producers hold theirs from

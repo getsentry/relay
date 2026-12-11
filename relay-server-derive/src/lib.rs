@@ -311,7 +311,7 @@ mod tests {
                     let syn::Item::Impl(item) = item else {
                         return None;
                     };
-                    let (_, implemented, _) = item.trait_.as_ref()?;
+                    let (implemented, _) = item.trait_.as_ref()?;
                     implemented.is_ident(trait_name).then(|| {
                         let ty = &item.self_ty;
                         quote!(#ty).to_string()
