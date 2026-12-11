@@ -6,7 +6,7 @@
 use std::f64::consts::SQRT_2;
 
 use relay_conventions::attributes::HTTP__RESPONSE__STATUS_CODE;
-use relay_event_schema::protocol::{Event, ResponseContext, Span, TraceContext, User};
+use relay_event_schema::protocol::{Event, ParsedIp, ResponseContext, Span, TraceContext, User};
 use relay_protocol::{Annotated, Value};
 
 /// Used to decide when to extract mobile-specific tags.
@@ -117,7 +117,7 @@ pub fn get_event_user_tag(user: &User) -> Option<String> {
         identity(&user.username).map(|name| name.as_str()),
         identity(&user.email).map(String::as_str),
         crate::client_ip::value_without_modifying_remark(&user.ip_address)
-            .filter(|ip| ip.address().is_some())
+            .filter(|ip| matches!(ip.parsed(), ParsedIp::Address(_)))
             .map(|ip| ip.as_str()),
     )
 }

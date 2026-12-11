@@ -208,18 +208,13 @@ impl<'a> PiiProcessor<'a> {
         user: &mut User,
         state: &ProcessingState<'_>,
     ) -> Result<bool, ProcessingAction> {
-        let can_replace = user.id.value().is_none()
-            && user.id.meta().is_empty()
-            && user
-                .ip_address
-                .value()
-                .is_some_and(|ip| ip.address().is_some());
+        let id_was_empty = user.id.value().is_none() && user.id.meta().is_empty();
+        let before = user.ip_address.value().map(IpAddr::parsed);
         user.process_child_values(self, state)?;
-        if can_replace
-            && user
-                .ip_address
-                .value()
-                .is_some_and(|ip| ip.parsed() == ParsedIp::Replacement)
+        let after = user.ip_address.value().map(IpAddr::parsed);
+
+        if id_was_empty
+            && let (Some(ParsedIp::Address(_)), Some(ParsedIp::Replacement)) = (before, after)
         {
             if user.ip_address.meta().is_pseudonymized() {
                 return Ok(true);
@@ -1737,6 +1732,22 @@ mod tests {
           }
         }
         "#);
+    }
+
+    #[test]
+    fn test_unresolved_ip_marker_does_not_supply_id() {
+        // Direct PII callers can scrub an event before normalization resolves the marker.
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"$user.ip_address": ["@anything:hash"]}
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"{{auto}}"}}"#).unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        let user = event.value().unwrap().user.value().unwrap();
+        assert!(user.ip_address.meta().is_pseudonymized());
+        assert_eq!(user.id.as_str(), None);
     }
 
     #[test]
