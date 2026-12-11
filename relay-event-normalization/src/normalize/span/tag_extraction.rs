@@ -96,7 +96,7 @@ pub(crate) fn extract_segment_name_from_event(event: &mut Event, max_tag_value_s
     }
 }
 
-/// Wrapper for [`extract_span_tags`].
+/// Extracts tags and measurements for spans embedded in a transaction.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
 pub(crate) fn extract_span_tags_from_event(
@@ -104,15 +104,18 @@ pub(crate) fn extract_span_tags_from_event(
     max_tag_value_size: usize,
     http_scrubbing_allow_list: &[String],
 ) {
-    // Temporarily take ownership to pass both an event reference and a mutable span reference to `extract_span_tags`.
+    // Take the spans so we can borrow the rest of the event while updating them.
     let mut spans = std::mem::take(&mut event.spans);
     let Some(spans_vec) = spans.value_mut() else {
         return;
     };
     let mut shared = extract_shared_tags(event, max_tag_value_size);
     if let Some(user) = event.user.value() {
-        // Embedded spans inherit the scrubbing history of the user fields they copy.
-        // A segment synthesized later only inherits fields that still have a value.
+        // We scrub the user before deriving tags so user-specific rules apply to every copy.
+        // Embedded span tags used to be scrubbed in place. Preserve their `_meta` even
+        // when scrubbing removed the value, such as the user's IP address.
+        // Keep this out of `extract_shared_tags` so the segment synthesized later still
+        // omits removed fields entirely.
         for (tag, source) in [
             (&mut shared.user_email, user.email.meta()),
             (&mut shared.user_username, user.username.meta()),
