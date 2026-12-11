@@ -162,6 +162,11 @@ pub enum AppFeature {
     Logs,
     /// Trace metrics.
     TraceMetrics,
+    /// Conversion of OpenTelemetry metrics into trace metrics.
+    ///
+    /// Only covers the conversion, the converted trace metrics are attributed to
+    /// [`Self::TraceMetrics`].
+    TraceMetricsOtelConversion,
     /// Spans.
     Spans,
     /// Sessions.
@@ -225,6 +230,7 @@ impl AppFeature {
             Self::MetricsUnsupported => "metrics_unsupported",
             Self::Profiles => "profiles",
             Self::TraceMetrics => "trace_metrics",
+            Self::TraceMetricsOtelConversion => "trace_metrics_otel_conversion",
             Self::TraceAttachments => "trace_attachments",
         }
     }

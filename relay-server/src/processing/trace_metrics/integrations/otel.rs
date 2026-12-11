@@ -49,7 +49,7 @@ impl processing::Processor for OtelTraceMetricsIntegrationProcessor {
     type Error = Error;
 
     fn cogs() -> relay_cogs::FeatureWeights {
-        AppFeature::TraceMetrics.into()
+        AppFeature::TraceMetricsOtelConversion.into()
     }
 
     fn prepare_envelope(&self, envelope: &mut ManagedEnvelope) -> Option<Managed<Self::Input>> {
