@@ -146,6 +146,24 @@ mod tests {
     }
 
     #[test]
+    fn test_calculate_size_histogram_value() {
+        // Fields count with their stored attribute names.
+        assert_calculated_size_of!(
+            144,
+            r#"{
+            "name": "test.metric",
+            "type": "histogram",
+            "value": {
+                "sum": 30.0,
+                "count": 3,
+                "kind": "explicit",
+                "bucket_counts": [1, 2]
+            }
+        }"#
+        );
+    }
+
+    #[test]
     fn test_calculate_size_string_attribute() {
         assert_calculated_size_of!(
             55,
