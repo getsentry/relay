@@ -1,6 +1,6 @@
 use crate::envelope::ProfileItem;
 use relay_base_schema::events::EventType;
-use relay_event_normalization::CityLookup;
+use relay_event_normalization::{AfterFiltering, CityLookup};
 use relay_event_schema::protocol::Event;
 use relay_profiling::{ProfileError, ProfileType};
 use relay_protocol::Annotated;
@@ -154,40 +154,58 @@ pub fn prepare_data(
 
 /// Normalizes the transaction event.
 pub fn normalize(
-    work: Managed<Box<ExpandedTransaction>>,
+    work: &mut Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
     city_lookup: Option<&CityLookup>,
-) -> Result<Managed<Box<ExpandedTransaction>>, Rejected<Error>> {
+) -> Result<AfterFiltering, Rejected<Error>> {
     let project_id = work.scoping().project_id;
-    work.try_map(|mut work, r| {
+    let mut after_filter = AfterFiltering::default();
+    work.try_modify(|work, r| {
         let original_span_count = work.count_embedded_spans_and_self();
 
-        work.flags.fully_normalized = utils::event::normalize(
+        let (fully_normalized, pending) = utils::event::normalize(
             &work.headers,
             &mut work.event,
             EventFullyNormalized(work.flags.fully_normalized),
             project_id,
             ctx,
             city_lookup,
-        )?
-        .0;
+        )?;
+        work.flags.fully_normalized = fully_normalized.0;
+        after_filter = pending;
 
-        // Normalization may have trimmed spans:
-        let new_span_count = work.count_embedded_spans_and_self();
-        if let Some(trimmed) = original_span_count.checked_sub(new_span_count)
-            && trimmed > 0
-        {
-            r.reject_err(
-                Outcome::Invalid(DiscardReason::ItemTooLarge(DiscardItemType::Span)),
-                [
-                    (DataCategory::Span, trimmed),
-                    (DataCategory::SpanIndexed, trimmed),
-                ],
-            );
-        }
+        record_trimmed_spans(r, original_span_count, work.count_embedded_spans_and_self());
 
-        Ok::<_, Error>(work)
+        Ok::<_, Error>(())
+    })?;
+    Ok(after_filter)
+}
+
+pub fn after_filtering(
+    work: &mut Managed<Box<ExpandedTransaction>>,
+    pending: AfterFiltering,
+    ctx: Context<'_>,
+) -> Result<(), Rejected<Error>> {
+    work.try_modify(|work, records| {
+        let before = work.count_embedded_spans_and_self();
+        utils::event::after_filtering(pending, &mut work.event, ctx)?;
+        record_trimmed_spans(records, before, work.count_embedded_spans_and_self());
+        Ok::<_, Error>(())
     })
+}
+
+fn record_trimmed_spans(records: &mut RecordKeeper<'_>, before: usize, after: usize) {
+    if let Some(trimmed) = before.checked_sub(after)
+        && trimmed > 0
+    {
+        records.reject_err(
+            Outcome::Invalid(DiscardReason::ItemTooLarge(DiscardItemType::Span)),
+            [
+                (DataCategory::Span, trimmed),
+                (DataCategory::SpanIndexed, trimmed),
+            ],
+        );
+    }
 }
 
 /// Rejects the entire unit of work if one of the project's filters matches.
