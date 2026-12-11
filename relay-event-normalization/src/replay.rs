@@ -86,11 +86,7 @@ pub fn normalize(
         normalize_platform(replay_value);
         normalize_ip_address(replay_value, client_ip);
         if let Some(city_lookup) = city_lookup {
-            normalize_user_geoinfo(
-                city_lookup,
-                &mut replay_value.user,
-                client_ip.map(IpAddr::from).as_ref(),
-            );
+            normalize_user_geoinfo(city_lookup, &mut replay_value.user, client_ip);
         }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);
