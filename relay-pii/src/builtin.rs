@@ -677,6 +677,23 @@ mod tests {
     }
 
     #[test]
+    fn test_compressed_ipv6() {
+        for address in [
+            "2001:db8::1",
+            "2001:db8:1234:abcd::1:1234",
+            "2001:db8:1:2:3:4::5",
+            "2001:db8::1:2:3:4:5",
+        ] {
+            assert_text_rule!(
+                rule = "@ip:replace";
+                input = format!("before [{address}] after");
+                output = "before [[ip]] after";
+                remarks = vec![Remark::with_range(RemarkType::Substituted, "@ip:replace", (8, 12))];
+            );
+        }
+    }
+
+    #[test]
     fn test_imei() {
         assert_text_rule!(
             rule = "@imei";
