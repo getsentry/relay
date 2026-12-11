@@ -18,6 +18,7 @@
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
 - Allow generic inbound filters to filter on data type (error, span, log, etc.). ([#6809](https://github.com/getsentry/relay/pull/6809))
 - Add the OTLP `/v1/metrics` endpoint for trace metrics, supporting gauges, monotonic delta sums, cumulative non-monotonic sums and delta histograms. This is behind the `organizations:relay-otel-metrics-endpoint` feature. ([#6790](https://github.com/getsentry/relay/pull/6790))
+- Emit a `cumulative_otlp_invalid` outcome for OTLP metrics with unsupported cumulative temporality, instead of `invalid_trace_metric`. ([#6844](https://github.com/getsentry/relay/pull/6844))
 
 **Bug Fixes**:
 
