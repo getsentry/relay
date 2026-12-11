@@ -22,7 +22,7 @@
 //! converted event as a `security` item, which can already carry `user.ip_address`.
 //! Crash attachments can produce an error event. Legacy user reports have no IP field.
 //!
-//! ## Request and connection
+//! ## Event and replay IP resolution
 //!
 //! - Keep a concrete `user.ip_address`. When backfilling, CSP prefers the connection IP
 //!   and other events prefer `REMOTE_ADDR`. Resolve request `{{auto}}` independently.
@@ -50,8 +50,9 @@
 //!   spans inherit the accepted user’s scrubbed identity.
 //! - IP validation discards hashes. To keep affected-user counts accurate, move the hash
 //!   to `user.id` when no other identifier survives. See <https://github.com/getsentry/relay/pull/692>.
-//! - Only a hash of a concrete IP qualifies, and `user.id` must start empty with no metadata.
-//!   A mask or fixed replacement cannot identify a user.
+//! - Only a hash covering the entire concrete IP qualifies. Partial hashes,
+//!   masks and fixed replacements cannot supply a fallback ID.
+//! - `user.id` must start empty with no metadata.
 //! - Prefer the advanced hash, even if legacy rules later remove the IP.
 //!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
@@ -59,9 +60,12 @@
 //!
 //! ## Span enrichment
 //!
-//! - On standalone spans, read `client.address`, then `user.ip_address`, from span attributes.
-//!   Only IP literals can supply a lookup. A hostname, socket name, or modified address blocks fallback.
-//! - Standalone spans can request the connection IP with an explicit address marker (`{{auto}}`).
+//! - Legacy standalone spans infer missing `client.address`. Span containers
+//!   require version 2 with `infer_ip: "auto"` for missing-address inference.
+//! - Explicit `{{auto}}` markers on either address request the connection IP,
+//!   even with `infer_ip: "never"`.
+//! - After inference, prefer `client.address` over `user.ip_address`. Only IP
+//!   literals qualify. A hostname, socket name, or modified address blocks fallback.
 //! - Preserve ASN already supplied or scrubbed on a transaction segment or embedded span.
 //! - Standalone spans use the same eligible address for City and ASN. Span PII rules
 //!   apply to the derived attributes.
