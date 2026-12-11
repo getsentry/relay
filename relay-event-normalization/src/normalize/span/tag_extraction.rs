@@ -104,11 +104,10 @@ pub(crate) fn extract_span_tags_from_event(
     max_tag_value_size: usize,
     http_scrubbing_allow_list: &[String],
 ) {
-    // Take the spans so we can borrow the rest of the event while updating them.
-    let mut spans = std::mem::take(&mut event.spans);
-    let Some(spans_vec) = spans.value_mut() else {
+    if event.spans.value().is_none_or(Vec::is_empty) {
         return;
-    };
+    }
+
     let mut shared = extract_shared_tags(event, max_tag_value_size);
     if let Some(user) = event.user.value() {
         // We scrub the user before deriving tags so user-specific rules apply to every copy.
@@ -125,15 +124,9 @@ pub(crate) fn extract_span_tags_from_event(
             inherit_redactions(tag, source);
         }
     }
-    extract_tags_for_spans(
-        event,
-        spans_vec,
-        max_tag_value_size,
-        http_scrubbing_allow_list,
-        shared,
-    );
-
-    event.spans = spans;
+    if let Some(spans) = event.spans.value_mut() {
+        extract_tags_for_spans(spans, max_tag_value_size, http_scrubbing_allow_list, shared);
+    }
 }
 
 /// Extracts tags and measurements from event and spans and materializes them into the spans.
@@ -146,11 +139,10 @@ pub fn extract_span_tags(
     span_allowed_hosts: &[String],
 ) {
     let shared = extract_shared_tags(event, max_tag_value_size);
-    extract_tags_for_spans(event, spans, max_tag_value_size, span_allowed_hosts, shared);
+    extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, shared);
 }
 
 fn extract_tags_for_spans(
-    event: &Event,
     spans: &mut [Annotated<Span>],
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
@@ -158,11 +150,7 @@ fn extract_tags_for_spans(
 ) {
     // TODO: To prevent differences between metrics and payloads, we should not extract tags here
     // when they have already been extracted by a downstream relay.
-    let is_mobile = shared_tags
-        .mobile
-        .value()
-        .is_some_and(|v| v.as_str() == "true");
-    let start_type = is_mobile.then(|| get_event_start_type(event)).flatten();
+    let is_mobile = shared_tags.mobile.as_str() == Some("true");
 
     let ttid = timestamp_by_op(spans, "ui.load.initial_display");
     let ttfd = timestamp_by_op(spans, "ui.load.full_display");
@@ -178,7 +166,7 @@ fn extract_tags_for_spans(
             ttid,
             ttfd,
             is_mobile,
-            start_type,
+            shared_tags.start_type,
             span_allowed_hosts,
             None,
         );
@@ -215,6 +203,7 @@ pub fn extract_segment_span_tags(event: &Event, spans: &mut [Annotated<Span>]) {
 
 #[derive(Clone, Debug, Default)]
 struct SharedTags {
+    start_type: Option<&'static str>,
     browser_name: Annotated<String>,
     device_class: Annotated<String>,
     environment: Annotated<String>,
@@ -246,6 +235,7 @@ struct SharedTags {
 impl SharedTags {
     fn copy_into(&self, tags: &mut SentryTags) {
         let Self {
+            start_type: _,
             browser_name,
             device_class,
             environment,
@@ -457,6 +447,7 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
 
     if MOBILE_SDKS.contains(&event.sdk_name()) {
         tags.mobile = truncate_string("true".to_owned(), max_tag_value_size);
+        tags.start_type = get_event_start_type(event);
     }
 
     if let Some(os_context) = event.context::<OsContext>()
