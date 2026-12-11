@@ -14,7 +14,6 @@ workspace = true
 
 [dependencies]
 ahash = { workspace = true }
-chrono = { workspace = true }
 hash32 = { workspace = true }
 hashbrown = { workspace = true }
 relay-base-schema = { workspace = true }
@@ -23,21 +22,17 @@ relay-common = { workspace = true }
 relay-log = { workspace = true }
 relay-protocol = { workspace = true }
 relay-statsd = { workspace = true }
-relay-system = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
 insta = { workspace = true }
 rand = { workspace = true }
 relay-statsd = { workspace = true, features = ["test"] }
-relay-test = { workspace = true }
 similar-asserts = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]
 name = "benches"

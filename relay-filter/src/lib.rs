@@ -47,10 +47,8 @@ pub use interface::{Filterable, UserAgent};
 /// If the event should be filtered, the `Err` returned contains a filter reason.
 /// The reason is the message returned by the first filter that didn't pass.
 ///
-/// The `client_ip` parameter is the "client IP" extracted from the envelope. It's
-/// used for client IP filtering and exposed to generic filters as `envelope.client_ip`.
-/// It should not be confused with a "user IP" that may be contained in the item, which
-/// is used for localhost filtering.
+/// Generic filters can read the item's type as `$datatype` and the envelope's `client_ip`
+/// as `$client_ip` or `envelope.client_ip`. Localhost filtering uses the item's user IP.
 pub fn should_filter<F: Filterable + Getter>(
     item: &F,
     client_ip: Option<IpAddr>,
