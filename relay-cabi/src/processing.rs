@@ -16,7 +16,7 @@ use relay_event_normalization::{
     RawUserAgentInfo, normalize_event, validate_event,
 };
 use relay_event_schema::processor::{ProcessingState, process_value, split_chunks};
-use relay_event_schema::protocol::{Event, IpAddr, VALID_PLATFORMS};
+use relay_event_schema::protocol::{Event, IpAddr, ParsedIp, VALID_PLATFORMS};
 use relay_pii::{
     DataScrubbingConfig, InvalidSelectorError, PiiConfig, PiiConfigError, PiiProcessor,
     SelectorSpec, selector_suggestions_from_value,
@@ -247,7 +247,10 @@ pub unsafe extern "C" fn relay_store_normalizer_normalize_event(
         protocol_version: config.protocol_version.clone(),
         key_id: config.key_id.clone(),
         grouping_config: config.grouping_config.clone(),
-        client_ip: config.client_ip.as_ref().and_then(IpAddr::address),
+        client_ip: match config.client_ip.as_ref().map(IpAddr::parsed) {
+            Some(ParsedIp::Address(ip)) => Some(ip),
+            Some(ParsedIp::Auto | ParsedIp::Replacement) | None => None,
+        },
         infer_ip_address: false, // only supported in relay
         client_sample_rate: config.client_sample_rate,
         user_agent: RawUserAgentInfo {
