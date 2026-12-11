@@ -107,7 +107,7 @@ impl From<ScrubAttachmentError> for Error {
 /// A processor for Spans.
 pub struct SpansProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geo_lookup: CityLookup,
+    city_lookup: CityLookup,
     _asn_lookup: AsnLookup,
 }
 
@@ -115,12 +115,12 @@ impl SpansProcessor {
     /// Creates a new [`Self`].
     pub fn new(
         limiter: Arc<QuotaRateLimiter>,
-        geo_lookup: CityLookup,
+        city_lookup: CityLookup,
         asn_lookup: AsnLookup,
     ) -> Self {
         Self {
             limiter,
-            geo_lookup,
+            city_lookup,
             _asn_lookup: asn_lookup,
         }
     }
@@ -215,7 +215,7 @@ impl processing::Processor for SpansProcessor {
             Err(metrics) => return Ok(Output::metrics(metrics)),
         };
 
-        process::normalize(&mut spans, &self.geo_lookup, ctx);
+        process::normalize(&mut spans, &self.city_lookup, ctx);
         filter::filter(&mut spans, ctx);
         process::scrub(&mut spans, ctx);
         process::normalize_derived(&mut spans, ctx);

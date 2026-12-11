@@ -144,8 +144,8 @@ pub struct NormalizationConfig<'a> {
     /// Metadata for AI models including costs and context size.
     pub ai_model_metadata: Option<&'a ModelMetadata>,
 
-    /// An initialized GeoIP lookup.
-    pub geoip_lookup: Option<&'a CityLookup>,
+    /// Local City database for user geo enrichment.
+    pub city_lookup: Option<&'a CityLookup>,
 
     /// When `Some(true)`, individual parts of the event payload is trimmed to a maximum size.
     ///
@@ -207,7 +207,7 @@ impl Default for NormalizationConfig<'_> {
             max_tag_value_length: usize::MAX,
             span_description_rules: Default::default(),
             performance_score: Default::default(),
-            geoip_lookup: Default::default(),
+            city_lookup: Default::default(),
             ai_model_metadata: Default::default(),
             enable_trimming: false,
             measurements: None,
@@ -293,8 +293,8 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
         event.client_sdk.value(),
     );
 
-    if let Some(geoip_lookup) = config.geoip_lookup {
-        normalize_user_geoinfo(geoip_lookup, &mut event.user, config.client_ip);
+    if let Some(city_lookup) = config.city_lookup {
+        normalize_user_geoinfo(city_lookup, &mut event.user, config.client_ip);
     }
 
     // Validate the basic attributes we extract metrics from
@@ -524,7 +524,7 @@ fn normalize_remote_addr(
 
 /// Sets the user's GeoIp info based on user's IP address.
 pub fn normalize_user_geoinfo(
-    geoip_lookup: &CityLookup,
+    city_lookup: &CityLookup,
     user: &mut Annotated<User>,
     ip_addr: Option<&IpAddr>,
 ) {
@@ -539,7 +539,7 @@ pub fn normalize_user_geoinfo(
         .filter(|ip| !ip.is_auto())
         .or(ip_addr)
         .and_then(|ip| ip.as_str().parse().ok())
-        && let Some(geo) = geoip_lookup.lookup(ip_address)
+        && let Some(geo) = city_lookup.lookup(ip_address)
     {
         user.geo.set_value(Some(geo));
     }
