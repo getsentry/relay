@@ -1665,6 +1665,55 @@ mod tests {
     }
 
     #[test]
+    fn test_logentry_formatted_jwt_scrubbing() {
+        let config = crate::convert::to_pii_config(&crate::DataScrubbingConfig {
+            scrub_data: true,
+            scrub_defaults: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut event = Annotated::new(Event {
+            logentry: Annotated::new(LogEntry {
+                formatted: Annotated::new(
+                    "before eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4 after"
+                        .to_owned()
+                        .into(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        assert_annotated_snapshot!(event, @r#"
+        {
+          "logentry": {
+            "formatted": "before [jwt] after"
+          },
+          "_meta": {
+            "logentry": {
+              "formatted": {
+                "": {
+                  "rem": [
+                    [
+                      "@jwt:replace",
+                      "s",
+                      7,
+                      12
+                    ]
+                  ],
+                  "len": 69
+                }
+              }
+            }
+          }
+        }
+        "#);
+    }
+
+    #[test]
     fn test_logentry_formatted_password_word_not_scrubbed() {
         let config = PiiConfig::default();
         let mut event = Annotated::new(Event {

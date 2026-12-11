@@ -649,7 +649,10 @@ impl Envelope {
     where
         M: DeserializeOwned,
     {
-        let mut stream = serde_json::Deserializer::from_slice(slice).into_iter();
+        let bounded = slice
+            .get(..constants::MAX_ENVELOPE_HEADER_SIZE)
+            .unwrap_or(slice);
+        let mut stream = serde_json::Deserializer::from_slice(bounded).into_iter();
 
         let headers = match stream.next() {
             None => return Err(EnvelopeError::MissingHeader),
@@ -1106,6 +1109,40 @@ mod tests {
         std::assert_matches!(
             Envelope::parse_bytes(envelope),
             Err(EnvelopeError::TooManyItems)
+        );
+    }
+
+    #[test]
+    fn test_parse_header_at_size_limit() {
+        let mut header = serde_json::json!({
+            "dsn": "https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42",
+            "padding": "",
+        });
+        header["padding"] = "x"
+            .repeat(constants::MAX_ENVELOPE_HEADER_SIZE - header.to_string().len())
+            .into();
+        let bytes = Bytes::from(format!(
+            "{header}\n{{\"type\":\"attachment\"}}\nhello world\n"
+        ));
+        let envelope = Envelope::parse_bytes(bytes).unwrap();
+        assert_eq!(envelope.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_header_too_large() {
+        let mut header = serde_json::json!({
+            "dsn": "https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42",
+            "padding": "",
+        });
+        header["padding"] = "x"
+            .repeat(constants::MAX_ENVELOPE_HEADER_SIZE + 1 - header.to_string().len())
+            .into();
+        let bytes = Bytes::from(format!(
+            "{header}\n{{\"type\":\"attachment\"}}\nhello world\n"
+        ));
+        std::assert_matches!(
+            Envelope::parse_bytes(bytes),
+            Err(EnvelopeError::InvalidHeader(_))
         );
     }
 

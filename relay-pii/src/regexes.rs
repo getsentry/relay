@@ -4,7 +4,7 @@ use regex::Regex;
 use smallvec::{SmallVec, smallvec};
 
 use crate::config::RuleType;
-use crate::regex::{ScrubbingRegex, ScrubbingRegexRef};
+use crate::regex::{Match, ScrubbingRegex, ScrubbingRegexRef};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum PatternType {
@@ -68,6 +68,7 @@ pub fn get_regex_for_rule_type(
             }
         }
         RuleType::Bearer => smallvec![(v, BEARER_TOKEN_REGEX.as_ref(), replace_match())],
+        RuleType::Jwt => smallvec![(v, JWT_REGEX.as_ref(), replace_match())],
         RuleType::Password => {
             smallvec![
                 // Bearer token was moved to its own regest and type out of the passwords, but we
@@ -128,6 +129,24 @@ fn is_luhn_valid(s: &[u8]) -> bool {
         })
         .sum();
     sum.is_multiple_of(10)
+}
+
+/// Validates a credit card number match.
+///
+/// Rejects parts of a decimal number, such as `1.4111111111111111` or `4111111111111111.5`, and
+/// numbers with an invalid Luhn checksum.
+fn is_creditcard(m: Match<'_>) -> bool {
+    let before = &m.haystack[..m.range.start];
+    if matches!(before, [.., d, b'.'] if d.is_ascii_digit()) {
+        return false;
+    }
+
+    let after = &m.haystack[m.range.end..];
+    if matches!(after, [b'.', d, ..] if d.is_ascii_digit()) {
+        return false;
+    }
+
+    is_luhn_valid(m.as_bytes())
 }
 
 #[rustfmt::skip]
@@ -329,7 +348,7 @@ regex!(
         ([-\s]?\d){12}
     )\b
     "#,
-    is_luhn_valid
+    is_creditcard
 );
 
 regex!(
@@ -390,6 +409,12 @@ regex!(
 );
 
 regex!(BEARER_TOKEN_REGEX, r"(?i)\b(Bearer\s+)([^\s]+)");
+
+// Matches a JWT in JWS form (Header.Payload.Signature).
+//
+// Assumes that both the header and payload are minified json and supports the payload being '{}'
+// and signature being empty.
+regex!(JWT_REGEX, r"(?-u)\beyJ[\w-]+\.(?:eyJ[\w-]*|e30)\.[\w-]*");
 
 regex!(TOKEN_KEY_REGEX, r"(?i)(token)");
 
