@@ -169,6 +169,17 @@ pub struct Options {
     )]
     pub upload_max_chunk_size: usize,
 
+    /// The maximum amount of non-empty buckets stored for a histogram converted from OTLP metrics.
+    ///
+    /// Histograms with more non-empty buckets merge neighbouring buckets until they fit. Relay
+    /// uses its built-in default if this is not set.
+    #[serde(
+        rename = "relay.otel-metrics.max-histogram-buckets",
+        deserialize_with = "default_on_error",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub otel_metrics_max_histogram_buckets: Option<usize>,
+
     /// All other unknown options.
     #[serde(flatten)]
     other: HashMap<String, Value>,
@@ -360,6 +371,19 @@ mod tests {
         let deserialized = serde_json::from_str::<GlobalConfig>(json).unwrap();
         let serialized = serde_json::to_string_pretty(&deserialized).unwrap();
         assert_eq!(json, serialized.as_str());
+    }
+
+    #[test]
+    fn test_otel_metrics_max_histogram_buckets() {
+        let config = r#"{"relay.otel-metrics.max-histogram-buckets":16}"#;
+        let options: Options = serde_json::from_str(config).unwrap();
+        assert_eq!(options.otel_metrics_max_histogram_buckets, Some(16));
+        assert_eq!(serde_json::to_string(&options).unwrap(), config);
+
+        // Invalid values fall back to Relay's default.
+        let config = r#"{"relay.otel-metrics.max-histogram-buckets":"many"}"#;
+        let options: Options = serde_json::from_str(config).unwrap();
+        assert_eq!(options.otel_metrics_max_histogram_buckets, None);
     }
 
     #[test]
