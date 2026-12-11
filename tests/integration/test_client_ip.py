@@ -182,15 +182,6 @@ def test_fully_normalized_event_skips_ip_enrichment(
     assert event["user"].get("geo") is None
 
 
-@dataclass(frozen=True, kw_only=True)
-class PopCase:
-    id: str
-    platform: str
-    expected_ip: str | None
-    sdk_settings: dict[str, str] = field(default_factory=dict)
-    scrub_ip: bool = False
-
-
 def test_client_ip_through_full_normalizing_pop(
     mini_sentry,
     relay,
@@ -198,6 +189,14 @@ def test_client_ip_through_full_normalizing_pop(
     relay_with_processing,
     events_consumer,
 ):
+    @dataclass(frozen=True, kw_only=True)
+    class PopCase:
+        id: str
+        platform: str
+        expected_ip: str | None
+        sdk_settings: dict[str, str] = field(default_factory=dict)
+        scrub_ip: bool = False
+
     credentials = relay_credentials()
     events = events_consumer()
     processor = relay_with_processing(static_credentials=credentials)
@@ -278,15 +277,14 @@ def test_client_ip_through_full_normalizing_pop(
         assert (user.get("geo") or {}).get("city") == "Linköping"
 
 
-@dataclass(frozen=True, kw_only=True)
-class HashCase:
-    id: str
-    event: dict
-    expected_id: str | None
-    expected_remote: str | None
-
-
 def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class HashCase:
+        id: str
+        event: dict
+        expected_id: str | None
+        expected_remote: str | None
+
     options = {"normalization": {"level": "full"}}
     upstream = relay(mini_sentry, options=options)
     ingress = relay(upstream, options=options)
@@ -347,15 +345,14 @@ def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
     )
 
 
-@dataclass(frozen=True, kw_only=True)
-class UserCase:
-    id: str
-    supplied: dict[str, str]
-    expected_user: dict[str, str]
-    expected_tag: str | None
-
-
 def test_transaction_user_skips_placeholders(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class UserCase:
+        id: str
+        supplied: dict[str, str]
+        expected_user: dict[str, str]
+        expected_tag: str | None
+
     ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
 
     def check_project(project_id, *, rules, cases: tuple[UserCase, ...]):
