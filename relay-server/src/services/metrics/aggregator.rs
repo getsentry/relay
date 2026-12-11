@@ -10,7 +10,7 @@ use relay_config::AggregatorServiceConfig;
 use relay_metrics::Bucket;
 use relay_metrics::aggregator::{self, AggregateMetricsError, AggregatorConfig, Partition};
 use relay_quotas::{RateLimits, Scoping};
-use relay_system::{Controller, FromMessage, Interface, NoResponse, Recipient, Service};
+use relay_system::{FromMessage, Interface, NoResponse, Recipient, Service};
 use tokio::time::{Instant, Sleep};
 
 use crate::services::projects::cache::ProjectCacheHandle;
@@ -308,8 +308,6 @@ impl Service for AggregatorService {
     type Interface = Aggregator;
 
     async fn run(mut self, mut rx: relay_system::Receiver<Self::Interface>) {
-        let mut shutdown = Controller::shutdown_handle();
-
         macro_rules! timed {
             ($task:expr, $body:expr) => {{
                 let task_name = $task;
@@ -340,7 +338,6 @@ impl Service for AggregatorService {
                         timed!("shutdown", self.handle_shutdown());
                     },
                 },
-                _ = shutdown.notified() => timed!("shutdown", self.handle_shutdown()),
             }
         }
     }
@@ -423,19 +420,15 @@ fn validate_bucket(bucket: &mut Bucket, config: &AggregatorServiceConfig) -> boo
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
 
     use relay_base_schema::organization::OrganizationId;
     use relay_base_schema::project::ProjectId;
     use relay_common::time::UnixTimestamp;
-    use relay_metrics::{BucketMetadata, BucketValue, aggregator::AggregatorConfig};
+    use relay_metrics::aggregator::{AggregatorConfig, FlushBatching};
+    use relay_metrics::{BucketMetadata, BucketValue};
 
     use super::*;
-
-    #[derive(Default)]
-    struct ReceivedData {
-        buckets: Vec<Bucket>,
-    }
 
     struct TestInterface(FlushBuckets);
 
@@ -446,37 +439,6 @@ mod tests {
 
         fn from_message(message: FlushBuckets, _: ()) -> Self {
             Self(message)
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct TestReceiver {
-        data: Arc<RwLock<ReceivedData>>,
-        reject_all: bool,
-    }
-
-    impl TestReceiver {
-        fn add_buckets(&self, buckets: HashMap<ProjectKey, ProjectBuckets>) {
-            let buckets = buckets.into_values().flat_map(|s| s.buckets);
-            self.data.write().unwrap().buckets.extend(buckets);
-        }
-
-        fn bucket_count(&self) -> usize {
-            self.data.read().unwrap().buckets.len()
-        }
-    }
-
-    impl Service for TestReceiver {
-        type Interface = TestInterface;
-
-        async fn run(self, mut rx: relay_system::Receiver<Self::Interface>) {
-            while let Some(message) = rx.recv().await {
-                let buckets = message.0.buckets;
-                relay_log::debug!(?buckets, "received buckets");
-                if !self.reject_all {
-                    self.add_buckets(buckets);
-                }
-            }
         }
     }
 
@@ -581,14 +543,13 @@ mod tests {
         assert!(recipient_rx.try_recv().is_err());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn test_flush_bucket() {
         relay_test::setup();
 
         let project_key = ProjectKey::parse("a94ae32be2584e0bbd7a4cbb95971fee").unwrap();
 
-        let receiver = TestReceiver::default();
-        let recipient = receiver.clone().start_detached().recipient();
+        let (recipient, mut recipient_rx) = relay_system::Addr::<TestInterface>::custom();
         let project_cache = ProjectCacheHandle::for_test();
         project_cache.test_set_project_state(
             project_key,
@@ -606,13 +567,18 @@ mod tests {
             aggregator: AggregatorConfig {
                 bucket_interval: 1,
                 initial_delay: 0,
+                flush_batching: FlushBatching::None,
                 ..Default::default()
             },
             ..Default::default()
         };
-        let aggregator =
-            AggregatorService::new("test".to_owned(), config, Some(recipient), project_cache)
-                .start_detached();
+        let aggregator = AggregatorService::new(
+            "test".to_owned(),
+            config,
+            Some(recipient.recipient()),
+            project_cache,
+        )
+        .start_detached();
 
         let mut bucket = some_bucket();
         bucket.timestamp = UnixTimestamp::now();
@@ -620,13 +586,21 @@ mod tests {
         aggregator.send(MergeBuckets::new(project_key, vec![bucket]));
 
         // Nothing flushed.
-        assert_eq!(receiver.bucket_count(), 0);
+        assert!(recipient_rx.try_recv().is_err());
 
-        // Wait until flush delay has passed. It is up to 2s: 1s for the current bucket
-        // and 1s for the flush shift. Adding 100ms buffer.
-        tokio::time::sleep(Duration::from_millis(2100)).await;
-        // receiver must have 1 bucket flushed
-        assert_eq!(receiver.bucket_count(), 1);
+        // Flushing uses wall-clock time, so Tokio's clock must not be paused. With a
+        // one-second interval and no flush shift, allow an extra second for scheduling.
+        let TestInterface(flush) =
+            tokio::time::timeout(Duration::from_secs(2), recipient_rx.recv())
+                .await
+                .expect("timed out waiting for a bucket flush")
+                .expect("aggregator stopped before flushing");
+        assert_eq!(flush.buckets.len(), 1);
+        let buckets = &flush.buckets[&project_key].buckets;
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(&*buckets[0].name, "c:transactions/foo");
+        assert_eq!(buckets[0].value, BucketValue::counter(42.into()));
+        assert!(recipient_rx.try_recv().is_err());
     }
 
     fn test_config() -> AggregatorServiceConfig {

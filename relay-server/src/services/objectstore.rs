@@ -1194,6 +1194,7 @@ impl ObjectstoreServiceInner {
                     .put_stream(offset as u64, chunk_length as u64, body.boxed())
                     .send()
                     .await;
+
                 if match &result {
                     Err(objectstore_client::Error::Io(error)) => error
                         .get_ref()
@@ -1218,7 +1219,20 @@ impl ObjectstoreServiceInner {
                         );
                     }
                 }
-                let progress = result?;
+
+                // An empty chunk at the end of the upload is allowed to reobtain the final
+                // location in case it was previously lost. Use the same logic as in `handle_head`
+                // to determine if `ResumableUploadUnavailable` means the upload is bogus or done.
+                let progress = if let Err(objectstore_client::Error::ResumableUploadUnavailable) =
+                    result
+                    && chunk_length == 0
+                    && offset == total_length
+                    && session.head(&key).send().await.is_ok_and(|m| m.is_some())
+                {
+                    UploadProgress::Complete
+                } else {
+                    result?
+                };
 
                 let (session_token, offset) = match progress {
                     UploadProgress::Incomplete { offset } => (Some(session_token), offset as usize),
