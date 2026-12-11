@@ -213,7 +213,7 @@ impl Default for NormalizationConfig<'_> {
             span_description_rules: Default::default(),
             performance_score: Default::default(),
             city_lookup: Default::default(),
-            asn_lookup: None,
+            asn_lookup: Default::default(),
             ai_model_metadata: Default::default(),
             enable_trimming: false,
             measurements: None,
