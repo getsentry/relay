@@ -283,23 +283,25 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
     );
     let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
 
-    let transport = config.client_ip.map(IpAddr::from);
-    let client_ip = transport.as_ref().filter(|_| config.infer_ip_address);
+    let client_ip = config
+        .client_ip
+        .filter(|_| config.infer_ip_address)
+        .map(IpAddr::from);
 
     // Process security reports first to ensure all props.
-    normalize_security_report(event, client_ip, &config.user_agent);
+    normalize_security_report(event, client_ip.as_ref(), &config.user_agent);
 
     // Insert IP addrs before recursing, since geo lookup depends on it.
     normalize_ip_addresses(
         &mut event.request,
         &mut event.user,
         event.platform.as_str(),
-        client_ip,
+        client_ip.as_ref(),
         event.client_sdk.value(),
     );
 
     if let Some(city_lookup) = config.city_lookup {
-        normalize_user_geoinfo(city_lookup, &mut event.user, transport.as_ref());
+        normalize_user_geoinfo(city_lookup, &mut event.user, config.client_ip);
     }
 
     // Validate the basic attributes we extract metrics from
@@ -533,7 +535,7 @@ fn normalize_remote_addr(
 pub fn normalize_user_geoinfo(
     city_lookup: &CityLookup,
     user: &mut Annotated<User>,
-    ip_addr: Option<&IpAddr>,
+    client_ip: Option<std::net::IpAddr>,
 ) {
     let user = user.value_mut().get_or_insert_with(User::default);
     // The event was already populated with geo information so we don't have to do anything.
@@ -542,7 +544,7 @@ pub fn normalize_user_geoinfo(
     }
     let address = match user.ip_address.value().map(IpAddr::parsed) {
         Some(ParsedIp::Address(ip)) => Some(ip),
-        Some(ParsedIp::Auto) | None => ip_addr.and_then(IpAddr::address),
+        Some(ParsedIp::Auto) | None => client_ip,
         Some(ParsedIp::Replacement) => None,
     };
     if let Some(ip_address) = address
