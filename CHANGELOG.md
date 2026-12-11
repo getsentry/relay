@@ -23,7 +23,7 @@
 
 **Bug Fixes**:
 
-- Apply request IP scrubbing before inferring the user IP for filtering, user IDs, and span tags. City and ASN lookups can still use the original address. ([#6760](https://github.com/getsentry/relay/pull/6760))
+- Apply request IP scrubbing before inferring the user IP for filtering, user IDs, and span tags. City lookup can still use the original address. ([#6837](https://github.com/getsentry/relay/pull/6837))
 - Bump symbolic so Unreal crash parsing caps the length of individual values in the crash context XML. ([#6767](https://github.com/getsentry/relay/pull/6767))
 - Keep empty strings, arrays and objects in span `data` when converting transaction spans to streamed spans. ([#6725](https://github.com/getsentry/relay/pull/6725))
 - Prefer an explicit `user_agent.original` over transport client hints when inferring browser fields for logs, spans, and trace metrics. ([#6716](https://github.com/getsentry/relay/pull/6716))

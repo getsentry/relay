@@ -566,11 +566,13 @@ mod tests {
 
     #[test]
     fn test_transport_fallback_with_upstream_redaction() {
-        let db = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+        let db = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let asn = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
         let config = NormalizationConfig {
-            client_ip: Some("1.0.0.1".parse().unwrap()),
+            client_ip: Some("89.160.20.112".parse().unwrap()),
             infer_ip_address: true,
-            asn_lookup: Some(&db),
+            city_lookup: Some(&db),
+            asn_lookup: Some(&asn),
             ..Default::default()
         };
         for selector in ["$request.env", "$request.env.REMOTE_ADDR"] {
@@ -593,6 +595,10 @@ mod tests {
             assert_eq!(
                 event.user.value().and_then(|u| u.ip_address.as_str()),
                 None,
+                "{selector}"
+            );
+            assert!(
+                event.user.value().and_then(|u| u.geo.value()).is_none(),
                 "{selector}"
             );
             assert_eq!(
