@@ -6,6 +6,7 @@
     html_favicon_url = "https://raw.githubusercontent.com/getsentry/relay/master/artwork/relay-icon.png"
 )]
 
+mod client_ip;
 mod clock_drift;
 pub mod eap;
 mod event;
