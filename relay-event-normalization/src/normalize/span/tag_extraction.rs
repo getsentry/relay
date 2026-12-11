@@ -109,6 +109,7 @@ pub(crate) fn extract_span_tags_from_event(
     }
 
     let mut shared = extract_shared_tags(event, max_tag_value_size);
+    let start_type = get_event_start_type(event, &shared);
     if let Some(user) = event.user.value() {
         // We scrub the user before deriving tags so user-specific rules apply to every copy.
         // Embedded span tags used to be scrubbed in place. Preserve their `_meta` even
@@ -125,7 +126,13 @@ pub(crate) fn extract_span_tags_from_event(
         }
     }
     if let Some(spans) = event.spans.value_mut() {
-        extract_tags_for_spans(spans, max_tag_value_size, http_scrubbing_allow_list, shared);
+        extract_tags_for_spans(
+            spans,
+            max_tag_value_size,
+            http_scrubbing_allow_list,
+            shared,
+            start_type,
+        );
     }
 }
 
@@ -139,7 +146,14 @@ pub fn extract_span_tags(
     span_allowed_hosts: &[String],
 ) {
     let shared = extract_shared_tags(event, max_tag_value_size);
-    extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, shared);
+    let start_type = get_event_start_type(event, &shared);
+    extract_tags_for_spans(
+        spans,
+        max_tag_value_size,
+        span_allowed_hosts,
+        shared,
+        start_type,
+    );
 }
 
 fn extract_tags_for_spans(
@@ -147,10 +161,11 @@ fn extract_tags_for_spans(
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
     shared_tags: SharedTags,
+    start_type: Option<&str>,
 ) {
     // TODO: To prevent differences between metrics and payloads, we should not extract tags here
     // when they have already been extracted by a downstream relay.
-    let is_mobile = shared_tags.mobile.as_str() == Some("true");
+    let is_mobile = shared_tags.is_mobile();
 
     let ttid = timestamp_by_op(spans, "ui.load.initial_display");
     let ttfd = timestamp_by_op(spans, "ui.load.full_display");
@@ -166,7 +181,7 @@ fn extract_tags_for_spans(
             ttid,
             ttfd,
             is_mobile,
-            shared_tags.start_type,
+            start_type,
             span_allowed_hosts,
             None,
         );
@@ -203,7 +218,6 @@ pub fn extract_segment_span_tags(event: &Event, spans: &mut [Annotated<Span>]) {
 
 #[derive(Clone, Debug, Default)]
 struct SharedTags {
-    start_type: Option<&'static str>,
     browser_name: Annotated<String>,
     device_class: Annotated<String>,
     environment: Annotated<String>,
@@ -233,9 +247,12 @@ struct SharedTags {
 }
 
 impl SharedTags {
+    fn is_mobile(&self) -> bool {
+        self.mobile.as_str() == Some("true")
+    }
+
     fn copy_into(&self, tags: &mut SentryTags) {
         let Self {
-            start_type: _,
             browser_name,
             device_class,
             environment,
@@ -447,13 +464,12 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
 
     if MOBILE_SDKS.contains(&event.sdk_name()) {
         tags.mobile = truncate_string("true".to_owned(), max_tag_value_size);
-        tags.start_type = get_event_start_type(event);
     }
 
     if let Some(os_context) = event.context::<OsContext>()
         && let Some(os_name) = os_context.name.value()
     {
-        if tags.mobile.value().is_some_and(|v| v.as_str() == "true") {
+        if tags.is_mobile() {
             // For mabile spans, only extract os_name if app context exists.
             // This tells us if the span originated from
             // an app (as opposed to mobile browser) since we are currently focused on
@@ -1624,9 +1640,12 @@ pub fn span_op_to_category(op: &str) -> Option<&str> {
     }
 }
 
-/// Reads the event measurements to determine the start type of the event.
-fn get_event_start_type(event: &Event) -> Option<&'static str> {
-    // Check the measurements on the event to determine what kind of start type the event is.
+/// Returns the fallback start type for mobile spans without their own start type.
+fn get_event_start_type(event: &Event, shared: &SharedTags) -> Option<&'static str> {
+    if !shared.is_mobile() {
+        return None;
+    }
+
     if event.measurement(APP_START_COLD).is_some() {
         Some("cold")
     } else if event.measurement(APP_START_WARM).is_some() {
