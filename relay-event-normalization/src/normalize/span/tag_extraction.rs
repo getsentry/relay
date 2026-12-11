@@ -22,6 +22,7 @@ use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
 use crate::CityLookup;
+use crate::client_ip::value_without_modifying_remark;
 use crate::span::TABLE_NAME_REGEX;
 use crate::span::country_subregion::Subregion;
 use crate::span::description::{
@@ -95,7 +96,7 @@ pub(crate) fn extract_segment_name_from_event(event: &mut Event, max_tag_value_s
     }
 }
 
-/// Wrapper for [`extract_span_tags`].
+/// Extracts tags and measurements for spans embedded in a transaction.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
 pub(crate) fn extract_span_tags_from_event(
@@ -103,19 +104,38 @@ pub(crate) fn extract_span_tags_from_event(
     max_tag_value_size: usize,
     http_scrubbing_allow_list: &[String],
 ) {
-    // Temporarily take ownership to pass both an event reference and a mutable span reference to `extract_span_tags`.
-    let mut spans = std::mem::take(&mut event.spans);
-    let Some(spans_vec) = spans.value_mut() else {
+    if event.spans.value().is_none_or(Vec::is_empty) {
         return;
-    };
-    extract_span_tags(
-        event,
-        spans_vec.as_mut_slice(),
-        max_tag_value_size,
-        http_scrubbing_allow_list,
-    );
+    }
 
-    event.spans = spans;
+    let mut shared = extract_shared_tags(event, max_tag_value_size);
+    let start_type = (shared.mobile.as_str() == Some("true"))
+        .then(|| get_event_start_type(event))
+        .flatten();
+    if let Some(user) = event.user.value() {
+        // We scrub the user before deriving tags so user-specific rules apply to every copy.
+        // Embedded span tags used to be scrubbed in place. Preserve their `_meta` even
+        // when scrubbing removed the value, such as the user's IP address.
+        // Keep this out of `extract_shared_tags` so the segment synthesized later still
+        // omits removed fields entirely.
+        for (tag, source) in [
+            (&mut shared.user_email, user.email.meta()),
+            (&mut shared.user_username, user.username.meta()),
+            (&mut shared.user_id, user.id.meta()),
+            (&mut shared.user_ip, user.ip_address.meta()),
+        ] {
+            inherit_redactions(tag, source);
+        }
+    }
+    if let Some(spans) = event.spans.value_mut() {
+        extract_tags_for_spans(
+            spans,
+            max_tag_value_size,
+            http_scrubbing_allow_list,
+            shared,
+            start_type,
+        );
+    }
 }
 
 /// Extracts tags and measurements from event and spans and materializes them into the spans.
@@ -127,14 +147,29 @@ pub fn extract_span_tags(
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
 ) {
+    let shared = extract_shared_tags(event, max_tag_value_size);
+    let start_type = (shared.mobile.as_str() == Some("true"))
+        .then(|| get_event_start_type(event))
+        .flatten();
+    extract_tags_for_spans(
+        spans,
+        max_tag_value_size,
+        span_allowed_hosts,
+        shared,
+        start_type,
+    );
+}
+
+fn extract_tags_for_spans(
+    spans: &mut [Annotated<Span>],
+    max_tag_value_size: usize,
+    span_allowed_hosts: &[String],
+    shared_tags: SharedTags,
+    start_type: Option<&str>,
+) {
     // TODO: To prevent differences between metrics and payloads, we should not extract tags here
     // when they have already been extracted by a downstream relay.
-    let shared_tags = extract_shared_tags(event, max_tag_value_size);
-    let is_mobile = shared_tags
-        .mobile
-        .value()
-        .is_some_and(|v| v.as_str() == "true");
-    let start_type = is_mobile.then(|| get_event_start_type(event)).flatten();
+    let is_mobile = shared_tags.mobile.as_str() == Some("true");
 
     let ttid = timestamp_by_op(spans, "ui.load.initial_display");
     let ttfd = timestamp_by_op(spans, "ui.load.full_display");
@@ -326,6 +361,26 @@ impl SharedTags {
     }
 }
 
+/// Copy redaction remarks without propagating original values or validation errors.
+fn inherit_redactions(tag: &mut Annotated<String>, source: &Meta) {
+    let mut remarks = source.iter_remarks().peekable();
+    if remarks.peek().is_none() {
+        return;
+    }
+    let kept = tag.as_str().map(str::len);
+    for remark in remarks {
+        let mut remark = remark.clone();
+        // Truncation or suppression can invalidate the range on the copied text.
+        if let (Some(len), Some((_, end))) = (kept, remark.range)
+            && end > len
+        {
+            remark.range = None;
+        }
+        tag.meta_mut().add_remark(remark);
+    }
+    tag.meta_mut().set_original_length(source.original_length());
+}
+
 /// Extracts tags shared by every span.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
@@ -337,14 +392,15 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     }
 
     if let Some(user) = event.user.value() {
-        if let Some(user) = get_event_user_tag(user) {
-            tags.user = truncate_string(user, max_tag_value_size);
+        let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
+        if let Some(tag) = get_event_user_tag(user) {
+            tags.user = truncate_string(tag, max_tag_value_size);
         }
         if let Some(user_id) = user.id.value() {
             tags.user_id = truncate_string(user_id.as_str().to_owned(), max_tag_value_size);
         }
-        if let Some(user_ip) = user.ip_address.value() {
-            tags.user_ip = truncate_string(user_ip.as_str().to_owned(), max_tag_value_size);
+        if let Some(user_ip) = user_ip {
+            tags.user_ip = truncate_string(user_ip.to_owned(), max_tag_value_size);
         }
         if let Some(user_username) = user.username.value() {
             tags.user_username =
@@ -413,7 +469,7 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     if let Some(os_context) = event.context::<OsContext>()
         && let Some(os_name) = os_context.name.value()
     {
-        if tags.mobile.value().is_some_and(|v| v.as_str() == "true") {
+        if tags.mobile.as_str() == Some("true") {
             // For mabile spans, only extract os_name if app context exists.
             // This tells us if the span originated from
             // an app (as opposed to mobile browser) since we are currently focused on
@@ -1584,9 +1640,8 @@ pub fn span_op_to_category(op: &str) -> Option<&str> {
     }
 }
 
-/// Reads the event measurements to determine the start type of the event.
+/// Returns the fallback start type for mobile spans without their own start type.
 fn get_event_start_type(event: &Event) -> Option<&'static str> {
-    // Check the measurements on the event to determine what kind of start type the event is.
     if event.measurement(APP_START_COLD).is_some() {
         Some("cold")
     } else if event.measurement(APP_START_WARM).is_some() {

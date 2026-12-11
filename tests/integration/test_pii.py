@@ -215,3 +215,37 @@ def test_logentry_formatted_data_scrubbing_settings(
 
     if non_destructive.additional_checks:
         assert non_destructive.additional_checks(formatted_value)
+
+
+def test_ip_hash_uses_final_identity(mini_sentry, relay):
+    ip = "1.0.0.1"
+    project = mini_sentry.add_basic_project_config(42)
+    config = project["config"]
+    config["piiConfig"]["applications"]["$user.ip_address"] = ["@ip:hash"]
+    # The legacy pass replaces the username. It is still a competing identifier.
+    config.setdefault("datascrubbingSettings", {}).update(
+        {"scrubData": True, "scrubDefaults": False, "sensitiveFields": ["username"]}
+    )
+    ingress = relay(mini_sentry)
+    ingress.send_event(42, {"user": {"ip_address": ip, "username": "original"}})
+    user = mini_sentry.get_captured_envelope().get_event()["user"]
+    assert user["username"] == "[Filtered]"
+    assert user.get("ip_address") != ip
+    assert user.get("id") is None
+
+
+def test_ip_hash_respects_user_id_removal(mini_sentry, relay):
+    ip = "1.0.0.1"
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["piiConfig"]["applications"].update(
+        {"$user.ip_address": ["@ip:hash"], "$user.id": ["@anything:remove"]}
+    )
+    ingress = relay(mini_sentry)
+    for identity in (
+        {},  # The ID removal rule also applies to the fallback hash.
+        {"id": "sdk-id"},  # Removing an SDK ID blocks backfill from the IP hash.
+    ):
+        ingress.send_event(42, {"user": {"ip_address": ip, **identity}})
+        user = mini_sentry.get_captured_envelope().get_event().get("user") or {}
+        assert user.get("id") is None
+        assert user.get("ip_address") != ip
