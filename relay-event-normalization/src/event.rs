@@ -74,7 +74,7 @@ pub struct NormalizationConfig<'a> {
     ///
     /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
     /// `request` context, this IP address gets added to the `user` context.
-    pub client_ip: Option<&'a IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
 
     /// Specifies whether the client_ip should be used to determine the ip address of the user.
     pub infer_ip_address: bool,
@@ -283,7 +283,8 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
     );
     let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
 
-    let client_ip = config.client_ip.filter(|_| config.infer_ip_address);
+    let transport = config.client_ip.map(IpAddr::from);
+    let client_ip = transport.as_ref().filter(|_| config.infer_ip_address);
 
     // Process security reports first to ensure all props.
     normalize_security_report(event, client_ip, &config.user_agent);
@@ -298,7 +299,7 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
     );
 
     if let Some(city_lookup) = config.city_lookup {
-        normalize_user_geoinfo(city_lookup, &mut event.user, config.client_ip);
+        normalize_user_geoinfo(city_lookup, &mut event.user, transport.as_ref());
     }
 
     // Validate the basic attributes we extract metrics from
@@ -437,8 +438,8 @@ pub fn normalize_ip_addresses(
         .map(|s| s.infer_ip())
         .unwrap_or_default();
 
-    let client_ip = client_ip
-        .filter(|ip| infer_ip != AutoInferSetting::Never && !ip.is_auto() && ip.is_valid());
+    let client_ip =
+        client_ip.filter(|ip| infer_ip != AutoInferSetting::Never && ip.address().is_some());
     let remote_addr_ip = normalize_remote_addr(request, client_ip);
 
     if infer_ip == AutoInferSetting::Never {
@@ -542,7 +543,7 @@ pub fn normalize_user_geoinfo(
         .value()
         .filter(|ip| !ip.is_auto())
         .or(ip_addr)
-        .and_then(|ip| ip.as_str().parse().ok())
+        .and_then(IpAddr::address)
         && let Some(geo) = city_lookup.lookup(ip_address)
     {
         user.geo.set_value(Some(geo));
@@ -2101,7 +2102,7 @@ mod tests {
             csp: Annotated::from(Csp::default()),
             ..Default::default()
         };
-        let ipaddr = IpAddr("213.164.1.114".to_owned());
+        let ipaddr = IpAddr::parse("213.164.1.114").unwrap();
 
         let client_ip = Some(&ipaddr);
 
