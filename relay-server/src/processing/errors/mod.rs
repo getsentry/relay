@@ -67,7 +67,7 @@ impl OutcomeError for Error {
 /// It processes all kinds of error events, user feedback, crashes, ...
 pub struct ErrorsProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: Option<CityLookup>,
+    city_lookup: Option<CityLookup>,
     asn_lookup: Option<AsnLookup>,
 }
 
@@ -75,12 +75,12 @@ impl ErrorsProcessor {
     /// Creates a new [`Self`].
     pub fn new(
         limiter: Arc<QuotaRateLimiter>,
-        geoip_lookup: Option<CityLookup>,
+        city_lookup: Option<CityLookup>,
         asn_lookup: Option<AsnLookup>,
     ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
             asn_lookup,
         }
     }
@@ -140,7 +140,7 @@ impl processing::Processor for ErrorsProcessor {
         process::finalize(&mut error, ctx)?;
         let after_filter = process::normalize(
             &mut error,
-            self.geoip_lookup.as_ref(),
+            self.city_lookup.as_ref(),
             self.asn_lookup.as_ref(),
             ctx,
         )?;

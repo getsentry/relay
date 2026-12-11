@@ -6,7 +6,7 @@ use relay_event_schema::processor::{self, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
 use relay_protocol::Annotated;
 
-use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip};
+use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip_and_geo};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
 use crate::{AsnLookup, CityLookup, trimming};
@@ -80,19 +80,19 @@ pub fn normalize(
     replay: &mut Annotated<Replay>,
     client_ip: Option<IpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
-    geoip_lookup: Option<&CityLookup>,
+    city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
 ) {
     let _ = processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
-        let ip = process_user_ip(
+        let resolved = process_user_ip_and_geo(
             &mut replay_value.request,
             &mut replay_value.user,
             ClientIpConfig {
                 platform: replay_value.platform.as_str(),
                 sdk: replay_value.sdk.value(),
                 client_ip,
-                geoip_lookup,
+                city_lookup,
                 infer_ip_address: true,
                 security_report: false,
             },
@@ -100,7 +100,7 @@ pub fn normalize(
             Default::default(),
         )?;
         if let Some(db) = asn_lookup {
-            enrich_asn_tags(&mut replay_value.tags, ip.lookup(), db);
+            enrich_asn_tags(&mut replay_value.tags, resolved.enrichment_ip(), db);
         }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);

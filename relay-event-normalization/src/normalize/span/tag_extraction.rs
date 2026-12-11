@@ -881,7 +881,7 @@ pub fn extract_tags(
     is_mobile: bool,
     start_type: Option<&str>,
     span_allowed_hosts: &[String],
-    geoip_lookup: Option<&CityLookup>,
+    city_lookup: Option<&CityLookup>,
 ) -> SentryTags {
     let mut span_tags = SentryTags::default();
 
@@ -1143,13 +1143,13 @@ pub fn extract_tags(
             }
             // Standalone vital spans don't come from an event with geo data.
             // Derive geo data from the client address inferred on the span.
-            if let Some(geoip_lookup) = geoip_lookup
+            if let Some(city_lookup) = city_lookup
                 && let Some(client_address) = span
                     .data
                     .value()
                     .and_then(|data| data.get_str(CLIENT__ADDRESS))
                     .and_then(|ip| ip.parse().ok())
-                && let Some(geo) = geoip_lookup.lookup(client_address)
+                && let Some(geo) = city_lookup.lookup(client_address)
                 && let Some(country_code) = geo.country_code.value()
             {
                 span_tags.user_country_code = country_code.to_owned().into();

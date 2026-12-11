@@ -101,7 +101,7 @@ pub fn expand(
 /// Normalizes a replay event.
 pub fn normalize(
     replay: &mut Managed<ExpandedReplay>,
-    geoip_lookup: Option<&CityLookup>,
+    city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
@@ -120,7 +120,7 @@ pub fn normalize(
                 event,
                 client_addr,
                 &user_agent.as_deref(),
-                geoip_lookup,
+                city_lookup,
                 asn_lookup.filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
             );
         }

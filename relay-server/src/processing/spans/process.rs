@@ -5,7 +5,7 @@ use relay_config::ByteSize;
 use relay_conventions::attributes::SENTRY__SEGMENT__ID;
 use relay_event_normalization::eap::{Ingress, Pipeline};
 use relay_event_normalization::{
-    AsnLookup, CityLookup, RequiredMode, SchemaProcessor, eap, normalize_span_ip,
+    AsnLookup, CityLookup, RequiredMode, SchemaProcessor, eap, enrich_span_city_and_asn,
 };
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2};
@@ -227,14 +227,14 @@ fn parse_and_validate_span_attachment(
 /// Normalizes individual spans.
 pub fn normalize(
     spans: &mut Managed<ExpandedSpans>,
-    geo_lookup: Option<&CityLookup>,
+    city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) {
     let settings = spans.settings;
     let user_agent = utils::normalize::user_agent(spans.headers.meta(), settings.infer_user_agent);
     let ingress = spans.ingress.clone();
-    let asn = asn_lookup.filter(|_| {
+    let asn_lookup = asn_lookup.filter(|_| {
         ctx.project_info
             .has_feature(relay_dynamic_config::Feature::ClientAsnLookup)
     });
@@ -247,7 +247,7 @@ pub fn normalize(
                 ingress.as_ref(),
                 settings,
                 headers,
-                (geo_lookup, asn),
+                (city_lookup, asn_lookup),
                 &user_agent,
                 ctx,
             )
@@ -263,7 +263,7 @@ fn normalize_span(
     ingress: Option<&Ingress>,
     settings: Settings,
     headers: &EnvelopeHeaders,
-    (geo_lookup, asn): (Option<&CityLookup>, Option<&AsnLookup>),
+    (city_lookup, asn_lookup): (Option<&CityLookup>, Option<&AsnLookup>),
     user_agent: &eap::UserAgentNormalizer,
     ctx: Context<'_>,
 ) -> Result<()> {
@@ -304,7 +304,7 @@ fn normalize_span(
             eap::normalize_inject_client_address(&mut span.attributes, meta.client_addr());
         }
         user_agent.normalize(&mut span.attributes);
-        normalize_span_ip(&mut span.attributes, geo_lookup, asn);
+        enrich_span_city_and_asn(&mut span.attributes, city_lookup, asn_lookup);
         eap::normalize_dsc(&mut span.attributes, &span.is_segment, headers.dsc());
         eap::normalize_trace_status(&mut span.attributes, &span.is_segment, &span.status);
         if ctx.is_processing() {

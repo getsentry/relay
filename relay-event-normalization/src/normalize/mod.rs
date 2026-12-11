@@ -568,7 +568,7 @@ mod tests {
         normalize_event(
             &mut event,
             &NormalizationConfig {
-                geoip_lookup: Some(&lookup),
+                city_lookup: Some(&lookup),
                 ..Default::default()
             },
         );
@@ -730,7 +730,7 @@ mod tests {
             &mut event,
             &NormalizationConfig {
                 client_ip: Some(ip_address),
-                geoip_lookup: Some(&geo),
+                city_lookup: Some(&geo),
                 infer_ip_address: true,
                 ..Default::default()
             },
@@ -753,7 +753,7 @@ mod tests {
             &mut event,
             &NormalizationConfig {
                 client_ip: Some(ip_address),
-                geoip_lookup: Some(&geo),
+                city_lookup: Some(&geo),
                 ..Default::default()
             },
         );
@@ -780,7 +780,7 @@ mod tests {
             &mut event,
             &NormalizationConfig {
                 client_ip: Some(ip_address),
-                geoip_lookup: Some(&geo),
+                city_lookup: Some(&geo),
                 infer_ip_address: false,
                 ..Default::default()
             },
@@ -808,7 +808,7 @@ mod tests {
             &mut event,
             &NormalizationConfig {
                 client_ip: Some(ip_address),
-                geoip_lookup: Some(&geo),
+                city_lookup: Some(&geo),
                 infer_ip_address: true,
                 ..Default::default()
             },
@@ -1931,7 +1931,7 @@ mod tests {
         normalize_event(
             &mut event,
             &NormalizationConfig {
-                geoip_lookup: Some(&lookup),
+                city_lookup: Some(&lookup),
                 ..Default::default()
             },
         );
