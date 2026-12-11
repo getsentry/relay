@@ -163,7 +163,7 @@ pub fn finalize(
 
 pub fn normalize(
     error: &mut Managed<ExpandedError>,
-    geoip_lookup: Option<&CityLookup>,
+    city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) -> Result<AfterFiltering, Rejected<Error>> {
@@ -177,7 +177,7 @@ pub fn normalize(
             error.fully_normalized,
             scoping.project_id,
             ctx,
-            geoip_lookup,
+            city_lookup,
             asn_lookup,
         )?;
 

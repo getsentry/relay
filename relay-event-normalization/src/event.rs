@@ -35,7 +35,7 @@ use relay_sampling::DynamicSamplingContext;
 use smallvec::SmallVec;
 use uuid::Uuid;
 
-use crate::client_ip::{ResolvedClientIp, process_client_ip};
+use crate::client_ip::{ResolvedClientIp, process_event_ip};
 use crate::normalize::request;
 use crate::span::ai::enrich_ai_event_data;
 use crate::span::tag_extraction::{extract_segment_name_from_event, extract_span_tags_from_event};
@@ -146,8 +146,8 @@ pub struct NormalizationConfig<'a> {
     /// Metadata for AI models including costs and context size.
     pub ai_model_metadata: Option<&'a ModelMetadata>,
 
-    /// An initialized GeoIP lookup.
-    pub geoip_lookup: Option<&'a CityLookup>,
+    /// Local City database for user geo enrichment.
+    pub city_lookup: Option<&'a CityLookup>,
 
     /// Local ASN database for projects with client ASN lookup enabled.
     pub asn_lookup: Option<&'a AsnLookup>,
@@ -212,7 +212,7 @@ impl Default for NormalizationConfig<'_> {
             max_tag_value_length: usize::MAX,
             span_description_rules: Default::default(),
             performance_score: Default::default(),
-            geoip_lookup: Default::default(),
+            city_lookup: Default::default(),
             asn_lookup: None,
             ai_model_metadata: Default::default(),
             enable_trimming: false,
@@ -347,7 +347,7 @@ pub fn normalize_event_before_filter(
         normalize_security_report(event, &config.user_agent);
 
         normalize(event, meta, config);
-        pending.ip = process_client_ip(event, config, rules)?;
+        pending.ip = process_event_ip(event, config, rules)?;
 
         if config.enrich_spans {
             if !rules.is_empty() && event.spans.value().is_some_and(|spans| !spans.is_empty()) {
@@ -2052,7 +2052,7 @@ mod tests {
         // This call should fill the event headers with info from the user_agent which is
         // tested below.
         normalize_security_report(&mut event, &user_agent);
-        process_client_ip(
+        process_event_ip(
             &mut event,
             &NormalizationConfig {
                 client_ip: Some(ipaddr),
