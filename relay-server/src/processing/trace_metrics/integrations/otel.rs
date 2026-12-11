@@ -82,6 +82,10 @@ impl processing::Processor for OtelTraceMetricsIntegrationProcessor {
                 records,
                 ctx.config.max_expanded_trace_metric_operations(),
                 ctx.config.max_expanded_trace_metrics_size(),
+                ctx.global_config
+                    .options
+                    .otel_metrics_max_histogram_buckets
+                    .unwrap_or(relay_otel::DEFAULT_MAX_STORED_BUCKETS),
             )
         })?;
         Ok(Output::intermediates(intermediates))
@@ -99,6 +103,7 @@ fn expand(
     records: &mut RecordKeeper,
     max_ops: usize,
     max_size: ByteSize,
+    max_stored_buckets: usize,
 ) -> Result<Intermediates> {
     // Byte counts change from the size of the payload to the size of the converted trace metrics.
     records.lenient(DataCategory::TraceMetricByte);
@@ -122,6 +127,7 @@ fn expand(
                     metric,
                     resource,
                     scope,
+                    max_stored_buckets,
                     &mut |metric| {
                         total_size += calculate_memory_size(&metric);
                         if total_size > max_size.as_bytes() {

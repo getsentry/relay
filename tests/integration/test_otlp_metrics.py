@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone, timedelta
 
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
@@ -586,6 +587,59 @@ def test_otlp_metrics_downscaled_histogram(
             "traceId": matches_any(),
         }
     ]
+
+
+def test_otlp_metrics_max_histogram_buckets_option(mini_sentry, relay):
+    """The global config limits the amount of stored histogram buckets."""
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = [
+        "organizations:tracemetrics-ingestion",
+        "organizations:relay-otel-metrics-endpoint",
+    ]
+    mini_sentry.global_config["options"]["relay.otel-metrics.max-histogram-buckets"] = 4
+    relay = relay(mini_sentry)
+
+    ts_nanos = str(int(datetime.now(timezone.utc).timestamp() * 1e6) * 1000)
+
+    otel_metrics_payload = {
+        "resourceMetrics": [
+            {
+                "scopeMetrics": [
+                    {
+                        "metrics": [
+                            {
+                                "name": "http.server.duration",
+                                "histogram": {
+                                    "aggregationTemporality": 1,
+                                    "dataPoints": [
+                                        {
+                                            "timeUnixNano": ts_nanos,
+                                            "count": "8",
+                                            "bucketCounts": ["1"] * 8,
+                                            "explicitBounds": [
+                                                float(i) for i in range(1, 8)
+                                            ],
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    relay.send_otel_metrics(project_id, json=otel_metrics_payload)
+
+    envelope = mini_sentry.get_captured_envelope()
+    item = json.loads(envelope.items[0].payload.bytes.decode())["items"][0]
+    attributes = item["attributes"]
+
+    # The 8 buckets are merged in pairs into 4 buckets.
+    assert attributes["sentry._internal.bucket_counts"]["value"] == [2, 2, 2, 2]
+    assert attributes["sentry._internal.histogram_merge_shift"]["value"] == 1
 
 
 def test_otlp_metrics_invalid(mini_sentry, relay):
