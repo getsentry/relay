@@ -23,8 +23,8 @@ use relay_event_schema::processor::{self, ProcessingAction, ProcessingState, Pro
 use relay_event_schema::protocol::{
     AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
     EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-    PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags, Timestamp,
-    TraceContext, TraceId, User, VALID_PLATFORMS,
+    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
+    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
@@ -438,13 +438,14 @@ pub fn normalize_ip_addresses(
         .map(|s| s.infer_ip())
         .unwrap_or_default();
 
-    let client_ip =
-        client_ip.filter(|ip| infer_ip != AutoInferSetting::Never && ip.address().is_some());
+    let client_ip = client_ip.filter(|ip| {
+        infer_ip != AutoInferSetting::Never && matches!(ip.parsed(), ParsedIp::Address(_))
+    });
     let remote_addr_ip = normalize_remote_addr(request, client_ip);
 
     if infer_ip == AutoInferSetting::Never {
         if let Some(user) = user.value_mut()
-            && user.ip_address.value().is_some_and(IpAddr::is_auto)
+            && let Some(ParsedIp::Auto) = user.ip_address.value().map(IpAddr::parsed)
         {
             user.ip_address.set_value(None);
         }
@@ -467,15 +468,14 @@ pub fn normalize_ip_addresses(
         return;
     }
 
-    // We will infer IP addresses if:
-    // * The IP address is {{auto}}
-    // * the infer_ip setting is set to "auto"
-    let should_be_inferred = match user.value() {
-        Some(user) => match user.ip_address.value() {
-            Some(ip) => ip.is_auto(),
-            None => matches!(infer_ip, AutoInferSetting::Auto),
-        },
-        None => matches!(infer_ip, AutoInferSetting::Auto),
+    let supplied = user
+        .value()
+        .and_then(|u| u.ip_address.value())
+        .map(IpAddr::parsed);
+    let should_be_inferred = match supplied {
+        Some(ParsedIp::Auto) => true,
+        Some(ParsedIp::Address(_) | ParsedIp::Replacement) => false,
+        None => infer_ip == AutoInferSetting::Auto,
     };
 
     if should_be_inferred {
@@ -515,8 +515,10 @@ fn normalize_remote_addr(
     let env = request.value_mut().as_mut()?.env.value_mut().as_mut()?;
     let remote_addr = env.get_mut("REMOTE_ADDR")?;
     let ip = IpAddr::parse(remote_addr.as_str()?).ok()?;
-    if !ip.is_auto() {
-        return Some(ip);
+    match ip.parsed() {
+        ParsedIp::Address(_) => return Some(ip),
+        ParsedIp::Replacement => return None,
+        ParsedIp::Auto => {}
     }
 
     if let Some(ip) = client_ip {
@@ -538,12 +540,12 @@ pub fn normalize_user_geoinfo(
     if user.geo.value().is_some() {
         return;
     }
-    if let Some(ip_address) = user
-        .ip_address
-        .value()
-        .filter(|ip| !ip.is_auto())
-        .or(ip_addr)
-        .and_then(IpAddr::address)
+    let address = match user.ip_address.value().map(IpAddr::parsed) {
+        Some(ParsedIp::Address(ip)) => Some(ip),
+        Some(ParsedIp::Auto) | None => ip_addr.and_then(IpAddr::address),
+        Some(ParsedIp::Replacement) => None,
+    };
+    if let Some(ip_address) = address
         && let Some(geo) = city_lookup.lookup(ip_address)
     {
         user.geo.set_value(Some(geo));

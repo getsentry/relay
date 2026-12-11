@@ -491,13 +491,8 @@ impl IpAddr {
     pub fn address(&self) -> Option<net::IpAddr> {
         match self.parsed {
             ParsedIp::Address(ip) => Some(ip),
-            _ => None,
+            ParsedIp::Auto | ParsedIp::Replacement => None,
         }
-    }
-
-    /// Checks if the IP address is set to the auto marker.
-    pub fn is_auto(&self) -> bool {
-        self.parsed == ParsedIp::Auto
     }
 
     /// Returns the original field text or its replacement.
