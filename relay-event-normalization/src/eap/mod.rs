@@ -1487,35 +1487,25 @@ mod tests {
 
     #[test]
     fn test_normalize_user_geo_existing() {
-        let mut attributes = Annotated::from_json(
-            r#"{
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          },
-          "user.geo.city": {
-            "type": "string",
-            "value": "Foo Hausen"
-          }
-        }"#,
-        )
-        .unwrap();
+        for key in [
+            USER__GEO__CITY,
+            USER__GEO__COUNTRY_CODE,
+            USER__GEO__REGION,
+            USER__GEO__SUBDIVISION,
+            USER__GEO__SUBREGION,
+        ] {
+            let mut attrs = Attributes::new();
+            attrs.insert(CLIENT__ADDRESS, "89.160.20.112");
+            attrs.insert(key, "supplied");
+            let mut attributes = Annotated::new(attrs);
+            let original = attributes.clone();
 
-        normalize_user_geo(&mut attributes, |_| unreachable!());
+            normalize_user_geo(&mut attributes, |_| {
+                panic!("unexpected City lookup for {key}")
+            });
 
-        assert_annotated_snapshot!(attributes, @r#"
-        {
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          },
-          "user.geo.city": {
-            "type": "string",
-            "value": "Foo Hausen"
-          }
+            assert_eq!(attributes, original);
         }
-        "#
-        );
     }
 
     #[test]
