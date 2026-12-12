@@ -94,6 +94,8 @@ PROCESSING_PROJECTS = (
         id="remove-destination",
         applications={
             "tags.'client.as.organization'": ["@anything:remove"],
+            "contexts.trace.data.'client.as.organization'": ["@anything:remove"],
+            "$span.data.'client.as.organization'": ["@anything:remove"],
             "$span.attributes.'client.as.organization'.value": ["@anything:remove"],
         },
         events=(EventCase(id="number-only", expected={NUMBER: 15169}),),
@@ -398,6 +400,7 @@ def test_client_asn_scrubbed_ip_and_indexed_destination(
             "$user.ip_address": ["replace-ip"],
             "$span.attributes.'client.address'.value": ["replace-ip"],
             "spans.1.data.'client.as.organization'": ["@anything:remove"],
+            "$span.attributes.'client.as.organization'.value": ["@anything:remove"],
         }
     )
     events = events_consumer()
@@ -439,6 +442,7 @@ def test_client_asn_scrubbed_ip_and_indexed_destination(
         )
     assert by_id[tx["contexts"]["trace"]["span_id"]] == (15169, "Google Inc.")
     assert by_id[first["span_id"]] == (15169, "Google Inc.")
-    assert by_id["eeeeeeeeeeeeeeee"] == (15169, "Google Inc.")
+    # Only the standalone span matches the V2 attribute selector.
+    assert by_id["eeeeeeeeeeeeeeee"] == (15169, None)
     assert by_id["cccccccccccccccc"] == (15169, None)
     assert by_id["dddddddddddddddd"] == (15169, "Google Inc.")

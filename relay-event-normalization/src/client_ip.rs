@@ -66,6 +66,7 @@
 //! - After inference, prefer `client.address` over `user.ip_address`. Only IP
 //!   literals qualify. A hostname, socket name, or modified address blocks fallback.
 //! - Preserve ASN already supplied or scrubbed on a transaction segment or embedded span.
+//!   Transaction PII rules scrub derived ASN in `contexts.trace.data` and `spans[i].data`.
 //! - Standalone spans use the same eligible address for City and ASN. Span PII rules
 //!   apply to the derived attributes.
 
@@ -77,10 +78,10 @@ use relay_conventions::attributes::{
     USER__GEO__COUNTRY_CODE, USER__GEO__REGION, USER__GEO__SUBDIVISION, USER__GEO__SUBREGION,
     USER__IP_ADDRESS,
 };
-use relay_event_schema::processor::{ProcessingAction, ProcessingResult, ValueType};
+use relay_event_schema::processor::{ProcessingAction, ProcessingResult};
 use relay_event_schema::protocol::{
     Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, Geo,
-    IpAddr as ProtocolIp, ParsedIp, Request, SpanData, SpanV2, Tags, User,
+    IpAddr as ProtocolIp, ParsedIp, Request, SpanData, Tags, User,
 };
 use relay_pii::ProjectPii;
 use relay_pii::UserIpRetention::{ApplyRules, HashOnly};
@@ -157,7 +158,7 @@ pub fn process_event_ip(
     )?;
     if let Some(db) = config.asn_lookup {
         if event.ty.value() == Some(&EventType::Transaction) {
-            enrich_transaction_asn(event, resolved.enrichment_ip, db, rules);
+            enrich_transaction_asn(event, resolved.enrichment_ip, db);
         } else {
             enrich_asn_tags(&mut event.tags, resolved.enrichment_ip, db);
         }
@@ -409,7 +410,10 @@ fn enrich_span_ip(
         return;
     };
     if let Some((number, org)) = asn_lookup.and_then(|db| db.lookup(ip)) {
-        set_asn_fields(attributes, number, org);
+        attributes.insert(CLIENT__AS__NUMBER, i64::from(number));
+        if let Some(org) = org {
+            attributes.insert(CLIENT__AS__ORGANIZATION, org);
+        }
     }
     if let Some(geo) = city_lookup.and_then(|lookup| lookup(ip)) {
         let subregion = geo
@@ -427,27 +431,17 @@ fn enrich_span_ip(
     }
 }
 
-fn enrich_transaction_asn(
-    event: &mut Event,
-    ip: Option<IpAddr>,
-    db: &AsnLookup,
-    rules: ProjectPii<'_>,
-) {
+fn enrich_transaction_asn(event: &mut Event, ip: Option<IpAddr>, db: &AsnLookup) {
     let Some(ip) = ip else { return };
-    // Resolve and scrub the shared attributes once, when a span needs them.
-    let shared = LazyCell::new(|| {
-        let (number, org) = db.lookup(ip)?;
-        Some(scrubbed_span_fields(number, org, rules))
-    });
+    let asn = LazyCell::new(|| db.lookup(ip));
     let inherit = |data: &mut Annotated<SpanData>| {
         if !blocks_asn_enrichment(data, SpanData::contains)
-            && let Some(fields) = &*shared
+            && let Some((number, organization)) = *asn
         {
             let data = data.get_or_insert_with(SpanData::default);
-            for (key, field) in ASN_KEYS.into_iter().zip(fields) {
-                if field.value().is_some() || !field.meta().is_empty() {
-                    data.other.insert(key.to_owned(), field.clone());
-                }
+            data.insert_value(CLIENT__AS__NUMBER, i64::from(number));
+            if let Some(organization) = organization {
+                data.insert_value(CLIENT__AS__ORGANIZATION, organization.to_owned());
             }
         }
     };
@@ -479,53 +473,6 @@ fn blocks_asn_enrichment<T>(field: &Annotated<T>, contains: impl Fn(&T, &str) ->
             .is_some_and(|value| ASN_KEYS.into_iter().any(|key| contains(value, key)))
 }
 
-fn set_asn_fields(fields: &mut Attributes, number: u32, organization: Option<&str>) {
-    fields.insert(CLIENT__AS__NUMBER, i64::from(number));
-    if let Some(org) = organization {
-        fields.insert(CLIENT__AS__ORGANIZATION, org);
-    }
-}
-
-/// Scrub the generated values in [`ASN_KEYS`] order before writing them to the transaction.
-fn scrubbed_span_fields(
-    number: u32,
-    organization: Option<&str>,
-    rules: ProjectPii<'_>,
-) -> [Annotated<Value>; 2] {
-    if rules.is_empty() {
-        return [
-            Annotated::new(Value::I64(i64::from(number))),
-            organization.map(Value::from).into(),
-        ];
-    }
-
-    let mut fields = Attributes::new();
-    set_asn_fields(&mut fields, number, organization);
-    let mut span = Annotated::new(SpanV2 {
-        attributes: fields.into(),
-        ..Default::default()
-    });
-    if relay_pii::eap::scrub(ValueType::Span, &mut span, rules.advanced, rules.legacy).is_err() {
-        return Default::default();
-    }
-
-    let Annotated(attributes, meta): Annotated<Attributes> = span.and_then(|span| span.attributes);
-    if let Some(mut attributes) = attributes {
-        return ASN_KEYS.map(|key| {
-            attributes
-                .0
-                .remove(key)
-                .unwrap_or_default()
-                .and_then(|a| a.value.value)
-        });
-    }
-
-    // The temporary parent is absent from the forwarded transaction. Preserve its removal
-    // on each field it contained so a later normalizer cannot generate the ASN again.
-    let organization_meta = organization.map(|_| meta.clone()).unwrap_or_default();
-    [Annotated(None, meta), Annotated(None, organization_meta)]
-}
-
 #[cfg(test)]
 mod tests {
     use relay_event_schema::processor::{ProcessingState, process_value};
@@ -534,51 +481,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn test_transaction_asn_preserves_attribute_removal_across_hops() {
-        let db = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
-        let ip = Some("89.160.20.112".parse().unwrap());
-        let rules: PiiConfig = serde_json::from_value(json!({
-            "applications": {"$span.attributes": ["@anything:remove"]}
-        }))
-        .unwrap();
-        let mut event = Annotated::<Event>::from_json(
-            r#"{"type":"transaction","contexts":{"trace":{"data":{"http.request.method":"GET"}}},"spans":[{"data":{"http.request.method":"POST"}}]}"#,
-        )
-        .unwrap();
-        enrich_transaction_asn(
-            event.value_mut().as_mut().unwrap(),
-            ip,
-            &db,
-            ProjectPii {
-                advanced: Some(&rules),
-                legacy: None,
-            },
-        );
-
-        let wire = event.to_json().unwrap();
-        let payload: serde_json::Value = serde_json::from_str(&wire).unwrap();
-        for (path, method) in [("/contexts/trace/data", "GET"), ("/spans/0/data", "POST")] {
-            let data = payload.pointer(path).unwrap();
-            let meta = payload.pointer(&format!("/_meta{path}")).unwrap();
-            assert_eq!(data["http.request.method"], method);
-            for key in ASN_KEYS {
-                assert!(data[key].is_null());
-                assert_eq!(meta[key][""]["rem"], json!([["@anything:remove", "x"]]));
-            }
-        }
-
-        // A second normalizer only has the forwarded event and its own rules.
-        let mut forwarded = Annotated::<Event>::from_json(&wire).unwrap();
-        enrich_transaction_asn(
-            forwarded.value_mut().as_mut().unwrap(),
-            ip,
-            &db,
-            ProjectPii::default(),
-        );
-        assert_eq!(forwarded.to_json().unwrap(), wire);
-    }
 
     #[test]
     fn test_span_ip_source_eligibility() {
