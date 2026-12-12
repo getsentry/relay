@@ -303,6 +303,7 @@ pub fn normalize_user_geo(
         USER__GEO__CITY,
         USER__GEO__SUBDIVISION,
         USER__GEO__REGION,
+        USER__GEO__SUBREGION,
     ]
     .into_iter()
     .any(|key| attributes.contains_key(key))
@@ -334,7 +335,7 @@ pub fn normalize_user_geo(
         attributes.insert(USER__GEO__SUBDIVISION, geo.subdivision);
         attributes.insert(USER__GEO__REGION, geo.region);
         if let Some(subregion) = subregion {
-            attributes.insert_if_missing(USER__GEO__SUBREGION, || (subregion as u8).to_string());
+            attributes.insert(USER__GEO__SUBREGION, (subregion as u8).to_string());
         }
     }
 }
