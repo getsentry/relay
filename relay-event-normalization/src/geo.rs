@@ -20,6 +20,9 @@ pub type GeoIpError = maxminddb::MaxMindDbError;
 
 /// The record to decode and the Relay fields to take from it.
 pub trait Edition: Default {
+    /// MaxMind database types with records this reader can decode.
+    const DATABASE_TYPES: &'static [&'static str];
+
     type Record<'db>: Deserialize<'db>;
     type Fields<'db>;
 
@@ -36,11 +39,21 @@ pub struct Lookup<E> {
 impl<E: Edition> Lookup<E> {
     /// Opens a local MMDB file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, GeoIpError> {
+        let path = path.as_ref();
         #[cfg(feature = "mmap")]
         // The updater replaces the file by rename. A reader keeps its original mapping.
         let reader = unsafe { maxminddb::Reader::open_mmap(path)? };
         #[cfg(not(feature = "mmap"))]
         let reader = maxminddb::Reader::open_readfile(path)?;
+        let database_type = reader.metadata().database_type.as_str();
+        if !E::DATABASE_TYPES.contains(&database_type) {
+            relay_log::warn!(
+                path = %path.display(),
+                database_type,
+                expected = ?E::DATABASE_TYPES,
+                "Unexpected GeoIP database type, lookups may return incomplete data"
+            );
+        }
         Ok(Self {
             reader: Arc::new(reader),
             edition: E::default(),
@@ -82,6 +95,14 @@ pub type CityLookup = Lookup<City>;
 pub struct City;
 
 impl Edition for City {
+    const DATABASE_TYPES: &'static [&'static str] = &[
+        "GeoIP2-City",
+        "GeoLite2-City",
+        "GeoIP2-Enterprise",
+        "GeoIP2-Country",
+        "GeoLite2-Country",
+    ];
+
     type Record<'db> = geoip2::City<'db>;
     type Fields<'db> = Geo;
 
@@ -107,6 +128,8 @@ pub type AsnLookup = Lookup<Asn>;
 pub struct Asn;
 
 impl Edition for Asn {
+    const DATABASE_TYPES: &'static [&'static str] = &["GeoLite2-ASN", "GeoIP2-ISP"];
+
     type Record<'db> = geoip2::Asn<'db>;
     type Fields<'db> = (u32, Option<&'db str>);
 
