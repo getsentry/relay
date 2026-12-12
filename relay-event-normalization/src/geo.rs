@@ -20,8 +20,10 @@ pub type GeoIpError = maxminddb::MaxMindDbError;
 
 /// The record to decode and the Relay fields to take from it.
 pub trait Edition: Default {
-    /// MaxMind database types with records this reader can decode.
-    const DATABASE_TYPES: &'static [&'static str];
+    /// Configuration key that selects this reader's database.
+    const CONFIG_KEY: &'static str;
+    /// Known incompatible MaxMind editions. Other providers may use their own type names.
+    const INCOMPATIBLE_TYPES: &'static [&'static str];
 
     type Record<'db>: Deserialize<'db>;
     type Fields<'db>;
@@ -46,12 +48,12 @@ impl<E: Edition> Lookup<E> {
         #[cfg(not(feature = "mmap"))]
         let reader = maxminddb::Reader::open_readfile(path)?;
         let database_type = reader.metadata().database_type.as_str();
-        if !E::DATABASE_TYPES.contains(&database_type) {
+        if E::INCOMPATIBLE_TYPES.contains(&database_type) {
             relay_log::warn!(
                 path = %path.display(),
                 database_type,
-                expected = ?E::DATABASE_TYPES,
-                "Unexpected GeoIP database type, lookups may return incomplete data"
+                setting = E::CONFIG_KEY,
+                "GeoIP database type is incompatible with the configured lookup"
             );
         }
         Ok(Self {
@@ -104,13 +106,8 @@ pub type CityLookup = Lookup<City>;
 pub struct City;
 
 impl Edition for City {
-    const DATABASE_TYPES: &'static [&'static str] = &[
-        "GeoIP2-City",
-        "GeoLite2-City",
-        "GeoIP2-Enterprise",
-        "GeoIP2-Country",
-        "GeoLite2-Country",
-    ];
+    const CONFIG_KEY: &'static str = "geoip.city_path";
+    const INCOMPATIBLE_TYPES: &'static [&'static str] = &["GeoLite2-ASN", "GeoIP2-ISP"];
 
     type Record<'db> = geoip2::City<'db>;
     type Fields<'db> = Geo;
@@ -137,7 +134,14 @@ pub type AsnLookup = Lookup<Asn>;
 pub struct Asn;
 
 impl Edition for Asn {
-    const DATABASE_TYPES: &'static [&'static str] = &["GeoLite2-ASN", "GeoIP2-ISP"];
+    const CONFIG_KEY: &'static str = "geoip.asn_path";
+    const INCOMPATIBLE_TYPES: &'static [&'static str] = &[
+        "GeoIP2-City",
+        "GeoLite2-City",
+        "GeoIP2-Enterprise",
+        "GeoIP2-Country",
+        "GeoLite2-Country",
+    ];
 
     type Record<'db> = geoip2::Asn<'db>;
     type Fields<'db> = (u32, Option<&'db str>);
