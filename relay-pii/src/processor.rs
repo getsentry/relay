@@ -124,18 +124,12 @@ impl<'a> ProjectPii<'a> {
         if self.is_empty() || value.env.is_empty() {
             return Ok(());
         }
-        let mut fields = Annotated::new(Event {
-            request: Annotated::new(Request {
-                env: mem::take(&mut value.env),
-                ..Default::default()
-            }),
+        let mut scrubbed = Annotated::new(Request {
+            env: mem::take(&mut value.env),
             ..Default::default()
         });
-        self.scrub_event(&mut fields)?;
-        let scrubbed = fields
-            .into_value()
-            .ok_or(ProcessingAction::DeleteValueHard)?
-            .request;
+        let state = ProcessingState::root().enter_borrowed("request", None, value.value_type());
+        self.scrub_at(&mut scrubbed, &state)?;
         if let Some(r) = scrubbed.0 {
             value.env = r.env;
         } else {
@@ -146,33 +140,52 @@ impl<'a> ProjectPii<'a> {
 
     /// The IP pipeline has already scrubbed the user and request environment at their schema paths.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
+        self.scrub_remaining(event, |event| (&mut event.user, &mut event.request))
+    }
+
+    /// Scrub the accepted replay user and remaining metadata. Request IP rules ran before backfill.
+    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+        if let Some(replay) = replay.value_mut()
+            && let Some(user) = replay.user.value_mut()
+        {
+            self.scrub_event_user(user, UserIpRetention::ApplyRules)?;
+        }
+        self.scrub_remaining(replay, |replay| (&mut replay.user, &mut replay.request))
+    }
+
+    fn scrub_remaining<T: ProcessValue>(
+        self,
+        payload: &mut Annotated<T>,
+        fields: impl Fn(&mut T) -> (&mut Annotated<User>, &mut Annotated<Request>),
+    ) -> ProcessingResult {
         if self.is_empty() {
             return Ok(());
         }
-        let Some(inner) = event.value_mut() else {
+        let Some(inner) = payload.value_mut() else {
             return Ok(());
         };
-        let user = mem::take(&mut inner.user);
-        let env = inner
-            .request
-            .value_mut()
-            .as_mut()
-            .map(|r| mem::take(&mut r.env));
-        self.scrub_event(event)?;
-        if let Some(inner) = event.value_mut() {
-            inner.user = user;
-            if let (Some(request), Some(env)) = (inner.request.value_mut(), env) {
+        let (user, request) = fields(inner);
+        let saved_user = mem::take(user);
+        let saved_env = request.value_mut().as_mut().map(|r| mem::take(&mut r.env));
+        self.scrub_at(payload, ProcessingState::root())?;
+        if let Some(inner) = payload.value_mut() {
+            let (user, request) = fields(inner);
+            *user = saved_user;
+            if let (Some(request), Some(env)) = (request.value_mut(), saved_env) {
                 request.env = env;
             }
         }
         Ok(())
     }
 
-    /// Apply both rule sets to an event at its schema root.
-    fn scrub_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
+    fn scrub_at<T: ProcessValue>(
+        self,
+        value: &mut Annotated<T>,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
         for config in [self.advanced, self.legacy].into_iter().flatten() {
             let mut processor = PiiProcessor::new(config.compiled());
-            process_value(event, &mut processor, ProcessingState::root())?;
+            process_value(value, &mut processor, state)?;
         }
         Ok(())
     }

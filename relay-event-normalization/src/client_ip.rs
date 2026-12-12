@@ -33,7 +33,8 @@
 //!
 //! ## City and ASN
 //!
-//! - City and opt-in ASN may use an IP even when storage is disabled or scrubbing removes it.
+//! - Events and replay metadata apply request IP rules before backfilling the user.
+//!   City and opt-in ASN may use an IP even when storage is disabled or scrubbing removes it.
 //!   If `REMOTE_ADDR` is the only source and is scrubbed, keep eligible enrichment
 //!   without copying the IP to the user or deriving a user ID from it.
 //! - Skip City lookup when `user.geo` is supplied or marked as modified. Skip ASN lookup

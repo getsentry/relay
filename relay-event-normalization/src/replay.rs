@@ -2,8 +2,9 @@
 
 use std::net::IpAddr;
 
-use relay_event_schema::processor::{self, ProcessingState, Processor};
+use relay_event_schema::processor::{self, ProcessingResult, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
+use relay_pii::ProjectPii;
 use relay_protocol::Annotated;
 
 use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip_and_geo};
@@ -83,7 +84,27 @@ pub fn normalize(
     city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
 ) {
-    let _ = processor::apply(replay, |replay_value, meta| {
+    normalize_with_pii(
+        replay,
+        client_ip,
+        user_agent,
+        city_lookup,
+        asn_lookup,
+        ProjectPii::default(),
+    )
+    .expect("no PII rules");
+}
+
+/// Normalize replay metadata and apply project rules before the request can supply the user IP.
+pub fn normalize_with_pii(
+    replay: &mut Annotated<Replay>,
+    client_ip: Option<IpAddr>,
+    user_agent: &RawUserAgentInfo<&str>,
+    city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
+    rules: ProjectPii<'_>,
+) -> ProcessingResult {
+    processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
         let resolved = process_user_ip_and_geo(
             &mut replay_value.request,
@@ -96,8 +117,7 @@ pub fn normalize(
                 infer_ip_address: true,
                 security_report: false,
             },
-            // Replay applies project PII rules to the whole replay event after filtering.
-            Default::default(),
+            rules,
         )?;
         if let Some(db) = asn_lookup {
             enrich_asn_tags(&mut replay_value.tags, resolved.enrichment_ip(), db);
@@ -111,7 +131,7 @@ pub fn normalize(
             ProcessingState::root(),
         );
         Ok(())
-    });
+    })
 }
 
 fn normalize_array_fields(replay: &mut Replay) {

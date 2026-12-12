@@ -1,3 +1,4 @@
+import hmac
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -7,6 +8,7 @@ from .test_client_ip import (
     ASN_FEATURE,
     CITY_DB,
     DB,
+    HASH_AND_REMOVE_REMOTE,
     IP,
     NUMBER,
     ORG,
@@ -227,6 +229,35 @@ def test_replay_city_and_asn(mini_sentry, relay):
                     event.id,
                     key,
                 )
+
+
+def test_replay_scrubs_remote_addr_before_user_backfill(mini_sentry, relay):
+    config = mini_sentry.add_full_project_config(42)["config"]
+    config["features"] = ["organizations:session-replay", ASN_FEATURE]
+    config["piiConfig"]["applications"].update(HASH_AND_REMOVE_REMOTE)
+    options = {"geoip": {**CITY_DB, **DB["geoip"]}}
+    ingress = relay(relay(mini_sentry, options=options), options=options)
+    ip = "89.160.20.112"
+    for user, expected_id in [
+        # REMOTE_ADDR is the only IP. Removing it leaves no source for a user ID.
+        ({}, None),
+        # The SDK also supplied user.ip_address, so its hash becomes the user ID.
+        ({"ip_address": ip}, hmac.digest(b"", ip.encode(), "sha1").hex().upper()),
+    ]:
+        replay = generate_replay_sdk_event(uuid4().hex)
+        replay["request"]["env"] = {"REMOTE_ADDR": ip}
+        replay["user"] = user
+        ingress.send_replay_event(
+            42, replay, envelope_headers={"event_id": replay["event_id"]}
+        )
+        envelope = mini_sentry.get_captured_envelope()
+        item = next(i for i in envelope.items if i.type == "replay_event")
+        payload = json.loads(item.payload.bytes)
+        assert (payload["request"].get("env") or {}).get("REMOTE_ADDR") is None
+        assert payload["user"].get("ip_address") is None
+        assert payload["user"].get("id") == expected_id
+        assert payload["user"]["geo"]["city"] == "Linköping"
+        assert dict(payload["tags"])[NUMBER] == "29518"
 
 
 def test_client_asn_preserves_upstream_removal(
