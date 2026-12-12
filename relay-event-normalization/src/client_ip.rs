@@ -1,5 +1,32 @@
 //! Client IP invariants:
 //!
+//! Embedded transaction spans inherit City from the event. Relay skips IP
+//! resolution and lookup on each child's `client.address` and `user.ip_address`.
+//!
+//! A raw CSP report has no Sentry user or request environment. Relay forwards the
+//! converted event as a `security` item, which can already carry `user.ip_address`.
+//! Crash attachments can produce an error event. Legacy user reports have no IP field.
+//!
+//! ## Event and replay IP resolution
+//!
+//! - Keep a concrete `user.ip_address`. When backfilling, CSP prefers the connection IP
+//!   and other events prefer `REMOTE_ADDR`. Resolve request `{{auto}}` independently.
+//! - An explicit user `{{auto}}` permits connection backfill when inference is enabled.
+//!   With no user IP, connection backfill requires SDK opt-in or legacy JavaScript, Cocoa, or ObjC.
+//! - SDK `infer_ip: "never"` disables user IP backfill. City may still
+//!   use the connection IP.
+//!
+//! ## City
+//!
+//! - City may use an IP even when storage is disabled or scrubbing removes it.
+//!   If `REMOTE_ADDR` is the only source and is scrubbed, keep eligible enrichment
+//!   without copying the IP to the user or deriving a user ID from it.
+//! - Skip City lookup when `user.geo` is supplied or marked as modified.
+//! - With the default normalization level, a processing Relay skips City on events
+//!   already fully normalized by a trusted Relay.
+//!
+//! City lookup with IP storage disabled: <https://github.com/getsentry/relay/pull/4586>.
+//!
 //! ## User identity
 //!
 //! - Inbound filters read the normalized event user before user PII rules run. Embedded
@@ -12,6 +39,7 @@
 //! - Prefer the advanced hash, even if legacy rules later remove the IP.
 //!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
+//!   Always clear a connection IP admitted only for hashing. Only its hash may supply the ID.
 //!
 //! ## Span enrichment
 //!
@@ -28,10 +56,18 @@ use relay_conventions::attributes::{
     CLIENT__ADDRESS, USER__GEO__CITY, USER__GEO__COUNTRY_CODE, USER__GEO__REGION,
     USER__GEO__SUBDIVISION, USER__GEO__SUBREGION, USER__IP_ADDRESS,
 };
-use relay_event_schema::protocol::{Attributes, Geo};
-use relay_protocol::{Annotated, RemarkType};
+use relay_event_schema::processor::{ProcessingAction, ProcessingResult};
+use relay_event_schema::protocol::{
+    Attributes, AutoInferSetting, ClientSdkInfo, Event, Geo, IpAddr as ProtocolIp, ParsedIp,
+    Request, User,
+};
+use relay_pii::ProjectPii;
+use relay_pii::UserIpRetention::{ApplyRules, HashOnly};
+use relay_protocol::{Annotated, RemarkType, Value};
 
+use self::Unavailable::{MarkedModified, Missing};
 use crate::span::country_subregion::Subregion;
+use crate::{CityLookup, NormalizationConfig};
 
 /// Whether a remark records a change to the field, including a change to only part of its value.
 fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
@@ -48,6 +84,201 @@ fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
 /// Read a present value when its remarks permit using it as a source.
 pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
     field.value().filter(|_| !has_modifying_remark(field))
+}
+
+/// Result of resolving an IP before inbound filtering.
+#[derive(Default)]
+pub struct ResolvedClientIp {
+    // A transport IP admitted only for hashing must never become a filterable user field.
+    hash_only_ip: Option<ProtocolIp>,
+}
+
+impl ResolvedClientIp {
+    /// Apply user PII after inbound filtering and before deriving span tags.
+    pub fn scrub_user(self, user: &mut Annotated<User>, rules: ProjectPii<'_>) -> ProcessingResult {
+        if let Some(ip) = self.hash_only_ip {
+            let user = user.get_or_insert_with(User::default);
+            user.ip_address.set_value(Some(ip));
+            rules.scrub_event_user(user, HashOnly)?;
+        } else if let Some(user) = user.value_mut() {
+            rules.scrub_event_user(user, ApplyRules)?;
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the event's user IP and fill missing user geo.
+pub fn process_event_ip(
+    event: &mut Event,
+    config: &NormalizationConfig<'_>,
+    rules: ProjectPii<'_>,
+) -> Result<ResolvedClientIp, ProcessingAction> {
+    process_user_ip_and_geo(
+        &mut event.request,
+        &mut event.user,
+        ClientIpConfig {
+            platform: event.platform.as_str(),
+            sdk: event.client_sdk.value(),
+            client_ip: config.client_ip,
+            city_lookup: config.city_lookup,
+            infer_ip_address: config.infer_ip_address,
+            security_report: event.csp.value().is_some(),
+        },
+        rules,
+    )
+}
+
+/// Inputs used to resolve a user IP on events and replays.
+pub struct ClientIpConfig<'a> {
+    pub platform: Option<&'a str>,
+    pub sdk: Option<&'a ClientSdkInfo>,
+    pub client_ip: Option<IpAddr>,
+    pub city_lookup: Option<&'a CityLookup>,
+    pub infer_ip_address: bool,
+    pub security_report: bool,
+}
+
+/// A missing field permits fallback. A modifying remark on the field or a parent stops it.
+enum Unavailable {
+    Missing,
+    MarkedModified,
+}
+
+fn field_value_mut<T>(field: &mut Annotated<T>) -> Result<&mut T, Unavailable> {
+    if has_modifying_remark(field) {
+        return Err(MarkedModified);
+    }
+    field.value_mut().as_mut().ok_or(Missing)
+}
+
+/// Update the request payload's marker and read a concrete address only when needed for fallback.
+fn normalize_request_ip(
+    request: &mut Annotated<Request>,
+    transport: Option<IpAddr>,
+    use_request: bool,
+) -> Result<ProtocolIp, Unavailable> {
+    let env = field_value_mut(&mut field_value_mut(request)?.env)?;
+    let field = field_value_mut(env.get_mut("REMOTE_ADDR").ok_or(Missing)?)?;
+    match field.as_str() {
+        // Resolve the marker in the request payload even if another source supplies the user IP.
+        Some(ProtocolIp::AUTO_MARKER) => {
+            let Some(ip) = transport else {
+                env.remove("REMOTE_ADDR");
+                return Err(Missing);
+            };
+            *field = Value::String(ip.to_string());
+            use_request.then(|| ProtocolIp::from(ip)).ok_or(Missing)
+        }
+        // Parse a literal only when the request can supply the user IP.
+        Some(text) if use_request => ProtocolIp::parse(text).map_err(|_| Missing),
+        // Leave the payload as received when there is no request candidate to read.
+        _ => Err(Missing),
+    }
+}
+
+fn infer_ip_setting(sdk: Option<&ClientSdkInfo>) -> AutoInferSetting {
+    sdk.and_then(|sdk| sdk.settings.value())
+        .map(|settings| settings.infer_ip())
+        .unwrap_or_default()
+}
+
+/// Normalize the request and user IPs and fill missing `user.geo` from the City database.
+/// Return any IP reserved for hashing after filtering.
+pub fn process_user_ip_and_geo(
+    request: &mut Annotated<Request>,
+    user: &mut Annotated<User>,
+    config: ClientIpConfig<'_>,
+    rules: ProjectPii<'_>,
+) -> Result<ResolvedClientIp, ProcessingAction> {
+    let infer = infer_ip_setting(config.sdk);
+    let transport = config.client_ip.filter(|_| {
+        infer != AutoInferSetting::Never
+            && (config.infer_ip_address
+                || rules.advanced.is_some_and(|r| !r.applications.is_empty()))
+    });
+    let supplied = field_value_mut(user).and_then(|user| {
+        let ip = field_value_mut(&mut user.ip_address)?.parsed();
+        if ip == ParsedIp::Auto {
+            user.ip_address.set_value(None);
+        }
+        Ok(ip)
+    });
+    let csp_connection = transport.filter(|_| config.security_report && config.infer_ip_address);
+    let use_request = matches!(supplied, Ok(ParsedIp::Auto) | Err(Missing))
+        && csp_connection.is_none()
+        && infer != AutoInferSetting::Never;
+    let remote = normalize_request_ip(request, transport, use_request);
+    rules.scrub_request_env(request)?;
+
+    let connection_retention = if config.infer_ip_address {
+        ApplyRules
+    } else {
+        HashOnly
+    };
+    let (enrichment_ip, backfill, ip_retention) = match (supplied, remote) {
+        // Keep a concrete event IP, including one filled by an upstream Relay.
+        (Ok(ParsedIp::Address(ip)), _) => (Some(ip), None, ApplyRules),
+        // A replacement value or a modifying remark blocks lookup and fallback.
+        (Ok(ParsedIp::Replacement) | Err(MarkedModified), _) => (None, None, ApplyRules),
+
+        // A browser report without a user IP uses the connection for backfill.
+        (_, _) if let Some(ip) = csp_connection => (Some(ip), Some(ip.into()), ApplyRules),
+        // A modifying remark on the request, environment, or address blocks connection fallback.
+        (_, Err(MarkedModified)) => (None, None, ApplyRules),
+        // Look up the original request IP. Copy it to the user only if it survives request PII.
+        (_, Ok(ip)) => match ip.parsed() {
+            ParsedIp::Address(address) => {
+                let survives = request
+                    .value()
+                    .and_then(|r| r.env.value()?.get("REMOTE_ADDR"))
+                    .and_then(value_without_modifying_remark)
+                    .and_then(Value::as_str)
+                    .is_some();
+                (Some(address), survives.then_some(ip), ApplyRules)
+            }
+            ParsedIp::Auto | ParsedIp::Replacement => (None, None, ApplyRules),
+        },
+
+        // An explicit user marker requests a connection backfill on any platform.
+        (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => {
+            (Some(ip), Some(ip.into()), connection_retention)
+        }
+        // A missing user IP uses the connection for SDK opt-in or legacy client platforms.
+        (Err(Missing), Err(Missing))
+            if let Some(ip) = transport
+                && infer.allows_missing_user_ip_from_connection(config.platform) =>
+        {
+            (Some(ip), Some(ip.into()), connection_retention)
+        }
+        // The envelope IP can still supply a lookup when it cannot backfill the user.
+        (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, ApplyRules),
+    };
+    let (backfill, hash_only_ip) = match ip_retention {
+        ApplyRules => (backfill, None),
+        HashOnly => (None, backfill),
+    };
+    let lookup_city = || config.city_lookup?.lookup(enrichment_ip?);
+    match user.value_mut() {
+        Some(user) => {
+            if let Some(ip) = backfill {
+                user.ip_address.set_value(Some(ip));
+            }
+            if user.geo.value().is_none() && !has_modifying_remark(&user.geo) {
+                user.geo.set_value(lookup_city());
+            }
+        }
+        slot @ None => {
+            let geo = lookup_city();
+            if backfill.is_some() || geo.is_some() {
+                *slot = Some(User {
+                    ip_address: backfill.into(),
+                    geo: geo.into(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    Ok(ResolvedClientIp { hash_only_ip })
 }
 
 /// Normalizes the user's geographical information into [`Attributes`].
@@ -111,10 +342,12 @@ pub fn normalize_user_geo(
 
 #[cfg(test)]
 mod tests {
+    use relay_event_schema::processor::{ProcessingState, process_value};
+    use relay_pii::{PiiConfig, PiiProcessor};
     use relay_protocol::Remark;
+    use serde_json::json;
 
     use super::*;
-    use crate::CityLookup;
 
     #[test]
     fn test_span_ip_source_eligibility() {
@@ -139,6 +372,71 @@ mod tests {
     }
 
     #[test]
+    fn test_event_ip_sources_without_connection() {
+        // An HTTP integration test always has at least the loopback peer.
+        let config = NormalizationConfig {
+            infer_ip_address: true,
+            ..Default::default()
+        };
+        for user in [None, Some("192.0.2.1")] {
+            for remote in [None, Some("192.0.2.2")] {
+                let payload = json!({
+                    "platform": "javascript",
+                    "user": {"ip_address": user}, "request": {"env": {"REMOTE_ADDR": remote}},
+                });
+                let mut event = Annotated::<Event>::from_json(&payload.to_string())
+                    .unwrap()
+                    .into_value()
+                    .unwrap();
+                process_event_ip(&mut event, &config, Default::default()).unwrap();
+                assert_eq!(
+                    event.user.value().and_then(|u| u.ip_address.as_str()),
+                    user.or(remote),
+                    "{payload}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_transport_fallback_with_upstream_redaction() {
+        let db = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let config = NormalizationConfig {
+            client_ip: Some("89.160.20.112".parse().unwrap()),
+            infer_ip_address: true,
+            city_lookup: Some(&db),
+            ..Default::default()
+        };
+        for selector in ["$request.env", "$request.env.REMOTE_ADDR"] {
+            let rules: PiiConfig = serde_json::from_value(json!({
+                "applications": { (selector): ["@anything:remove"] }
+            }))
+            .unwrap();
+            let mut event = Annotated::<Event>::from_json(
+                r#"{"platform":"javascript","request":{"env":{"REMOTE_ADDR":"2600::1"}}}"#,
+            )
+            .unwrap();
+            process_value(
+                &mut event,
+                &mut PiiProcessor::new(rules.compiled()),
+                ProcessingState::root(),
+            )
+            .unwrap();
+            let mut event = event.into_value().unwrap();
+            process_event_ip(&mut event, &config, Default::default()).unwrap();
+            assert_eq!(
+                event.user.value().and_then(|u| u.ip_address.as_str()),
+                None,
+                "{selector}"
+            );
+            assert!(
+                event.user.value().and_then(|u| u.geo.value()).is_none(),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
     fn test_has_modifying_remark() {
         let mut field = Annotated::<String>::empty();
         field
@@ -156,5 +454,44 @@ mod tests {
             field.meta_mut().add_remark(Remark::new(ty, "rule"));
             assert!(has_modifying_remark(&field), "{ty:?}");
         }
+    }
+
+    #[test]
+    fn test_ip_fallback_after_both_rule_sets() {
+        let advanced = serde_json::from_value(json!({
+            "applications": {"$user.ip_address": ["@ip:hash"]}
+        }))
+        .unwrap();
+        let legacy = serde_json::from_value(json!({
+            "applications": {
+                "$user.email": ["@anything:remove"],
+                "$user.ip_address": ["@anything:remove"]
+            }
+        }))
+        .unwrap();
+        let rules = ProjectPii {
+            advanced: Some(&advanced),
+            legacy: Some(&legacy),
+        };
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"user":{"email":"sdk@example.org","ip_address":"127.0.0.1"}}"#,
+        )
+        .unwrap()
+        .into_value()
+        .unwrap();
+        let resolved =
+            process_event_ip(&mut event, &NormalizationConfig::default(), rules).unwrap();
+        assert_eq!(
+            event.user.value().unwrap().email.as_str(),
+            Some("sdk@example.org")
+        );
+        resolved.scrub_user(&mut event.user, rules).unwrap();
+        let user = event.user.value().unwrap();
+        assert!(user.email.value().is_none());
+        assert!(user.ip_address.value().is_none());
+        assert_eq!(
+            user.id.as_str(),
+            Some("AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741")
+        );
     }
 }

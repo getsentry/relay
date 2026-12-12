@@ -1,12 +1,12 @@
 //! Validation and normalization of [`Replay`] events.
 
-use std::net::IpAddr as StdIpAddr;
+use std::net::IpAddr;
 
 use relay_event_schema::processor::{self, ProcessingState, Processor};
-use relay_event_schema::protocol::{Contexts, IpAddr, Replay};
+use relay_event_schema::protocol::{Contexts, Replay};
 use relay_protocol::Annotated;
 
-use crate::event::normalize_user_geoinfo;
+use crate::client_ip::{ClientIpConfig, process_user_ip_and_geo};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
 use crate::{CityLookup, trimming};
@@ -78,16 +78,26 @@ pub fn validate(replay: &Replay) -> Result<(), ReplayError> {
 /// Adds default fields and normalizes all values in to their standard representation.
 pub fn normalize(
     replay: &mut Annotated<Replay>,
-    client_ip: Option<StdIpAddr>,
+    client_ip: Option<IpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
     city_lookup: Option<&CityLookup>,
 ) {
     let _ = processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
-        normalize_ip_address(replay_value, client_ip);
-        if let Some(city_lookup) = city_lookup {
-            normalize_user_geoinfo(city_lookup, &mut replay_value.user, client_ip);
-        }
+        process_user_ip_and_geo(
+            &mut replay_value.request,
+            &mut replay_value.user,
+            ClientIpConfig {
+                platform: replay_value.platform.as_str(),
+                sdk: replay_value.sdk.value(),
+                client_ip,
+                city_lookup,
+                infer_ip_address: true,
+                security_report: false,
+            },
+            // Replay applies project PII rules to the whole replay event after filtering.
+            Default::default(),
+        )?;
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);
         normalize_array_fields(replay_value);
@@ -117,16 +127,6 @@ fn normalize_array_fields(replay: &mut Replay) {
     if let Some(items) = replay.segment_names.value_mut() {
         items.truncate(100);
     }
-}
-
-fn normalize_ip_address(replay: &mut Replay, ip_address: Option<StdIpAddr>) {
-    crate::event::normalize_ip_addresses(
-        &mut replay.request,
-        &mut replay.user,
-        replay.platform.as_str(),
-        ip_address.map(IpAddr::from).as_ref(),
-        replay.sdk.value(),
-    );
 }
 
 fn normalize_user_agent(replay: &mut Replay, default_user_agent: &RawUserAgentInfo<&str>) {
@@ -296,7 +296,7 @@ mod tests {
 
         // No user object and no ip-address was provided.
         normalize(&mut replay, None, &RawUserAgentInfo::default(), None);
-        assert_eq!(get_value!(replay.user.geo), None);
+        assert!(get_value!(replay.user).is_none());
 
         // No user object but an ip-address was provided.
         let ip_address = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));

@@ -230,6 +230,9 @@ pub fn normalize(
         NormalizationLevel::Full => true,
         NormalizationLevel::Default => {
             if ctx.config.processing_enabled() && event_fully_normalized.0 {
+                if let Some(event) = event.value_mut() {
+                    ip_pii_rules.scrub_request_env(&mut event.request)?;
+                }
                 return Ok((event_fully_normalized, AfterFiltering::default()));
             }
 

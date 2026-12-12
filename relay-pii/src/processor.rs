@@ -9,9 +9,10 @@ use relay_event_schema::processor::{
     ProcessingState, Processor, ValueType, enum_set, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
+    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, Request, ResponseContext,
+    User,
 };
-use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
+use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
 use crate::config::{PiiConfig, RuleType};
@@ -31,6 +32,15 @@ pub enum AttributeMode {
     ValueOnly,
 }
 
+/// How an event user IP may be retained after project scrubbing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserIpRetention {
+    /// Retain the user IP or its replacement as permitted by the project rules.
+    ApplyRules,
+    /// Only a pseudonymized replacement may supply a fallback ID. Clear the IP field.
+    HashOnly,
+}
+
 /// Advanced project rules and the rules generated from legacy data scrubbing settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProjectPii<'a> {
@@ -42,7 +52,11 @@ pub struct ProjectPii<'a> {
 
 impl<'a> ProjectPii<'a> {
     /// Scrub the user in place, then derive and scrub a fallback ID if the final identity allows it.
-    pub fn scrub_event_user(self, user: &mut User) -> ProcessingResult {
+    pub fn scrub_event_user(
+        self,
+        user: &mut User,
+        ip_retention: UserIpRetention,
+    ) -> ProcessingResult {
         let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
         let (saved_id, last_hashed) = match (self.advanced, self.legacy) {
             // Without scrubbing, there is no replacement to use as a fallback ID.
@@ -67,6 +81,9 @@ impl<'a> ProjectPii<'a> {
                 saved_id.or_else(|| last_hashed.then(|| mem::take(&mut user.ip_address)))
         {
             self.set_derived_user_id(user, id, &state)?;
+        }
+        if ip_retention == UserIpRetention::HashOnly {
+            user.ip_address.set_value(None);
         }
         Ok(())
     }
@@ -99,7 +116,35 @@ impl<'a> ProjectPii<'a> {
         self.advanced.is_none() && self.legacy.is_none()
     }
 
-    /// The event user was already scrubbed before extracting span tags.
+    /// Scrub the environment using its schema path, including rules on its ancestors.
+    pub fn scrub_request_env(self, request: &mut Annotated<Request>) -> ProcessingResult {
+        let Some(value) = request.value_mut() else {
+            return Ok(());
+        };
+        if self.is_empty() || value.env.is_empty() {
+            return Ok(());
+        }
+        let mut fields = Annotated::new(Event {
+            request: Annotated::new(Request {
+                env: mem::take(&mut value.env),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        self.scrub_event(&mut fields)?;
+        let scrubbed = fields
+            .into_value()
+            .ok_or(ProcessingAction::DeleteValueHard)?
+            .request;
+        if let Some(r) = scrubbed.0 {
+            value.env = r.env;
+        } else {
+            *request = scrubbed;
+        }
+        Ok(())
+    }
+
+    /// The IP pipeline has already scrubbed the user and request environment at their schema paths.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
         if self.is_empty() {
             return Ok(());
@@ -108,9 +153,17 @@ impl<'a> ProjectPii<'a> {
             return Ok(());
         };
         let user = mem::take(&mut inner.user);
+        let env = inner
+            .request
+            .value_mut()
+            .as_mut()
+            .map(|r| mem::take(&mut r.env));
         self.scrub_event(event)?;
         if let Some(inner) = event.value_mut() {
             inner.user = user;
+            if let (Some(request), Some(env)) = (inner.request.value_mut(), env) {
+                request.env = env;
+            }
         }
         Ok(())
     }
