@@ -1,5 +1,18 @@
 //! Client IP invariants:
 //!
+//! ## User identity
+//!
+//! - Inbound filters read the normalized event user before user PII rules run. Embedded
+//!   spans inherit the accepted user’s scrubbed identity.
+//! - IP validation discards hashes. To keep affected-user counts accurate, move the hash
+//!   to `user.id` when no other identifier survives. See <https://github.com/getsentry/relay/pull/692>.
+//! - Only a hash covering the entire concrete IP qualifies. Partial hashes,
+//!   masks and fixed replacements cannot supply a fallback ID.
+//! - `user.id` must start empty with no metadata.
+//! - Prefer the advanced hash, even if legacy rules later remove the IP.
+//!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
+//! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
+//!
 //! ## Span enrichment
 //!
 //! - Legacy standalone spans infer missing `client.address`. Span containers
@@ -30,6 +43,11 @@ fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
         | RemarkType::Pseudonymized
         | RemarkType::Encrypted => true,
     })
+}
+
+/// Read a present value when its remarks permit using it as a source.
+pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
+    field.value().filter(|_| !has_modifying_remark(field))
 }
 
 /// Normalizes the user's geographical information into [`Attributes`].

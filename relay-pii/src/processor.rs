@@ -14,7 +14,7 @@ use relay_event_schema::protocol::{
 use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
-use crate::config::RuleType;
+use crate::config::{PiiConfig, RuleType};
 use crate::redactions::Redaction;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
@@ -29,6 +29,100 @@ pub enum AttributeMode {
     /// Identify the attribute with its value and apply all
     /// rules there directly.
     ValueOnly,
+}
+
+/// Advanced project rules and the rules generated from legacy data scrubbing settings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectPii<'a> {
+    /// Advanced PII rules, applied first.
+    pub advanced: Option<&'a PiiConfig>,
+    /// Legacy data scrubbing rules.
+    pub legacy: Option<&'a PiiConfig>,
+}
+
+impl<'a> ProjectPii<'a> {
+    /// Scrub the user in place, then derive and scrub a fallback ID if the final identity allows it.
+    pub fn scrub_event_user(self, user: &mut User) -> ProcessingResult {
+        let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
+        let (saved_id, last_hashed) = match (self.advanced, self.legacy) {
+            // Without scrubbing, there is no replacement to use as a fallback ID.
+            (None, None) => (None, false),
+            // A single pass leaves its replacement in the IP field for the final ID check.
+            (Some(rule), None) | (None, Some(rule)) => {
+                let hashed = PiiProcessor::new(rule.compiled()).scrub_user_fields(user, &state)?;
+                (None, hashed)
+            }
+            // Preserve an eligible advanced replacement before legacy rules scrub the IP and identifiers.
+            (Some(advanced), Some(legacy)) => {
+                let hashed =
+                    PiiProcessor::new(advanced.compiled()).scrub_user_fields(user, &state)?;
+                let saved_id = hashed.then(|| user.ip_address.clone());
+                let hashed =
+                    PiiProcessor::new(legacy.compiled()).scrub_user_fields(user, &state)?;
+                (saved_id, hashed)
+            }
+        };
+        if user_needs_id(user)
+            && let Some(id) =
+                saved_id.or_else(|| last_hashed.then(|| mem::take(&mut user.ip_address)))
+        {
+            self.set_derived_user_id(user, id, &state)?;
+        }
+        Ok(())
+    }
+
+    /// Store the replacement as the user ID and apply rules for its new field.
+    fn set_derived_user_id(
+        self,
+        user: &mut User,
+        ip: Annotated<IpAddr>,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        // Match the PII annotation on User::id when visiting just this field.
+        const ID_ATTRS: FieldAttrs = FieldAttrs::new().pii(Pii::True);
+        user.id = ip.map_value(|ip| ip.into_inner().into());
+        for config in [self.advanced, self.legacy].into_iter().flatten() {
+            let mut processor = PiiProcessor::new(config.compiled());
+            let id_state = state.enter_borrowed(
+                "id",
+                Some(Cow::Borrowed(&ID_ATTRS)),
+                ValueType::for_field(&user.id),
+            );
+            process_value(&mut user.id, &mut processor, &id_state)?;
+        }
+        remove_replaced_ip(user);
+        Ok(())
+    }
+
+    /// Whether either source of rules is present.
+    pub fn is_empty(self) -> bool {
+        self.advanced.is_none() && self.legacy.is_none()
+    }
+
+    /// The event user was already scrubbed before extracting span tags.
+    pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let Some(inner) = event.value_mut() else {
+            return Ok(());
+        };
+        let user = mem::take(&mut inner.user);
+        self.scrub_event(event)?;
+        if let Some(inner) = event.value_mut() {
+            inner.user = user;
+        }
+        Ok(())
+    }
+
+    /// Apply both rule sets to an event at its schema root.
+    fn scrub_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
+        for config in [self.advanced, self.legacy].into_iter().flatten() {
+            let mut processor = PiiProcessor::new(config.compiled());
+            process_value(event, &mut processor, ProcessingState::root())?;
+        }
+        Ok(())
+    }
 }
 
 /// A processor that performs PII stripping.
@@ -53,6 +147,30 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
+    }
+
+    /// Scrub the user and report whether this pass hashed a concrete IP for a fallback ID.
+    fn scrub_user_fields(
+        &mut self,
+        user: &mut User,
+        state: &ProcessingState<'_>,
+    ) -> Result<bool, ProcessingAction> {
+        let id_was_empty = user.id.value().is_none() && user.id.meta().is_empty();
+        let before = user.ip_address.value().map(IpAddr::parsed);
+        user.process_child_values(self, state)?;
+        if id_was_empty
+            && let Some(ParsedIp::Address(_)) = before
+            && let Some(ip) = user.ip_address.value()
+            && ip.parsed() == ParsedIp::Replacement
+        {
+            if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
+                return Ok(true);
+            }
+            if user_needs_id(user) {
+                remove_replaced_ip(user);
+            }
+        }
+        Ok(false)
     }
 
     fn apply_all_rules(
@@ -267,42 +385,10 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let before = user.ip_address.value().map(IpAddr::parsed);
-
-        // Recurse into the user and does PII processing on fields.
-        user.process_child_values(self, state)?;
-
-        let has_other_fields = user.id.value().is_some()
-            || user.username.value().is_some()
-            || user.email.value().is_some();
-
-        let after = user.ip_address.value().map(IpAddr::parsed);
-
-        // If the IP address has become invalid as part of PII processing, we move it into the user
-        // ID. That ensures people can do IP hashing and still have a correct users-affected count.
-        //
-        // Right now both Snuba and EventUser discard unparseable IPs for indexing, and we assume
-        // we want to keep it that way.
-        //
-        // If there are any other fields set that take priority over the IP for uniquely
-        // identifying a user (has_other_fields), we do not want to do anything. The value will be
-        // wiped out in renormalization anyway.
-        if !has_other_fields
-            && matches!(
-                (before, after),
-                (
-                    Some(ParsedIp::Address(_) | ParsedIp::Auto),
-                    Some(ParsedIp::Replacement)
-                )
-            )
-        {
+        if self.scrub_user_fields(user, state)? && user_needs_id(user) {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
-            user.ip_address.meta_mut().add_remark(Remark::new(
-                RemarkType::Removed,
-                "pii:ip_address".to_owned(),
-            ));
+            remove_replaced_ip(user);
         }
-
         Ok(())
     }
 
@@ -316,6 +402,21 @@ impl Processor for PiiProcessor<'_> {
         replay.process_child_values(self, state)?;
         Ok(())
     }
+}
+
+/// Whether a replacement IP may supply the ID after scrubbing the user.
+fn user_needs_id(user: &User) -> bool {
+    user.id.value().is_none()
+        && user.id.meta().is_empty()
+        && user.email.value().is_none()
+        && user.username.value().is_none()
+}
+
+fn remove_replaced_ip(user: &mut User) {
+    user.ip_address = Annotated::empty();
+    user.ip_address
+        .meta_mut()
+        .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
 }
 
 #[derive(Default)]
@@ -638,14 +739,14 @@ mod tests {
     use insta::{allow_duplicates, assert_debug_snapshot};
     use relay_event_schema::processor::process_value;
     use relay_event_schema::protocol::{
-        Addr, Breadcrumb, DebugImage, DebugMeta, ExtraValue, Headers, LogEntry, Message,
+        Addr, Breadcrumb, DebugImage, DebugMeta, ExtraValue, Headers, IpAddr, LogEntry, Message,
         NativeDebugImage, Request, Span, TagEntry, Tags, TraceContext,
     };
     use relay_protocol::{FromValue, Object, assert_annotated_snapshot, get_value};
     use serde_json::json;
 
     use super::*;
-    use crate::{DataScrubbingConfig, PiiConfig, ReplaceRedaction};
+    use crate::{DataScrubbingConfig, ReplaceRedaction};
 
     fn to_pii_config(datascrubbing_config: &DataScrubbingConfig) -> Option<PiiConfig> {
         use crate::convert::to_pii_config as to_pii_config_impl;
@@ -1581,6 +1682,48 @@ mod tests {
     }
 
     #[test]
+    fn test_unresolved_ip_marker_does_not_supply_id() {
+        // Direct PII callers can scrub an event before normalization resolves the marker.
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"$user.ip_address": ["@anything:hash"]}
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"{{auto}}"}}"#).unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        let user = event.value().unwrap().user.value().unwrap();
+        assert!(
+            user.ip_address
+                .meta()
+                .is_fully_pseudonymized(user.ip_address.as_str().unwrap())
+        );
+        assert_eq!(user.id.as_str(), None);
+    }
+
+    #[test]
+    fn test_partial_ip_hash_does_not_supply_id() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "rules": {
+                "last-octet": {
+                    "type": "pattern",
+                    "pattern": "[0-9]+$",
+                    "redaction": {"method": "hash"}
+                }
+            },
+            "applications": {"$user.ip_address": ["last-octet"]}
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"192.0.2.42"}}"#).unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        let user = event.value().unwrap().user.value().unwrap();
+        assert!(user.id.value().is_none());
+        assert!(user.ip_address.value().is_none());
+    }
+
+    #[test]
     fn test_ip_address_hashing() {
         let config = serde_json::from_str::<PiiConfig>(
             r#"
@@ -1616,10 +1759,12 @@ mod tests {
 
     #[test]
     fn test_ip_address_hashing_does_not_overwrite_id() {
+        // A rule targeting the container leaves the user present while its IP is scrubbed.
         let config = serde_json::from_str::<PiiConfig>(
             r#"
             {
                 "applications": {
+                    "$user": ["@anything:remove"],
                     "$user.ip_address": ["@ip:hash"]
                 }
             }

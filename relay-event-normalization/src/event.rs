@@ -230,39 +230,131 @@ impl Default for NormalizationConfig<'_> {
 /// Normalization consists of applying a series of transformations on the event
 /// payload based on the given configuration.
 pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfig) {
-    let Annotated(Some(event), meta) = event else {
-        return;
-    };
+    normalize_event_before_filter(event, config, Default::default()).expect("no PII rules");
+}
 
-    let is_renormalize = config.is_renormalize;
+/// Event work that depends on the inbound filtering decision.
+#[derive(Default)]
+pub struct AfterFiltering {
+    span_processing: Option<FinalProcessing>,
+}
+
+impl AfterFiltering {
+    /// Scrub the accepted user before copying any identifying fields into embedded spans.
+    pub fn apply(
+        self,
+        event: &mut Annotated<Event>,
+        rules: relay_pii::ProjectPii<'_>,
+        max_tag_value_length: usize,
+        span_allowed_hosts: &[String],
+    ) -> processor::ProcessingResult {
+        if let Some(event) = event.value_mut() {
+            if let Some(user) = event.user.value_mut() {
+                rules.scrub_event_user(user)?;
+            }
+            if let Some(processing) = self.span_processing {
+                extract_span_tags_from_event(event, max_tag_value_length, span_allowed_hosts);
+                // Visit the spans at their schema path so the size limit includes inherited tags.
+                let mut spans = Event {
+                    spans: std::mem::take(&mut event.spans),
+                    ..Default::default()
+                };
+                processing.apply(&mut spans, &mut Meta::default());
+                event.spans = spans.spans;
+                if let Some(errors) = spans.errors.into_value() {
+                    event.errors.get_or_insert_with(Vec::new).extend(errors);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FinalProcessing {
+    trim: bool,
+    remove_other: bool,
+    emit_errors: bool,
+}
+
+impl FinalProcessing {
+    fn apply(self, event: &mut Event, meta: &mut Meta) {
+        if self.trim {
+            let _ = trimming::TrimmingProcessor::new().process_event(
+                event,
+                meta,
+                ProcessingState::root(),
+            );
+        }
+        if self.remove_other {
+            let _ = remove_other::RemoveOtherProcessor.process_event(
+                event,
+                meta,
+                ProcessingState::root(),
+            );
+        }
+        if self.emit_errors {
+            let _ = event_error::EmitEventErrors::new().process_event(
+                event,
+                meta,
+                ProcessingState::root(),
+            );
+        }
+    }
+}
+
+/// Normalize the event for inbound filters before scrubbing the user for span tags.
+pub fn normalize_event_before_filter(
+    event: &mut Annotated<Event>,
+    config: &NormalizationConfig,
+    rules: relay_pii::ProjectPii<'_>,
+) -> Result<AfterFiltering, ProcessingAction> {
+    let mut pending = AfterFiltering::default();
+    let final_processing = FinalProcessing {
+        trim: config.enable_trimming,
+        remove_other: config.remove_other,
+        emit_errors: config.emit_event_errors,
+    };
+    let Annotated(Some(event), meta) = event else {
+        return Ok(pending);
+    };
 
     // Convert legacy data structures to current format
     let _ = legacy::LegacyProcessor.process_event(event, meta, ProcessingState::root());
 
-    if !is_renormalize {
+    if !config.is_renormalize {
         // Check for required and non-empty values
         let _ = schema::SchemaProcessor::new().process_event(event, meta, ProcessingState::root());
 
         normalize(event, meta, config);
+
+        if config.enrich_spans {
+            if !rules.is_empty() && event.spans.value().is_some_and(|spans| !spans.is_empty()) {
+                pending.span_processing = Some(final_processing);
+            } else {
+                extract_span_tags_from_event(
+                    event,
+                    config.max_tag_value_length,
+                    config.span_allowed_hosts,
+                );
+            }
+            extract_segment_name_from_event(event, config.max_tag_value_length);
+        }
+
+        if let Some(context) = event.context_mut::<TraceContext>() {
+            context.client_sample_rate = Annotated::from(config.client_sample_rate);
+        }
     }
 
-    if config.enable_trimming {
-        // Trim large strings and databags down
-        let _ =
-            trimming::TrimmingProcessor::new().process_event(event, meta, ProcessingState::root());
+    // Inbound filters read event fields. Finish embedded spans once their user tags are available.
+    let spans = pending
+        .span_processing
+        .map(|_| std::mem::take(&mut event.spans));
+    final_processing.apply(event, meta);
+    if let Some(spans) = spans {
+        event.spans = spans;
     }
-
-    if config.remove_other {
-        // Remove unknown attributes at every level
-        let _ =
-            remove_other::RemoveOtherProcessor.process_event(event, meta, ProcessingState::root());
-    }
-
-    if config.emit_event_errors {
-        // Add event errors for top-level keys
-        let _ =
-            event_error::EmitEventErrors::new().process_event(event, meta, ProcessingState::root());
-    }
+    Ok(pending)
 }
 
 /// Normalizes the given event based on the given config.
@@ -366,19 +458,6 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
         span::normalize_dsc_for_event_spans(event, config);
         span::normalize_app_start_spans(event);
         span::exclusive_time::compute_span_exclusive_time(event);
-    }
-
-    if config.enrich_spans {
-        extract_span_tags_from_event(
-            event,
-            config.max_tag_value_length,
-            config.span_allowed_hosts,
-        );
-        extract_segment_name_from_event(event, config.max_tag_value_length);
-    }
-
-    if let Some(context) = event.context_mut::<TraceContext>() {
-        context.client_sample_rate = Annotated::from(config.client_sample_rate);
     }
 }
 
