@@ -115,8 +115,9 @@ fn make_span_item(
         .map_err(|_| ())?;
 
     Ok(span.map_value(|span| {
-        // It's ok to enable `infer_name` here—the span has gone through the transaction pipeline,
-        // so PII has been scrubbed.
+        // The transaction's PII pass ran before extraction, so we can infer the name.
+        // TODO: Decide whether V2 attribute rules should also apply to extracted spans.
+        // If so, apply them to the converted span so all attributes follow the same rules.
         let mut span = relay_spans::span_v1_to_span_v2(span, true);
 
         relay_event_normalization::eap::normalize_pipeline_attributes(
