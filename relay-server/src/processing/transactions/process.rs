@@ -156,7 +156,7 @@ pub fn prepare_data(
 pub fn normalize(
     work: Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
-    city_lookup: &CityLookup,
+    city_lookup: Option<&CityLookup>,
 ) -> Result<Managed<Box<ExpandedTransaction>>, Rejected<Error>> {
     let project_id = work.scoping().project_id;
     work.try_map(|mut work, r| {
