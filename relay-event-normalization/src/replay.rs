@@ -80,13 +80,13 @@ pub fn normalize(
     replay: &mut Annotated<Replay>,
     client_ip: Option<StdIpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
-    geoip_lookup: &CityLookup,
+    city_lookup: &CityLookup,
 ) {
     let _ = processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
         normalize_ip_address(replay_value, client_ip);
         normalize_user_geoinfo(
-            geoip_lookup,
+            city_lookup,
             &mut replay_value.user,
             client_ip.map(|ip| IpAddr(ip.to_string())).as_ref(),
         );

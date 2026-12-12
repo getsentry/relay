@@ -225,7 +225,7 @@ fn parse_and_validate_span_attachment(
 }
 
 /// Normalizes individual spans.
-pub fn normalize(spans: &mut Managed<ExpandedSpans>, geo_lookup: &CityLookup, ctx: Context<'_>) {
+pub fn normalize(spans: &mut Managed<ExpandedSpans>, city_lookup: &CityLookup, ctx: Context<'_>) {
     let settings = spans.settings;
     let user_agent = utils::normalize::user_agent(spans.headers.meta(), settings.infer_user_agent);
     let ingress = spans.ingress.clone();
@@ -238,7 +238,7 @@ pub fn normalize(spans: &mut Managed<ExpandedSpans>, geo_lookup: &CityLookup, ct
                 ingress.as_ref(),
                 settings,
                 headers,
-                geo_lookup,
+                city_lookup,
                 &user_agent,
                 ctx,
             )
@@ -254,7 +254,7 @@ fn normalize_span(
     ingress: Option<&Ingress>,
     settings: Settings,
     headers: &EnvelopeHeaders,
-    geo_lookup: &CityLookup,
+    city_lookup: &CityLookup,
     user_agent: &eap::UserAgentNormalizer,
     ctx: Context<'_>,
 ) -> Result<()> {
@@ -295,7 +295,7 @@ fn normalize_span(
             eap::normalize_inject_client_address(&mut span.attributes, meta.client_addr());
         }
         user_agent.normalize(&mut span.attributes);
-        eap::normalize_user_geo(&mut span.attributes, |ip| geo_lookup.lookup(ip));
+        eap::normalize_user_geo(&mut span.attributes, |ip| city_lookup.lookup(ip));
         eap::normalize_dsc(&mut span.attributes, &span.is_segment, headers.dsc());
         eap::normalize_trace_status(&mut span.attributes, &span.is_segment, &span.status);
         if ctx.is_processing() {
@@ -499,7 +499,7 @@ mod tests {
         ingress: Option<&Ingress>,
         settings: Settings,
         headers: &EnvelopeHeaders,
-        geo_lookup: &CityLookup,
+        city_lookup: &CityLookup,
         ctx: Context<'_>,
     ) -> Result<()> {
         let user_agent = utils::normalize::user_agent(headers.meta(), settings.infer_user_agent);
@@ -508,7 +508,7 @@ mod tests {
             ingress,
             settings,
             headers,
-            geo_lookup,
+            city_lookup,
             &user_agent,
             ctx,
         )
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn test_normalize_span_removes_invalid_release() {
         let release = "a".repeat(251);
-        let (mut span, headers, geo_lookup, ctx) =
+        let (mut span, headers, city_lookup, ctx) =
             prepare_normalize_span_params(&[(SENTRY__RELEASE, &release)], &[]);
 
         normalize_span(
@@ -1156,7 +1156,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1167,7 +1167,7 @@ mod tests {
 
     #[test]
     fn test_normalize_trace_status_on_segment_span() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(&[], &[]);
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(&[], &[]);
         span.value_mut().as_mut().unwrap().is_segment = Annotated::new(true);
 
         normalize_span(
@@ -1175,7 +1175,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1185,7 +1185,7 @@ mod tests {
 
     #[test]
     fn test_insights_backend_queries_support_modern() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (DB__SYSTEM__NAME, "postgresql"),
                 (DB__QUERY__TEXT, "select * from users where id = 1"),
@@ -1198,7 +1198,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1221,7 +1221,7 @@ mod tests {
     #[test]
     #[allow(deprecated, reason = "This test is meant to access legacy attributes.")]
     fn test_insights_backend_queries_support_legacy() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (DB__SYSTEM, "postgresql"),
                 (SENTRY__DESCRIPTION, "select * from users where id = 1"),
@@ -1234,7 +1234,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1258,7 +1258,7 @@ mod tests {
 
     #[test]
     fn test_insights_backend_outbound_api_requests_support_modern() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 ("sentry.kind", SpanKind::Client.as_str()),
                 (HTTP__REQUEST__METHOD, "GET"),
@@ -1272,7 +1272,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1291,7 +1291,7 @@ mod tests {
 
     #[test]
     fn test_insights_backend_outbound_api_requests_support_legacy_absolute() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (SENTRY__OP, "http.client"),
                 (
@@ -1307,7 +1307,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1330,7 +1330,7 @@ mod tests {
 
     #[test]
     fn test_mobile_normalizations() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (SENTRY__SDK__NAME, "sentry.cocoa"),
                 (THREAD__NAME, "main"),
@@ -1348,7 +1348,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1374,7 +1374,7 @@ mod tests {
 
     #[test]
     fn test_insights_backend_outbound_api_requests_support_legacy_relative() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (SENTRY__OP, "http.client"),
                 (SENTRY__DESCRIPTION, "GET /path?param=value"),
@@ -1388,7 +1388,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1411,7 +1411,7 @@ mod tests {
         reason = "This test deliberately checks deprecated attributes"
     )]
     fn test_op_from_deprecated_db_system() {
-        let (mut span, headers, geo_lookup, ctx) = prepare_normalize_span_params(
+        let (mut span, headers, city_lookup, ctx) = prepare_normalize_span_params(
             &[
                 (DB__SYSTEM, "postgresql"),
                 (DB__QUERY__TEXT, "select * from users where id = 1"),
@@ -1424,7 +1424,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1452,7 +1452,7 @@ mod tests {
         reason = "This test deliberately checks deprecated attributes"
     )]
     fn test_op_from_deprecated_http_method() {
-        let (mut span, headers, geo_lookup, ctx) =
+        let (mut span, headers, city_lookup, ctx) =
             prepare_normalize_span_params(&[(HTTP__METHOD, "GET"), (SENTRY__KIND, "server")], &[]);
 
         normalize_span(
@@ -1460,7 +1460,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
@@ -1483,7 +1483,7 @@ mod tests {
         reason = "This test deliberately checks deprecated attributes"
     )]
     fn test_attributes_from_deprecated_gen_ai_system() {
-        let (mut span, headers, geo_lookup, ctx) =
+        let (mut span, headers, city_lookup, ctx) =
             prepare_normalize_span_params(&[(GEN_AI__SYSTEM, "some system")], &[]);
 
         normalize_span(
@@ -1491,7 +1491,7 @@ mod tests {
             None,
             Default::default(),
             &headers,
-            &geo_lookup,
+            &city_lookup,
             ctx,
         )
         .unwrap();
