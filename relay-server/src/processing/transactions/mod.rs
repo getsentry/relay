@@ -68,7 +68,7 @@ impl OutcomeError for Error {
 pub struct TransactionProcessor {
     limiter: Arc<QuotaRateLimiter>,
     city_lookup: Option<CityLookup>,
-    _asn_lookup: Option<AsnLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl TransactionProcessor {
@@ -81,7 +81,7 @@ impl TransactionProcessor {
         Self {
             limiter,
             city_lookup,
-            _asn_lookup: asn_lookup,
+            asn_lookup,
         }
     }
 }
@@ -135,7 +135,12 @@ impl Processor for TransactionProcessor {
         process::prepare_data(&mut tx, &mut ctx)?;
 
         relay_log::trace!("Normalize transaction");
-        let after_filter = process::normalize(&mut tx, ctx, self.city_lookup.as_ref())?;
+        let after_filter = process::normalize(
+            &mut tx,
+            ctx,
+            self.city_lookup.as_ref(),
+            self.asn_lookup.as_ref(),
+        )?;
 
         relay_log::trace!("Filter transaction");
         let filters_status = process::run_inbound_filters(&tx, ctx)?;

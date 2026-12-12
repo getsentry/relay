@@ -1,6 +1,6 @@
 use crate::envelope::ProfileItem;
 use relay_base_schema::events::EventType;
-use relay_event_normalization::{AfterFiltering, CityLookup};
+use relay_event_normalization::{AfterFiltering, AsnLookup, CityLookup};
 use relay_event_schema::protocol::Event;
 use relay_profiling::{ProfileError, ProfileType};
 use relay_protocol::Annotated;
@@ -157,6 +157,7 @@ pub fn normalize(
     work: &mut Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
     city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) -> Result<AfterFiltering, Rejected<Error>> {
     let project_id = work.scoping().project_id;
     let mut after_filter = AfterFiltering::default();
@@ -170,6 +171,7 @@ pub fn normalize(
             project_id,
             ctx,
             city_lookup,
+            asn_lookup,
         )?;
         work.flags.fully_normalized = fully_normalized.0;
         after_filter = pending;

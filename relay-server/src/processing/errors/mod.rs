@@ -68,7 +68,7 @@ impl OutcomeError for Error {
 pub struct ErrorsProcessor {
     limiter: Arc<QuotaRateLimiter>,
     city_lookup: Option<CityLookup>,
-    _asn_lookup: Option<AsnLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl ErrorsProcessor {
@@ -81,7 +81,7 @@ impl ErrorsProcessor {
         Self {
             limiter,
             city_lookup,
-            _asn_lookup: asn_lookup,
+            asn_lookup,
         }
     }
 }
@@ -138,7 +138,12 @@ impl processing::Processor for ErrorsProcessor {
         process::process(&mut error, ctx)?;
 
         process::finalize(&mut error, ctx)?;
-        let after_filter = process::normalize(&mut error, self.city_lookup.as_ref(), ctx)?;
+        let after_filter = process::normalize(
+            &mut error,
+            self.city_lookup.as_ref(),
+            self.asn_lookup.as_ref(),
+            ctx,
+        )?;
 
         filter::filter(&error, ctx).reject(&error)?;
         error.try_modify(|error, _| {
