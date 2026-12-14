@@ -108,7 +108,7 @@ fn expand(
 
     let mut metrics = Vec::new();
     let mut total_size = 0;
-    let mut dropped = 0;
+    let mut dropped = relay_otel::Dropped::default();
     let mut cumulative = 0;
 
     for resource_metrics in parsed.resource_metrics {
@@ -120,7 +120,7 @@ fn expand(
                 // so a small payload can expand far beyond its own size. Each trace metric is
                 // checked as soon as it is created, which stops the conversion at the limit.
                 let is_cumulative = is_cumulative(&metric);
-                let invalid = relay_otel::otel_to_sentry_trace_metrics(
+                let metric_dropped = relay_otel::otel_to_sentry_trace_metrics(
                     metric,
                     resource,
                     scope,
@@ -142,8 +142,11 @@ fn expand(
                     },
                 )?;
                 match is_cumulative {
-                    true => cumulative += invalid,
-                    false => dropped += invalid,
+                    // Cumulative metrics are not converted at all, so every data point is dropped.
+                    true => {
+                        cumulative += metric_dropped.invalid + metric_dropped.invalid_aggregates
+                    }
+                    false => dropped += metric_dropped,
                 }
             }
         }
@@ -154,10 +157,22 @@ fn expand(
     records.remove(&item);
 
     // Data points which could not be converted are still accounted for.
-    if dropped > 0 {
-        let dropped = (DataCategory::TraceMetric, dropped);
-        records.add(dropped);
-        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), dropped);
+    let relay_otel::Dropped {
+        invalid,
+        invalid_aggregates,
+    } = dropped;
+    if invalid > 0 {
+        let invalid = (DataCategory::TraceMetric, invalid);
+        records.add(invalid);
+        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), invalid);
+    }
+    if invalid_aggregates > 0 {
+        let invalid_aggregates = (DataCategory::TraceMetric, invalid_aggregates);
+        records.add(invalid_aggregates);
+        records.reject_err(
+            Error::Invalid(DiscardReason::InvalidOtlpAggregates),
+            invalid_aggregates,
+        );
     }
     if cumulative > 0 {
         let cumulative = (DataCategory::TraceMetric, cumulative);
