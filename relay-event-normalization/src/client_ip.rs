@@ -1,26 +1,25 @@
 //! Client IP invariants:
 //!
-//! Embedded transaction spans inherit City and ASN from the event. Relay skips IP
-//! resolution and lookup on each child's `client.address` and `user.ip_address`.
+//! Transaction spans share the event's City and ASN lookups. Child addresses
+//! (`client.address`, `user.ip_address`) stay unresolved. SDK-supplied ASN stays on its span.
 //!
 //! ## Envelope item coverage
 //!
 //! ASN lookup requires `projects:relay-client-asn-lookup` and a local ASN database.
 //!
-//! | Payload | IP source for enrichment | Derived ASN |
+//! | Payload | IP source | Derived ASN |
 //! | --- | --- | --- |
 //! | Raw CSP report | Connection at ingestion | Event tags after conversion |
 //! | Errors, messages, classified CSP, feedback v2 | Event IP | Event tags |
 //! | Transaction segment and embedded children | Event IP | Span attributes |
 //! | Standalone span | Span address | Span attributes |
 //! | Replay event | Event IP | Replay tags |
-//! | Logs, trace metrics | Address attributes | None |
-//! | Sessions, session aggregates | `attrs.ip_address` marker | None |
-//! | Other items | No lookup on the item itself | None |
+//! | Logs, trace metrics | Address attributes, no lookup | None |
+//! | Sessions and aggregates | `attrs.ip_address` marker, no lookup | None |
+//! | Other items | No lookup | None |
 //!
-//! A raw CSP report has no Sentry user or request environment. Relay forwards the
-//! converted event as a `security` item, which can already carry `user.ip_address`.
-//! Crash attachments can produce an error event. Legacy user reports have no IP field.
+//! Raw CSP reports have no user. Converted `security` items can carry a user IP.
+//! Crash attachments can produce errors. Legacy user reports have no IP field.
 //!
 //! ## Event and replay IP resolution
 //!
@@ -28,8 +27,8 @@
 //!   and other events prefer `REMOTE_ADDR`. Resolve request `{{auto}}` independently.
 //! - An explicit user `{{auto}}` permits connection backfill when inference is enabled.
 //!   With no user IP, connection backfill requires SDK opt-in or legacy JavaScript, Cocoa, or ObjC.
-//! - SDK `infer_ip: "never"` disables user IP backfill. City and opt-in ASN may still
-//!   use the connection IP.
+//! - SDK `infer_ip: "never"` disables user IP backfill but still permits connection IP lookups.
+//! - An upstream redaction blocks fallback to the transport IP.
 //!
 //! ## City and ASN
 //!
@@ -46,20 +45,20 @@
 //!
 //! ## User identity
 //!
-//! - Inbound filters read the normalized event user before user PII rules run. Embedded
-//!   spans inherit the accepted user’s scrubbed identity.
+//! - Inbound filters and transaction sampling read the normalized user before user PII
+//!   rules run. Embedded spans inherit the scrubbed identity and City fields.
 //! - Never use masked or replaced values as span identities, even when scrubbing
 //!   happens after derivation. Shared placeholders such as `ip:[ip]` and
 //!   `email:[email]` collapse distinct users into one. Keep hashes.
 //! - IP validation discards hashes. To keep affected-user counts accurate, move the hash
 //!   to `user.id` when no other identifier survives. See <https://github.com/getsentry/relay/pull/692>.
-//! - Only a hash covering the entire concrete IP qualifies. Partial hashes,
-//!   masks and fixed replacements cannot supply a fallback ID.
-//! - `user.id` must start empty with no metadata.
-//! - Prefer the advanced hash, even if legacy rules later remove the IP.
-//!   After both passes, any ID, ID metadata, email, or username blocks the fallback.
+//! - Only a hash of the entire IP qualifies. Prefer the advanced hash even if legacy
+//!   rules later remove the IP. The ID must be empty and unmarked before and after
+//!   scrubbing. A remaining email or username also blocks the fallback.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
-//!   Always clear a connection IP admitted only for hashing. Only its hash may supply the ID.
+//!   Discard connection IPs admitted only for hashing.
+//! - A fallback ID yields `id:<hash>` on transaction spans. A hashed standalone
+//!   `user.ip_address` yields `ip:<hash>`.
 //!
 //! ## Span enrichment
 //!
@@ -69,11 +68,9 @@
 //!   even with `infer_ip: "never"`.
 //! - After inference, prefer `client.address` over `user.ip_address`. Only IP
 //!   literals qualify. A hostname, socket name, or modified address blocks fallback.
-//! - Preserve ASN already supplied or scrubbed on a transaction segment or embedded span.
-//!   Transaction PII rules scrub `contexts.trace.data` and `spans[i].data` before extraction.
+//! - Transaction PII rules scrub `contexts.trace.data` and `spans[i].data` independently.
 //!   Conversion to V2 skips a second PII pass. See <https://github.com/getsentry/relay/pull/6112>.
-//! - Standalone V1 spans convert to V2 before enrichment. Standalone spans use the same
-//!   address for City and ASN, then V2 PII rules scrub the derived attributes.
+//! - Standalone V1 spans convert to V2 before enrichment. V2 PII rules run afterward.
 
 use std::cell::LazyCell;
 use std::net::IpAddr;

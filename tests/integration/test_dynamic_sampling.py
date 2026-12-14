@@ -968,6 +968,36 @@ def get_profile_payload(transaction):
     }
 
 
+def test_transaction_sampling_before_user_pii(mini_sentry, relay):
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["piiConfig"]["applications"]["$user.email"] = ["@anything:remove"]
+    rules = add_sampling_config(project, sample_rate=0, rule_type="transaction")
+    rules[-1]["condition"] = {
+        "op": "eq",
+        "name": "event.user.email",
+        "value": "qa@example.org",
+    }
+    ingress = relay(mini_sentry, _outcomes_enabled_config())
+    public_key = project["publicKeys"][0]["publicKey"]
+
+    # Sampling sees the normalized email, but the forwarded transaction must not.
+    dropped, _, _ = _create_transaction_envelope(
+        public_key, user={"email": "qa@example.org"}
+    )
+    ingress.send_envelope(42, dropped)
+    assert {o["reason"] for o in mini_sentry.get_aggregated_outcomes(n=2)} == {
+        "Sampled:0"
+    }
+
+    kept, _, _ = _create_transaction_envelope(
+        public_key, user={"id": "control", "email": "keep@example.org"}
+    )
+    ingress.send_envelope(42, kept)
+    user = mini_sentry.get_captured_envelope().get_transaction_event()["user"]
+    assert user["id"] == "control"
+    assert user.get("email") is None
+
+
 def test_invalid_global_generic_filters_skip_dynamic_sampling(mini_sentry, relay):
     mini_sentry.global_config["filters"] = {
         "version": 65535,  # u16::MAX
