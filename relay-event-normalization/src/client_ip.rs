@@ -118,25 +118,30 @@ mod tests {
     use crate::CityLookup;
 
     #[test]
-    fn test_span_ip_source_eligibility() {
+    fn test_normalize_user_geo_from_user_ip() {
         let city_lookup =
             CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
         let mut source = Attributes::new();
         source.insert(USER__IP_ADDRESS, "89.160.20.112");
-        let mut city_only = Annotated::new(source.clone());
-        normalize_user_geo(&mut city_only, |ip| city_lookup.lookup(ip));
-        assert!(city_only.value().unwrap().contains_key(USER__GEO__CITY));
+        let mut attrs = Annotated::new(source);
+        normalize_user_geo(&mut attrs, |ip| city_lookup.lookup(ip));
+        assert!(attrs.value().unwrap().contains_key(USER__GEO__CITY));
+    }
 
-        // A redacted client address blocks City lookup, including fallback to the user IP.
-        source.insert(CLIENT__ADDRESS, "2600::1");
+    #[test]
+    fn test_normalize_user_geo_skips_scrubbed_client_address() {
+        let mut source = Attributes::new();
+        source.insert(USER__IP_ADDRESS, "89.160.20.112");
+        source.insert(CLIENT__ADDRESS, "216.160.83.56");
         source
             .get_annotated_value_mut(CLIENT__ADDRESS)
             .unwrap()
             .meta_mut()
             .add_remark(Remark::new(RemarkType::Substituted, "test"));
         let mut attrs = Annotated::new(source);
-        normalize_user_geo(&mut attrs, |ip| city_lookup.lookup(ip));
-        assert!(!attrs.value().unwrap().contains_key(USER__GEO__CITY));
+
+        // A substitution blocks both the client address and fallback to the user IP.
+        normalize_user_geo(&mut attrs, |ip| panic!("unexpected City lookup for {ip}"));
     }
 
     #[test]
