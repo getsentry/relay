@@ -518,9 +518,7 @@ async fn upload_context<'a>(
     // uploaded to, so need to be inlined.
     let can_upload = !state.config().processing_enabled() || has_objectstore(state);
 
-    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) {
-        UploadDecision::Inline
-    } else if !can_upload {
+    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) || !can_upload {
         UploadDecision::Inline
     } else if rate_limits.is_limited() {
         UploadDecision::Drop(rate_limits.clone())
