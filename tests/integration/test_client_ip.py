@@ -90,7 +90,7 @@ def standalone_span(project, ip, supplied, *, user_ip=None, infer_ip=None):
     )
 
 
-def test_client_ip_enrichment_at_ingress(
+def test_client_ip_precedence_and_scrubbing(
     mini_sentry,
     relay,
     relay_credentials,
@@ -117,7 +117,8 @@ def test_client_ip_enrichment_at_ingress(
     client_ip = "89.160.20.112"
     server_ip = "216.160.83.56"
     headers = {"X-Forwarded-For": f"{client_ip}, 192.0.2.20"}
-    for ingress in (processor, pop):
+
+    def check_event_ip_precedence(ingress):
         response = ingress.post(
             f"/api/42/security/?sentry_key={project['publicKeys'][0]['publicKey']}",
             headers={**headers, "Content-Type": "application/csp-report"},
@@ -153,7 +154,15 @@ def test_client_ip_enrichment_at_ingress(
             assert event["user"]["geo"]["city"] == city
             assert dict(event["tags"])[NUMBER] == asn
 
-        for client, user, setting, address, city, asn in [
+    def check_span_ip_precedence(ingress):
+        for (
+            client_address,
+            user_ip,
+            infer_ip,
+            expected_address,
+            expected_city,
+            expected_asn,
+        ) in [
             # Only opt-in lets an addressless span use the connection IP.
             (None, None, "auto", client_ip, "Linköping", 29518),
             (None, None, "never", None, None, None),
@@ -164,13 +173,41 @@ def test_client_ip_enrichment_at_ingress(
             (server_ip, client_ip, "never", server_ip, "Milton", 209),
         ]:
             envelope = standalone_span(
-                project, client, {}, user_ip=user, infer_ip=setting
+                project, client_address, {}, user_ip=user_ip, infer_ip=infer_ip
             )
             ingress.send_envelope(42, envelope, headers=headers)
             attrs = spans.get_span()["attributes"]
-            assert attrs.get("client.address", {}).get("value") == address
-            assert attrs.get(NUMBER, {}).get("value") == asn
-            assert attrs.get("user.geo.city", {}).get("value") == city
+            assert attrs.get("client.address", {}).get("value") == expected_address
+            assert attrs.get(NUMBER, {}).get("value") == expected_asn
+            assert attrs.get("user.geo.city", {}).get("value") == expected_city
+
+    def check_span_enrichment_skips_scrubbed_client_address():
+        scrubbed = mini_sentry.add_full_project_config(43)
+        scrubbed["config"]["features"] = [ASN_FEATURE]
+        pii = scrubbed["config"]["piiConfig"]
+        pii["rules"]["replace-ip"] = {
+            "type": "pattern",
+            "pattern": r"^192\.0\.2\.1$",
+            "redaction": {"method": "replace", "text": server_ip},
+        }
+        pii["applications"]["$span.attributes.'client.address'.value"] = ["replace-ip"]
+
+        # Only the replacement and the user IP match the City and ASN databases.
+        # The processor must respect the PoP's substitution remark and skip both IPs.
+        envelope = standalone_span(
+            scrubbed, "192.0.2.1", {}, user_ip=client_ip, infer_ip="never"
+        )
+        pop.send_envelope(43, envelope, headers=headers)
+        attrs = spans.get_span()["attributes"]
+        assert attrs["client.address"]["value"] == server_ip
+        assert "user.geo.city" not in attrs
+        assert NUMBER not in attrs
+        assert ORG not in attrs
+
+    for ingress in (processor, pop):
+        check_event_ip_precedence(ingress)
+        check_span_ip_precedence(ingress)
+    check_span_enrichment_skips_scrubbed_client_address()
 
 
 def test_fully_normalized_event_skips_ip_enrichment(

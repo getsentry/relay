@@ -492,31 +492,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_span_ip_source_eligibility() {
+    fn test_enrich_span_city_and_asn_from_user_ip() {
         let city_lookup =
             CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
         let asn_lookup = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
         let mut source = Attributes::new();
         source.insert(USER__IP_ADDRESS, "89.160.20.112");
-        let mut user_only = Annotated::new(source.clone());
-        enrich_span_city_and_asn(&mut user_only, Some(&city_lookup), Some(&asn_lookup));
-        assert!(user_only.value().unwrap().contains_key(USER__GEO__CITY));
-        let mut city_only = Annotated::new(source.clone());
+
+        let mut attrs = Annotated::new(source.clone());
+        enrich_span_city_and_asn(&mut attrs, Some(&city_lookup), Some(&asn_lookup));
+        assert!(attrs.value().unwrap().contains_key(USER__GEO__CITY));
+        assert!(attrs.value().unwrap().contains_key(CLIENT__AS__NUMBER));
+
+        let mut city_only = Annotated::new(source);
         enrich_span_city_and_asn(&mut city_only, Some(&city_lookup), None);
         assert!(city_only.value().unwrap().contains_key(USER__GEO__CITY));
-        assert!(user_only.value().unwrap().contains_key(CLIENT__AS__NUMBER));
+    }
 
-        // A redacted client address blocks both lookups, including fallback to the user IP.
-        source.insert(CLIENT__ADDRESS, "2600::1");
+    #[test]
+    fn test_enrich_span_ip_skips_scrubbed_client_address() {
+        let asn_lookup = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+        let mut source = Attributes::new();
+        source.insert(USER__IP_ADDRESS, "89.160.20.112");
+        source.insert(CLIENT__ADDRESS, "216.160.83.56");
         source
             .get_annotated_value_mut(CLIENT__ADDRESS)
             .unwrap()
             .meta_mut()
             .add_remark(Remark::new(RemarkType::Substituted, "test"));
         let mut attrs = Annotated::new(source);
-        enrich_span_city_and_asn(&mut attrs, Some(&city_lookup), Some(&asn_lookup));
+
+        // A substitution blocks both the client address and fallback to the user IP.
+        enrich_span_ip(
+            &mut attrs,
+            Some(|ip| panic!("unexpected City lookup for {ip}")),
+            Some(&asn_lookup),
+        );
         assert!(!attrs.value().unwrap().contains_key(CLIENT__AS__NUMBER));
-        assert!(!attrs.value().unwrap().contains_key(USER__GEO__CITY));
     }
 
     #[test]
