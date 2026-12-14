@@ -439,7 +439,7 @@ impl Processor for PiiProcessor<'_> {
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
         span.process_child_values(self, state)?;
-        // An upstream Relay may have derived this tag before the current rules ran.
+        // Span rules can redact the user tag after Relay derives it from the event.
         if let Some(tags) = span.sentry_tags.value_mut()
             && !tags.user.meta().preserves_user_identity()
         {
