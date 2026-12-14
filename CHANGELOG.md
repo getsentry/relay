@@ -8,6 +8,7 @@
 
 **Features**:
 
+- Compute the `score.*` attributes of `browser.web_vital.*` trace metrics sent by SDKs, using the project's performance score profiles. ([#6857](https://github.com/getsentry/relay/pull/6857))
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
 - Classify CUDA GPU core dumps (`.nvcudmp`) as `event.nv_cudmp` and split them off minidump uploads like `.nv-gpudmp`. ([#6819](https://github.com/getsentry/relay/pull/6819))
