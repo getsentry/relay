@@ -180,6 +180,12 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
                 expected_tag=None,
             ),  # The fixed [ip] replacement must never become a fallback ID.
             UserCase(
+                id="trimmed-id",
+                supplied={"id": "a" * 129},
+                expected_user={"id": "a" * 125 + "..."},
+                expected_tag="id:" + "a" * 125 + "...",
+            ),  # Truncation leaves an identifier, unlike a PII replacement.
+            UserCase(
                 id="masked-username",
                 supplied={"username": "alice"},
                 expected_user={"username": "*****"},
