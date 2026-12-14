@@ -376,6 +376,9 @@ pub enum DiscardReason {
     /// (Relay) An OTLP histogram data point whose sum, minimum or maximum contradict its buckets.
     InvalidOtlpAggregates,
 
+    /// (Relay) An OTLP metric with cumulative temporality, which is not supported.
+    CumulativeOtlpInvalid,
+
     /// (Relay) A span is not valid after normalization.
     InvalidSpan,
 
@@ -476,6 +479,7 @@ impl DiscardReason {
             DiscardReason::InvalidLog => "invalid_log",
             DiscardReason::InvalidTraceMetric => "invalid_trace_metric",
             DiscardReason::InvalidOtlpAggregates => "invalid_otlp_aggregates",
+            DiscardReason::CumulativeOtlpInvalid => "cumulative_otlp_invalid",
             DiscardReason::InvalidSpan => "invalid_span",
             DiscardReason::InvalidFlamegraph => "invalid_flamegraph",
             DiscardReason::InvalidSpanAttachment => "invalid_span_attachment",

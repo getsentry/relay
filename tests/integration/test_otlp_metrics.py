@@ -754,7 +754,13 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
         {
             "category": DataCategory.TRACE_METRIC,
             "outcome": Outcome.INVALID,
-            "quantity": 11,
+            "quantity": 4,
+            "reason": "cumulative_otlp_invalid",
+        },
+        {
+            "category": DataCategory.TRACE_METRIC,
+            "outcome": Outcome.INVALID,
+            "quantity": 7,
             "reason": "invalid_trace_metric",
         },
     ]
