@@ -1413,6 +1413,7 @@ def sentry_users(mini_sentry, relay, config, user_attributes):
         (
             SCRUB_EMAIL,
             [
+                ({"sentry.user": "email:jane@example.com"}, None),
                 ({"user.email": "jane@example.com"}, None),
                 (
                     {"user.email": "jane@example.com", "user.ip_address": "127.0.0.1"},
@@ -1423,6 +1424,7 @@ def sentry_users(mini_sentry, relay, config, user_attributes):
         (
             SCRUB_IP,
             [
+                ({"sentry.user": "ip:127.0.0.1"}, None),
                 ({"user.ip_address": "127.0.0.1"}, None),
                 ({"user.ip_address": "{{auto}}"}, None),
                 ({"user.id": "abc123", "user.ip_address": "127.0.0.1"}, "id:abc123"),
@@ -1441,12 +1443,17 @@ def test_spansv2_sentry_user_hashed_email(mini_sentry, relay):
         mini_sentry,
         relay,
         HASH_EMAIL,
-        [{"user.email": "jane@example.com"}, {"user.email": "john@example.com"}],
+        [
+            {"user.email": "jane@example.com"},
+            {"user.email": "john@example.com"},
+            {"sentry.user": "email:jane@example.com"},
+        ],
     )
 
     assert all(user.startswith("email:") for user in users)
     assert not any("@example.com" in user for user in users)
     assert users[0] != users[1]
+    assert users[0] == users[2]
 
 
 def test_spansv2_attribute_normalization(
