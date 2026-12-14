@@ -60,6 +60,7 @@ pub fn size(metrics: &mut Managed<ExpandedTraceMetrics>, ctx: Context<'_>) {
 /// Validates the semantic validity of a trace metric.
 pub fn validate(metrics: &mut Managed<ExpandedTraceMetrics>) {
     let client_name = client_name_tag(metrics.headers.meta().client_name());
+
     metrics.retain(
         |metrics| &mut metrics.metrics,
         |metric, _| {
@@ -72,7 +73,13 @@ pub fn validate(metrics: &mut Managed<ExpandedTraceMetrics>) {
 
 fn validate_trace_metric(metric: &Annotated<TraceMetric>, client_name: &str) -> Result<()> {
     match metric.value().and_then(|m| m.ty.value()) {
-        Some(MetricType::Gauge | MetricType::Distribution | MetricType::Counter) => {}
+        Some(
+            MetricType::Gauge
+            | MetricType::Distribution
+            | MetricType::Counter
+            | MetricType::Histogram
+            | MetricType::Exemplar,
+        ) => {}
         Some(MetricType::Unknown(_)) | None => {
             return Err(Error::Invalid(DiscardReason::InvalidTraceMetric));
         }

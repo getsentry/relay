@@ -2475,4 +2475,121 @@ mod tests {
       }
     }
     "###);
+
+    // JWT rules
+    attribute_rule_test!(test_scrub_attributes_pii_string_rules_jwt, "@jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4", @r###"
+    {
+      "@jwt|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+        "type": "string",
+        "value": "[jwt]"
+      },
+      "_meta": {
+        "@jwt|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+          "value": {
+            "": {
+              "rem": [
+                [
+                  "@jwt",
+                  "s",
+                  0,
+                  5
+                ]
+              ],
+              "len": 56
+            }
+          }
+        }
+      }
+    }
+    "###);
+
+    attribute_rule_test!(
+        test_scrub_attributes_pii_string_rules_jwt_replace,
+        "@jwt:replace",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4",
+    @r###"
+    {
+      "@jwt:replace|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+        "type": "string",
+        "value": "[jwt]"
+      },
+      "_meta": {
+        "@jwt:replace|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+          "value": {
+            "": {
+              "rem": [
+                [
+                  "@jwt:replace",
+                  "s",
+                  0,
+                  5
+                ]
+              ],
+              "len": 56
+            }
+          }
+        }
+      }
+    }
+    "###);
+
+    attribute_rule_test!(
+        test_scrub_attributes_pii_string_rules_jwt_remove,
+        "@jwt:remove",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4",
+    @r###"
+    {
+      "@jwt:remove|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+        "type": "string",
+        "value": ""
+      },
+      "_meta": {
+        "@jwt:remove|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+          "value": {
+            "": {
+              "rem": [
+                [
+                  "@jwt:remove",
+                  "x",
+                  0,
+                  0
+                ]
+              ],
+              "len": 56
+            }
+          }
+        }
+      }
+    }
+    "###);
+
+    attribute_rule_test!(
+        test_scrub_attributes_pii_string_rules_jwt_mask,
+        "@jwt:mask",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4",
+    @r###"
+    {
+      "@jwt:mask|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+        "type": "string",
+        "value": "********************************************************"
+      },
+      "_meta": {
+        "@jwt:mask|eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4": {
+          "value": {
+            "": {
+              "rem": [
+                [
+                  "@jwt:mask",
+                  "m",
+                  0,
+                  56
+                ]
+              ],
+              "len": 56
+            }
+          }
+        }
+      }
+    }
+    "###);
 }

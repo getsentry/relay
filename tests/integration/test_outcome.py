@@ -733,7 +733,6 @@ def test_graceful_shutdown(relay, mini_sentry):
     relay = relay(
         mini_sentry,
         options={
-            "limits": {"shutdown_timeout": 1},
             "outcomes": {
                 "emit_outcomes": True,
             },

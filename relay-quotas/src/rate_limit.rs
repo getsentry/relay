@@ -1,3 +1,4 @@
+use std::collections::btree_set::Iter;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
 use std::ops::Deref;
@@ -276,6 +277,51 @@ struct RateLimitKey {
     dimension_hashes: u64,
 }
 
+/// A set of dimensions, along with an associated expiry
+#[derive(Clone, Debug, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct DimensionSet {
+    dimensions: BTreeSet<Dimension>,
+
+    #[cfg_attr(test, serde(skip))]
+    expiration: Instant,
+}
+
+impl DimensionSet {
+    /// Returns true if this dimension set contains no dimensions.
+    pub fn is_empty(&self) -> bool {
+        self.dimensions.is_empty()
+    }
+
+    /// Returns an iterator over the contained dimensions.
+    pub fn dimensions(&self) -> Iter<'_, Dimension> {
+        self.dimensions.iter()
+    }
+
+    /// Returns true iff this dimension has expired, relative to the supplied time.
+    pub fn expired(&self, t: &Instant) -> bool {
+        self.expiration <= *t
+    }
+}
+
+impl Ord for DimensionSet {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.dimensions.cmp(&other.dimensions)
+    }
+}
+
+impl PartialOrd for DimensionSet {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for DimensionSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.dimensions == other.dimensions
+    }
+}
+
 /// A collection of scoped rate limits.
 ///
 /// [`RateLimits`] manages a set of active rate limits that can be checked against
@@ -288,7 +334,7 @@ struct RateLimitKey {
 pub struct RateLimits {
     limits: BTreeMap<RateLimitKey, Vec<RateLimit>>,
 
-    dimension_sets: BTreeSet<BTreeSet<Dimension>>,
+    dimension_sets: BTreeSet<DimensionSet>,
 
     expiry_heap: BinaryHeap<HeapItem>,
 }
@@ -330,7 +376,7 @@ impl RateLimits {
             categories,
             scope,
             reason_code: _,
-            retry_after: _,
+            retry_after,
             namespaces,
             dimensions,
         } = &limit;
@@ -340,8 +386,19 @@ impl RateLimits {
             dimension_hashes: dimensions.dimension_hashes(),
         };
 
-        self.dimension_sets
-            .insert(dimensions.keys().copied().collect());
+        let set = DimensionSet {
+            dimensions: dimensions.keys().copied().collect(),
+            expiration: retry_after.when,
+        };
+
+        if let Some(existing) = self.dimension_sets.get(&set) {
+            // Always update an existing dimension if it has an earlier expiry.
+            if existing.expiration < set.expiration {
+                self.dimension_sets.replace(set);
+            }
+        } else {
+            self.dimension_sets.insert(set);
+        }
 
         let dims = self.limits.entry(rate_limit_key).or_default();
 
@@ -407,6 +464,11 @@ impl RateLimits {
         self.iter().any(|limit| !limit.retry_after.expired_at(now))
     }
 
+    /// Returns true if there are limits that have dimensions associated with them.
+    pub fn is_limited_with_dimensions(&self) -> bool {
+        self.dimension_sets.iter().any(|s| !s.is_empty())
+    }
+
     /// Returns `true` if this is instance contains any active rate limits
     /// for the specified categories.
     ///
@@ -458,6 +520,8 @@ impl RateLimits {
             }
             self.expiry_heap.pop();
         }
+
+        self.dimension_sets.retain(|s| !s.expired(&now));
     }
 
     /// Returns `true` if any limit has expired at `now`.
@@ -1053,7 +1117,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1122,7 +1188,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1224,7 +1292,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1317,7 +1387,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1433,7 +1505,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1571,7 +1645,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1659,7 +1735,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1744,7 +1822,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -1822,7 +1902,9 @@ mod tests {
             ],
           },
           dimension_sets: [
-            [],
+            DimensionSet(
+              dimensions: [],
+            ),
           ],
           expiry_heap: [
             HeapItem(
@@ -2153,5 +2235,43 @@ mod tests {
         assert!(current.check(&check_in("dev", "cron1")).is_limited());
         assert!(!current.check(&check_in("prod", "cron2")).is_limited());
         assert!(current.propagatable().is_empty());
+    }
+
+    #[test]
+    fn test_is_limited_with_dimensions_empty() {
+        assert!(!RateLimits::new().is_limited_with_dimensions());
+    }
+
+    #[test]
+    fn test_is_limited_with_dimensions_ignores_plain_limits() {
+        // Plain limits register an empty dimension set internally, which must not count.
+        let mut limits = RateLimits::new();
+        limits.add(limit_for(&monitor_quota(None), &check_in("prod", "cron1")));
+
+        assert!(limits.is_limited());
+        assert!(!limits.is_limited_with_dimensions());
+    }
+
+    #[test]
+    fn test_is_limited_with_dimensions_dimensioned_limit() {
+        let mut limits = RateLimits::new();
+        limits.add(limit_for(
+            &monitor_quota(group_by([Dimension::CheckInSlug])),
+            &check_in("prod", "cron1"),
+        ));
+
+        assert!(limits.is_limited_with_dimensions());
+    }
+
+    #[test]
+    fn test_is_limited_with_dimensions_mixed_limits() {
+        let mut limits = RateLimits::new();
+        limits.add(limit_for(&monitor_quota(None), &check_in("prod", "cron1")));
+        limits.add(limit_for(
+            &monitor_quota(group_by([Dimension::CheckInSlug])),
+            &check_in("prod", "cron1"),
+        ));
+
+        assert!(limits.is_limited_with_dimensions());
     }
 }

@@ -77,9 +77,14 @@ pub enum ItemHeaderKey {
     /// rate limiting.
     AttachmentLength,
     /// The Sentry release stored in a header.
-    SentryRelease,
+    #[serde(alias = "sentry_release")]
+    Release,
     /// The Sentry environment stored in a header.
-    SentryEnvironment,
+    #[serde(alias = "sentry_environment")]
+    Environment,
+    /// The check-in slug.  This is not "sluggified"; it is accepted verbatim from a client or
+    /// upstream relay.
+    Slug,
 }
 
 /// The value of an item header.

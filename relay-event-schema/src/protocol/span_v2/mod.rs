@@ -53,7 +53,7 @@ pub struct SpanV2 {
     pub attributes: Annotated<Attributes>,
 
     /// Additional arbitrary fields for forwards compatibility.
-    #[metastructure(additional_properties, pii = "maybe")]
+    #[metastructure(additional_properties, retain = false, pii = "maybe")]
     pub other: Object<Value>,
 }
 

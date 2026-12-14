@@ -34,6 +34,9 @@ impl<'a> UserAgent<'a> {
 
 /// A data item to which filters can be applied.
 pub trait Filterable {
+    /// The data type exposed as `$datatype` in generic filter conditions.
+    fn datatype(&self) -> &'static str;
+
     /// The CSP report contained in the item. Only for CSP reports.
     fn csp(&self) -> Option<&Csp> {
         None
@@ -86,6 +89,10 @@ pub trait Filterable {
 }
 
 impl Filterable for Event {
+    fn datatype(&self) -> &'static str {
+        self.ty.value().map_or("event", EventType::as_str)
+    }
+
     fn csp(&self) -> Option<&Csp> {
         if self.ty.value() != Some(&EventType::Csp) {
             return None;
@@ -139,6 +146,10 @@ impl Filterable for Event {
 }
 
 impl Filterable for Replay {
+    fn datatype(&self) -> &'static str {
+        "replay"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         let user = self.user.value()?;
         Some(user.ip_address.value()?.as_ref())
@@ -170,6 +181,10 @@ impl Filterable for Replay {
 }
 
 impl Filterable for Span {
+    fn datatype(&self) -> &'static str {
+        "span"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.data.value()?.get_str(CLIENT__ADDRESS)
     }
@@ -197,6 +212,10 @@ impl Filterable for Span {
 }
 
 impl Filterable for SessionUpdate {
+    fn datatype(&self) -> &'static str {
+        "session"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
@@ -217,6 +236,10 @@ impl Filterable for SessionUpdate {
 }
 
 impl Filterable for SessionAggregates {
+    fn datatype(&self) -> &'static str {
+        "session"
+    }
+
     fn ip_addr(&self) -> Option<&str> {
         self.attributes
             .ip_address
@@ -237,8 +260,12 @@ impl Filterable for SessionAggregates {
 }
 
 macro_rules! impl_for_attributes {
-    ($ty:ty) => {
+    ($ty:ty, $name:literal) => {
         impl Filterable for $ty {
+            fn datatype(&self) -> &'static str {
+                $name
+            }
+
             fn ip_addr(&self) -> Option<&str> {
                 let attributes = self.attributes.value()?;
 
@@ -290,9 +317,9 @@ macro_rules! impl_for_attributes {
     };
 }
 
-impl_for_attributes!(SpanV2);
-impl_for_attributes!(OurLog);
-impl_for_attributes!(TraceMetric);
+impl_for_attributes!(SpanV2, "span");
+impl_for_attributes!(OurLog, "log");
+impl_for_attributes!(TraceMetric, "trace_metric");
 
 fn user_agent_from_attributes(attributes: &relay_protocol::Annotated<Attributes>) -> UserAgent<'_> {
     let parsed = (|| {

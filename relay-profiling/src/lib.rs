@@ -132,6 +132,10 @@ impl MinimalProfile {
 }
 
 impl relay_filter::Filterable for MinimalProfile {
+    fn datatype(&self) -> &'static str {
+        "profile"
+    }
+
     fn release(&self) -> Option<&str> {
         self.release.as_deref()
     }

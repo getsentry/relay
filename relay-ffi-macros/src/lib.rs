@@ -24,7 +24,7 @@ impl CatchUnwind {
 
 impl Fold for CatchUnwind {
     fn fold_item_fn(&mut self, i: syn::ItemFn) -> syn::ItemFn {
-        if i.sig.unsafety.is_none() {
+        if !matches!(i.sig.safety, syn::Safety::Unsafe(_)) {
             panic!("#[catch_unwind] requires `unsafe fn`");
         }
 

@@ -35,10 +35,11 @@ expression: buckets
         },
     ),
     "(70, Slot(1))",
+    "(80, Slot(0))",
     (
         80,
         Slot {
-            partition_key: 0,
+            partition_key: 1,
             stats: Slot {
                 count: 1,
                 count_by_namespace: (unsupported:1),
@@ -57,7 +58,6 @@ expression: buckets
             },
         },
     ),
-    "(80, Slot(1))",
     (
         90,
         Slot {
@@ -104,10 +104,11 @@ expression: buckets
         },
     ),
     "(100, Slot(1))",
+    "(110, Slot(0))",
     (
         110,
         Slot {
-            partition_key: 0,
+            partition_key: 1,
             stats: Slot {
                 count: 1,
                 count_by_namespace: (unsupported:1),
@@ -126,12 +127,10 @@ expression: buckets
             },
         },
     ),
-    "(110, Slot(1))",
-    "(120, Slot(0))",
     (
         120,
         Slot {
-            partition_key: 1,
+            partition_key: 0,
             stats: Slot {
                 count: 1,
                 count_by_namespace: (unsupported:1),
@@ -150,4 +149,5 @@ expression: buckets
             },
         },
     ),
+    "(120, Slot(1))",
 ]

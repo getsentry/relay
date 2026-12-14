@@ -298,16 +298,20 @@ impl EnvelopeSummary {
                             summary.log_byte_quantity += item.data().len().max(1);
                         }
                     }
+                    Some(Integration::TraceMetrics(_)) => {
+                        summary.trace_metric_quantity += count;
+                        if !rate_limited {
+                            summary.trace_metric_byte_quantity += item.data().len().max(1);
+                        }
+                    }
                     _ => {}
                 },
                 Item::Attachment(item) => {
                     let parent = item.attachment_parent_type();
                     // Event-parent item bundles contribute only to the event.
                     if !rate_limited
-                        && !(matches!(
-                            item.attachment_type(),
-                            AttachmentType::NintendoSwitchDyingMessage | AttachmentType::ItemBundle
-                        ) && matches!(parent, AttachmentParentType::Event))
+                        && !(item.attachment_type() == AttachmentType::ItemBundle
+                            && matches!(parent, AttachmentParentType::Event))
                     {
                         summary.attachment_count += 1;
                         summary.attachment_bytes += item.attachment_body_size();

@@ -30,7 +30,6 @@ def test_graceful_shutdown_with_ephemeral_buffer(mini_sentry, relay, backend):
         relay = relay(
             mini_sentry,
             {
-                "limits": {"shutdown_timeout": 5},
                 "spool": {"envelopes": {"path": db_file_path, "ephemeral": True}},
             },
         )
@@ -66,7 +65,6 @@ def test_batch_size_bytes_asserted(mini_sentry, relay):
     relay = relay(
         mini_sentry,
         {
-            "limits": {"shutdown_timeout": 2},
             # Arbitrarily chosen high value to always fail.
             "spool": {"envelopes": {"path": db_file_path, "batch_size_bytes": "10tb"}},
         },

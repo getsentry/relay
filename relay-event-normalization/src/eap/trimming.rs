@@ -360,10 +360,36 @@ impl Processor for TrimmingProcessor {
         // This counts the lengths of all attribute keys regardless of whether
         // the attribute itself is valid or invalid. Strictly speaking, this is
         // inconsistent with the trimming logic, which only counts keys of valid
-        // attributes. However, this value is only used to set the `original_value`
-        // on the attributes collection for documentation purposes, we accept this
-        // discrepancy for now. In any case this is fine to change.
+        // attributes. This value sets the `original_value` on the attributes
+        // collection for documentation purposes, and we accept this discrepancy
+        // for now. The check below that skips the sort also uses this value, but
+        // only when every attribute has a value. Then both counts are equal.
+        // In any case this is fine to change.
         let original_length = relay_event_schema::protocol::attributes_size(attributes);
+
+        // If all attributes fit into the remaining size, the processor trims and removes
+        // nothing. Then we skip the sort and only subtract their size from the limit.
+        //
+        // The size check uses `<` and not `<=`. Once the remaining size is 0, the
+        // processor removes every value after that, even an empty one. So when the
+        // attributes fill the remaining size exactly, the processor can still remove
+        // something.
+        //
+        // Attributes without a value always go through the sort. For each of these
+        // attributes, the sort code takes the key length from `removed_key_byte_budget`,
+        // and the result depends on the order.
+        //
+        // A depth limit can also remove values, so we only skip the sort without one.
+        let fits = self
+            .remaining_size()
+            .is_none_or(|remaining| original_length < remaining);
+        if fits
+            && self.remaining_depth(state).is_none()
+            && attributes.0.values().all(|v| v.value().is_some())
+        {
+            self.consume_size(None, original_length);
+            return Ok(());
+        }
 
         // Sort attributes by key + value size so small attributes are more likely to be preserved.
         // Attributes with missing values will be sorted at the beginning.
@@ -973,6 +999,201 @@ mod tests {
                     ]
                   ],
                   "len": 29
+                }
+              }
+            }
+          }
+        }
+        "###);
+    }
+
+    #[test]
+    fn test_attributes_fit() {
+        let mut attributes = Attributes::new();
+        attributes.insert("small", 17); // 13B
+        attributes.insert("string", "fits"); // 10B
+        attributes.insert("flag", true); // 5B
+
+        let mut attributes = Annotated::new(attributes);
+        let expected = attributes.clone();
+
+        let state = ProcessingState::root_builder().max_bytes(40).build();
+        processor::process_value(&mut attributes, &mut TrimmingProcessor::new(100), &state)
+            .unwrap();
+
+        assert_eq!(attributes, expected);
+    }
+
+    #[test]
+    fn test_attributes_fit_use_shared_limit() {
+        let mut attributes = Attributes::new();
+        attributes.insert("small", 17); // 13B
+
+        let mut value = Annotated::new(TestObject {
+            body: Annotated::empty(),
+            number: Annotated::empty(),
+            other_number: Annotated::empty(),
+            attributes: Annotated::new(attributes),
+            footer: Annotated::new("This footer is 24 bytes!".to_owned()), // 24B
+        });
+
+        // The attributes fit, but they leave only 17B for the footer.
+        let state = ProcessingState::root_builder().max_bytes(30).build();
+        processor::process_value(&mut value, &mut TrimmingProcessor::new(100), &state).unwrap();
+
+        insta::assert_json_snapshot!(SerializableAnnotated(&value), @r###"
+        {
+          "attributes": {
+            "small": {
+              "type": "integer",
+              "value": 17
+            }
+          },
+          "footer": "This footer is...",
+          "_meta": {
+            "footer": {
+              "": {
+                "rem": [
+                  [
+                    "!limit",
+                    "s",
+                    14,
+                    17
+                  ]
+                ],
+                "len": 24
+              }
+            }
+          }
+        }
+        "###);
+    }
+
+    #[test]
+    fn test_attributes_fit_with_missing_value() {
+        let mut attributes = Attributes::new();
+        attributes.insert("small", 17); // 13B
+        attributes
+            .0
+            .insert("removed attribute".to_owned(), Annotated::empty());
+
+        let mut attributes = Annotated::new(attributes);
+
+        // The attributes fit, but there is no `removed_key_byte_budget` left for the
+        // attribute without a value, so the processor removes it without a trace.
+        let state = ProcessingState::root_builder().max_bytes(40).build();
+        processor::process_value(&mut attributes, &mut TrimmingProcessor::new(0), &state).unwrap();
+
+        insta::assert_json_snapshot!(SerializableAnnotated(&attributes), @r###"
+        {
+          "small": {
+            "type": "integer",
+            "value": 17
+          },
+          "_meta": {
+            "": {
+              "len": 30
+            }
+          }
+        }
+        "###);
+    }
+
+    #[test]
+    fn test_attributes_fit_with_depth_limit() {
+        #[derive(Debug, Clone, Empty, IntoValue, FromValue, ProcessValue)]
+        struct DepthObject {
+            #[metastructure(max_depth = 2, trim = true)]
+            attributes: Annotated<Attributes>,
+        }
+
+        let mut attributes = Attributes::new();
+        attributes.insert("small", 17); // 13B
+
+        let mut value = Annotated::new(DepthObject {
+            attributes: Annotated::new(attributes),
+        });
+
+        // The attributes fit, but the value is deeper than the depth limit allows.
+        let state = ProcessingState::new_root(Default::default(), []);
+        processor::process_value(&mut value, &mut TrimmingProcessor::new(100), &state).unwrap();
+
+        insta::assert_json_snapshot!(SerializableAnnotated(&value), @r###"
+        {
+          "attributes": {
+            "small": {
+              "type": "integer",
+              "value": null
+            }
+          },
+          "_meta": {
+            "attributes": {
+              "": {
+                "len": 13
+              },
+              "small": {
+                "value": {
+                  "": {
+                    "rem": [
+                      [
+                        "trimmed",
+                        "x"
+                      ]
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+        "###);
+    }
+
+    #[test]
+    fn test_attributes_fit_exactly() {
+        let mut attributes = Attributes::new();
+
+        // The attribute fills the remaining size exactly. The processor handles the
+        // empty string after the remaining size is 0 and removes it.
+        let array = vec![
+            Annotated::new("abc".into()),
+            Annotated::new(String::new().into()),
+        ];
+        attributes.insert(
+            "b",
+            AttributeValue {
+                ty: Annotated::new(AttributeType::Array),
+                value: Annotated::new(Value::Array(array)),
+            },
+        ); // 4B
+
+        let mut attributes = Annotated::new(attributes);
+
+        let state = ProcessingState::root_builder().max_bytes(4).build();
+        processor::process_value(&mut attributes, &mut TrimmingProcessor::new(100), &state)
+            .unwrap();
+
+        insta::assert_json_snapshot!(SerializableAnnotated(&attributes), @r###"
+        {
+          "b": {
+            "type": "array",
+            "value": [
+              "abc",
+              null
+            ]
+          },
+          "_meta": {
+            "b": {
+              "value": {
+                "1": {
+                  "": {
+                    "rem": [
+                      [
+                        "trimmed",
+                        "x"
+                      ]
+                    ]
+                  }
                 }
               }
             }

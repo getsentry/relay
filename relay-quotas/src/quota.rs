@@ -16,6 +16,8 @@ use smallvec::SmallVec;
 #[doc(inline)]
 pub use relay_base_schema::data_category::{CategoryUnit, DataCategory};
 
+use crate::DimensionSet;
+
 /// Data scoping information for rate limiting and quota enforcement.
 ///
 /// [`Scoping`] holds all the identifiers needed to attribute data to specific
@@ -247,10 +249,10 @@ impl DimensionMap {
     /// Returns a hashed value, using all and only the dimensions/values present in the supplied
     /// `set` and their corresponding value in this DimensionMap.  If `set` contains a
     /// dimension not present in this map, None is returned.
-    pub fn project(&self, set: &BTreeSet<Dimension>) -> Option<u64> {
+    pub fn project(&self, set: &DimensionSet) -> Option<u64> {
         let mut hash = Self::EMPTY_MAP_HASH;
 
-        for dim in set {
+        for dim in set.dimensions() {
             let val = self.dimensions.get(dim)?;
             // Doing an XOR here instead of invoking another hasher for speed; see related comment
             // in DimensionMap's constructor.
@@ -286,6 +288,18 @@ impl DimensionMap {
         }
 
         result.into()
+    }
+
+    /// Converts this DimensionMap into a regular BTreeMap of Dimension -> String,
+    /// (which can be easily serialized.)
+    pub fn to_raw(&self) -> BTreeMap<Dimension, String> {
+        let mut result = BTreeMap::new();
+
+        for (k, v) in self.dimensions.iter() {
+            result.insert(*k, v.value.clone());
+        }
+
+        result
     }
 }
 

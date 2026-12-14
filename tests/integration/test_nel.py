@@ -102,3 +102,16 @@ def test_nel_rate_limited(mini_sentry, relay):
     relay.send_nel_event(project_id)
     sleep(1)
     relay.send_nel_event(project_id)
+
+
+def test_nel_age_out_of_range(mini_sentry, relay):
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = ["organizations:ourlogs-ingestion"]
+    relay = relay(mini_sentry)
+
+    relay.send_nel_event(project_id, payload=[{"age": -(2**63), "body": {}}])
+
+    envelope = mini_sentry.get_captured_envelope()
+    (log,) = json.loads(envelope.items[0].payload.bytes)["items"]
+    assert log["timestamp"] == time_within_delta()

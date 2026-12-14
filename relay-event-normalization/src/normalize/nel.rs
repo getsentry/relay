@@ -220,10 +220,8 @@ pub fn create_log_with_trace_id(
         body.status_code.value().map(|&code| code as u16),
     );
 
-    let timestamp = received_at
-        .checked_sub_signed(Duration::milliseconds(
-            *raw_report.age.value().unwrap_or(&0),
-        ))
+    let timestamp = Duration::try_milliseconds(*raw_report.age.value().unwrap_or(&0))
+        .and_then(|age| received_at.checked_sub_signed(age))
         .unwrap_or(received_at);
 
     let mut attributes: Attributes = Default::default();

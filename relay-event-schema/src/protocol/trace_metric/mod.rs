@@ -92,6 +92,15 @@ pub enum MetricType {
     Distribution,
     /// A counter metric represents a single numerical value.
     Counter,
+    /// A data point of a pre-aggregated histogram.
+    ///
+    /// Histograms are accepted from all sources, but the product requires the fields set by the OTLP integration to function correctly.
+    Histogram,
+    /// An exemplar of a pre-aggregated data point, a single observation linked to a trace.
+    ///
+    /// Exemplars are accepted from all sources, but the product only supports them from the OTLP
+    /// integration.
+    Exemplar,
     /// Unknown type, for forward compatibility.
     Unknown(String),
 }
@@ -102,6 +111,8 @@ impl MetricType {
             MetricType::Gauge => "gauge",
             MetricType::Distribution => "distribution",
             MetricType::Counter => "counter",
+            MetricType::Histogram => "histogram",
+            MetricType::Exemplar => "exemplar",
             MetricType::Unknown(s) => s.as_str(),
         }
     }
@@ -119,6 +130,8 @@ impl From<String> for MetricType {
             "gauge" => MetricType::Gauge,
             "distribution" => MetricType::Distribution,
             "counter" => MetricType::Counter,
+            "histogram" => MetricType::Histogram,
+            "exemplar" => MetricType::Exemplar,
             _ => MetricType::Unknown(value),
         }
     }

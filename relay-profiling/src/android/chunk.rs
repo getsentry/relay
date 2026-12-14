@@ -145,6 +145,10 @@ impl crate::profile_chunk::ProfileChunk for Chunk {
 }
 
 impl relay_filter::Filterable for Chunk {
+    fn datatype(&self) -> &'static str {
+        "profile"
+    }
+
     fn release(&self) -> Option<&str> {
         Some(&self.metadata.release)
     }

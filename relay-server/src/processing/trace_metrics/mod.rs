@@ -17,12 +17,14 @@ use crate::processing::{self, Context, CountRateLimited, Forward, Output, QuotaR
 use crate::services::outcome::{DiscardItemType, DiscardReason, Outcome};
 
 mod filter;
+mod integrations;
 mod process;
 #[cfg(feature = "processing")]
 mod store;
 mod utils;
 mod validate;
 
+pub use self::integrations::OtelTraceMetricsIntegrationProcessor;
 pub use self::utils::get_calculated_byte_size;
 
 #[cfg(feature = "processing")]

@@ -85,6 +85,10 @@ impl relay_protocol::Getter for AnyProfileChunk {
 }
 
 impl relay_filter::Filterable for AnyProfileChunk {
+    fn datatype(&self) -> &'static str {
+        "profile"
+    }
+
     fn release(&self) -> Option<&str> {
         match self {
             AnyProfileChunk::Android(chunk) => chunk.release(),

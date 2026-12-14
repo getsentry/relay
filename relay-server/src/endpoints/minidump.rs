@@ -243,7 +243,6 @@ impl UploadContext<'_> {
             | AttachmentType::EventPayload
             | AttachmentType::Breadcrumbs
             | AttachmentType::Prosperodump
-            | AttachmentType::NintendoSwitchDyingMessage
             | AttachmentType::ItemBundle
             | AttachmentType::UnrealContext
             | AttachmentType::UnrealLogs
@@ -465,6 +464,15 @@ async fn multipart_to_items(
     Ok(items)
 }
 
+/// Returns `true` if the Objectstore service is configured.
+#[cfg_attr(not(feature = "processing"), expect(unused_variables))]
+fn has_objectstore(state: &ServiceState) -> bool {
+    #[cfg(feature = "processing")]
+    return state.objectstore().is_some();
+    #[cfg(not(feature = "processing"))]
+    false
+}
+
 /// Creates an [UploadContext].
 async fn upload_context<'a>(
     meta: &RequestMeta,
@@ -506,7 +514,11 @@ async fn upload_context<'a>(
         &scoping.item(DataCategory::Attachment),
     );
 
-    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) {
+    // For processing Relays without an Objectstore (self-hosted) attachments have nowhere to be
+    // uploaded to, so need to be inlined.
+    let can_upload = !state.config().processing_enabled() || has_objectstore(state);
+
+    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) || !can_upload {
         UploadDecision::Inline
     } else if rate_limits.is_limited() {
         UploadDecision::Drop(rate_limits.clone())
@@ -516,6 +528,8 @@ async fn upload_context<'a>(
 
     let upload_attachments = if matches!(upload_minidumps, UploadDecision::Drop(_)) {
         UploadDecision::Drop(rate_limits)
+    } else if !can_upload {
+        UploadDecision::Inline
     } else if attachment_rate_limits.is_limited() {
         UploadDecision::Drop(attachment_rate_limits)
     } else {

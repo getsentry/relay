@@ -713,7 +713,7 @@ mod tests {
 
         assert_eq!(by_project1.len() + by_project2.len(), 1_000);
         // This assertion needs to be updated when the hashing changes.
-        assert_eq!(by_project1.len(), 509);
+        assert_eq!(by_project1.len(), 513);
 
         for (pk, v) in by_project1 {
             // 10 buckets per project.
@@ -865,7 +865,7 @@ mod tests {
         // Add a bucket now -> should be flushed 30 seconds in the future.
         buckets.merge(bucket_key(60, "a"), counter(1.0)).unwrap();
         // Add a bucket 1 minute into the future, this one should still have a delay.
-        buckets.merge(bucket_key(120, "b"), counter(2.0)).unwrap();
+        buckets.merge(bucket_key(120, "c"), counter(2.0)).unwrap();
 
         // First flush is in 20 seconds + 10 seconds for the end of the partition.
         assert_eq!(buckets.next_flush_at(), Duration::from_secs(90));
@@ -913,7 +913,7 @@ mod tests {
                 cost_by_namespace: (unsupported:137),
             },
             buckets: {
-                120-00000000000000000000000000000000-b: Counter(
+                120-00000000000000000000000000000000-c: Counter(
                     2.0,
                 ),
             },

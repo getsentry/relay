@@ -315,20 +315,22 @@ impl Error {
     }
 
     fn log(&self, kind: MessageKind) {
+        let is_client_error = self.kind.is_client_error();
         relay_statsd::metric!(
             counter(RelayCounters::AttachmentUpload) += self.amount,
             result = self.kind.as_str(),
             type = kind.as_str(),
             attempts = self.attempts.to_string(),
+            is_client_error = is_client_error.to_string(),
         );
-        if self.kind.is_client_error() {
+        if is_client_error {
             return;
         }
         relay_log::error!(
             error = &self.kind as &dyn std::error::Error,
             amount = self.amount,
             attempts = self.attempts,
-            type = kind.as_str(),
+            tags.type = kind.as_str(),
             "failed to upload {} attachment(s) to objectstore in {} attempt(s)",
             self.amount,
             self.attempts
@@ -1194,6 +1196,7 @@ impl ObjectstoreServiceInner {
                     .put_stream(offset as u64, chunk_length as u64, body.boxed())
                     .send()
                     .await;
+
                 if match &result {
                     Err(objectstore_client::Error::Io(error)) => error
                         .get_ref()
@@ -1218,7 +1221,20 @@ impl ObjectstoreServiceInner {
                         );
                     }
                 }
-                let progress = result?;
+
+                // An empty chunk at the end of the upload is allowed to reobtain the final
+                // location in case it was previously lost. Use the same logic as in `handle_head`
+                // to determine if `ResumableUploadUnavailable` means the upload is bogus or done.
+                let progress = if let Err(objectstore_client::Error::ResumableUploadUnavailable) =
+                    result
+                    && chunk_length == 0
+                    && offset == total_length
+                    && session.head(&key).send().await.is_ok_and(|m| m.is_some())
+                {
+                    UploadProgress::Complete
+                } else {
+                    result?
+                };
 
                 let (session_token, offset) = match progress {
                     UploadProgress::Incomplete { offset } => (Some(session_token), offset as usize),

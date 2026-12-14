@@ -7,34 +7,41 @@
 use std::iter::FusedIterator;
 use std::net::IpAddr;
 
-use crate::{FilterStatKey, GenericFilterConfig, GenericFiltersConfig, GenericFiltersMap};
+use crate::{
+    FilterStatKey, Filterable, GenericFilterConfig, GenericFiltersConfig, GenericFiltersMap,
+};
 
 use relay_protocol::{Getter, GetterIter, RuleCondition, Val};
+
+/// Path under which conditions read the item's [data type](Filterable::datatype).
+const DATATYPE_PATH: &str = "$datatype";
 
 /// Path under which conditions read the IP address of the client that sent the envelope.
 ///
 /// This is the same address the `clientIps` filter uses, not the user IP stored in the item.
-const CLIENT_IP_PATH: &str = "envelope.client_ip";
+const CLIENT_IP_PATH: &str = "$client_ip";
 
-/// An item together with the envelope data that conditions can reference.
+const LEGACY_CLIENT_IP_PATH: &str = "envelope.client_ip";
+
+/// An item with additional fields for generic filtering.
 ///
-/// Fields of the item resolve through its own [`Getter`]. [`CLIENT_IP_PATH`] resolves to the
-/// client IP of the envelope, which no item type carries itself.
-struct WithClientIp<'a, F> {
-    item: &'a F,
+/// These fields begin with `$` by convention. Item fields resolve through [`Getter`].
+struct WithMagicFields<'a, G> {
+    inner: &'a G,
     client_ip: Option<IpAddr>,
 }
 
-impl<F: Getter> Getter for WithClientIp<'_, F> {
+impl<G: Filterable + Getter> Getter for WithMagicFields<'_, G> {
     fn get_value(&self, path: &str) -> Option<Val<'_>> {
         match path {
-            CLIENT_IP_PATH => self.client_ip.map(Val::IpAddr),
-            other => self.item.get_value(other),
+            DATATYPE_PATH => Some(self.inner.datatype().into()),
+            CLIENT_IP_PATH | LEGACY_CLIENT_IP_PATH => self.client_ip.map(Val::IpAddr),
+            other => self.inner.get_value(other),
         }
     }
 
     fn get_iter(&self, path: &str) -> Option<GetterIter<'_>> {
-        self.item.get_iter(path)
+        self.inner.get_iter(path)
     }
 }
 
@@ -65,15 +72,18 @@ fn matches<F: Getter>(item: &F, condition: Option<&RuleCondition>) -> bool {
 /// to make such a generic filter apply to non-Event types, make sure that the [`Getter`] implementation
 /// for that type maps `"event.some_field"` to the corresponding field on that type.
 ///
-/// Conditions can also read `envelope.client_ip`, the IP address of the client that sent the
-/// envelope, for every item type.
-pub(crate) fn should_filter<F: Getter>(
+/// Conditions can read the item's type as `$datatype` and the envelope's client IP as
+/// `$client_ip` (also available as `envelope.client_ip`).
+pub(crate) fn should_filter<F: Filterable + Getter>(
     item: &F,
     client_ip: Option<IpAddr>,
     project_filters: &GenericFiltersConfig,
     global_filters: Option<&GenericFiltersConfig>,
 ) -> Result<(), FilterStatKey> {
-    let item = WithClientIp { item, client_ip };
+    let item = WithMagicFields {
+        inner: item,
+        client_ip,
+    };
     let filters = merge_generic_filters(
         project_filters,
         global_filters,
@@ -210,7 +220,9 @@ mod tests {
 
     use super::*;
 
-    use relay_event_schema::protocol::{Event, LenientString, SessionAggregates, SessionUpdate};
+    use relay_event_schema::protocol::{
+        Event, EventType, LenientString, SessionAggregates, SessionUpdate,
+    };
     use relay_protocol::{Annotated, FromValue as _};
 
     fn mock_filters() -> GenericFiltersMap {
@@ -341,6 +353,32 @@ mod tests {
     }
 
     #[test]
+    fn test_should_filter_by_datatype() {
+        let config = GenericFiltersConfig {
+            version: 1,
+            filters: vec![GenericFilterConfig {
+                id: "transactions".to_owned(),
+                is_enabled: true,
+                condition: Some(RuleCondition::eq("$datatype", "transaction")),
+            }]
+            .into(),
+        };
+
+        let transaction = Event {
+            ty: Annotated::new(EventType::Transaction),
+            ..Default::default()
+        };
+        assert_eq!(
+            should_filter(&transaction, None, &config, None),
+            Err(FilterStatKey::GenericFilter("transactions".to_owned()))
+        );
+        assert_eq!(
+            should_filter(&Event::default(), None, &config, None),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn test_should_filter_by_client_ip() {
         let config = GenericFiltersConfig {
             version: 1,
@@ -384,7 +422,7 @@ mod tests {
                 is_enabled: true,
                 condition: Some(
                     RuleCondition::eq("event.release", "1.0")
-                        & RuleCondition::cidr("envelope.client_ip", "10.0.0.0/8"),
+                        & RuleCondition::cidr("$client_ip", "10.0.0.0/8"),
                 ),
             }]
             .into(),

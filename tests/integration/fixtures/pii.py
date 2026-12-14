@@ -30,6 +30,11 @@ import pytest
         ("@userpath", "/Users/john/Documents", "/Users/[user]/Documents"),
         ("@password", "my_password_123", ""),
         ("@bearer", "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "Bearer [token]"),
+        (
+            "@jwt",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.SflKxwRJSMeKKF2QT4",
+            "[jwt]",
+        ),
     ],
     ids=[
         "ip",
@@ -45,6 +50,7 @@ import pytest
         "userpath",
         "password",
         "bearer",
+        "jwt",
     ],
 )
 def scrubbing_rule(request):

@@ -114,6 +114,7 @@ fn attachment_to_trace_item(
         received: Some(proto_timestamp(ctx.received_at)),
         downsampled_retention_days: ctx.retention.downsampled as u32,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..Default::default()
     };
     Some(trace_item)
 }

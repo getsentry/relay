@@ -4,7 +4,9 @@ use std::time::Duration;
 use relay_config::ByteSize;
 use relay_conventions::attributes::SENTRY__SEGMENT__ID;
 use relay_event_normalization::eap::{Ingress, Pipeline};
-use relay_event_normalization::{GeoIpLookup, RequiredMode, SchemaProcessor, eap};
+use relay_event_normalization::{
+    GeoIpLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
+};
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2};
 use relay_protocol::Annotated;
@@ -311,6 +313,11 @@ fn normalize_span(
         );
         eap::normalize_pipeline_attributes(&mut span.attributes, ingress, Some(&Pipeline::SpanV2));
     };
+
+    // Remove unknown / untrusted fields.
+    if ctx.is_processing() {
+        let _ = process_value(span, &mut RemoveOtherProcessor, ProcessingState::root());
+    }
 
     if let Annotated(None, meta) = span {
         relay_log::debug!("empty span: {meta:?}");

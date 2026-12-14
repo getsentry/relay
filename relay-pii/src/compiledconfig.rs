@@ -58,6 +58,7 @@ impl CompiledPiiConfig {
                 | RuleType::UrlAuth
                 | RuleType::UsSsn
                 | RuleType::Bearer
+                | RuleType::Jwt
                 | RuleType::Password
                 | RuleType::Cookies
                 | RuleType::Multiple(_)

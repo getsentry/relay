@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use relay_common::impl_str_serde;
-use sentry::integrations::tracing::EventFilter;
+use sentry::integrations::tracing::{ErrorLayer, LogLayer, SpanLayer};
 use sentry::types::Dsn;
 use serde::{Deserialize, Serialize};
 use tracing::level_filters::LevelFilter;
@@ -314,17 +314,11 @@ pub unsafe fn init(config: &LogConfig, sentry: &SentryConfig) {
 
     tracing_subscriber::registry()
         .with(format.with_filter(config.level_filter()))
-        .with(
-            // Same as the default filter, except it converts warnings into events
-            // and also sends everything at or above INFO as logs instead of breadcrumbs.
-            sentry::integrations::tracing::layer().event_filter(|md| match *md.level() {
-                tracing::Level::ERROR | tracing::Level::WARN => {
-                    EventFilter::Event | EventFilter::Log
-                }
-                tracing::Level::INFO => EventFilter::Log,
-                tracing::Level::DEBUG | tracing::Level::TRACE => EventFilter::Ignore,
-            }),
-        )
+        // Captures spans at or above INFO as transactions and spans, sends events at or above
+        // INFO as logs instead of breadcrumbs, and additionally converts warnings into events.
+        .with(SpanLayer::new().with_filter(LevelFilter::INFO))
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
+        .with(LogLayer::new().with_filter(LevelFilter::INFO))
         .with(match env::var(EnvFilter::DEFAULT_ENV) {
             Ok(value) => EnvFilter::new(value),
             Err(_) => get_default_filters(),

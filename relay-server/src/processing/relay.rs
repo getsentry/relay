@@ -23,7 +23,9 @@ use crate::processing::replays::ReplaysProcessor;
 use crate::processing::sessions::SessionsProcessor;
 use crate::processing::spans::SpansProcessor;
 use crate::processing::trace_attachments::TraceAttachmentsProcessor;
-use crate::processing::trace_metrics::TraceMetricsProcessor;
+use crate::processing::trace_metrics::{
+    OtelTraceMetricsIntegrationProcessor, TraceMetricsProcessor,
+};
 use crate::processing::transactions::TransactionProcessor;
 use crate::processing::user_reports::UserReportsProcessor;
 use crate::processing::{Context, Output, Outputs, Processor, QuotaRateLimiter};
@@ -56,6 +58,7 @@ pub struct RelayProcessor {
     spans: SpansProcessor,
     trace_attachments: TraceAttachmentsProcessor,
     trace_metrics: TraceMetricsProcessor,
+    trace_metrics_integration_otel: OtelTraceMetricsIntegrationProcessor,
     transactions: TransactionProcessor,
     user_reports: UserReportsProcessor,
 }
@@ -94,6 +97,7 @@ impl RelayProcessor {
             spans: SpansProcessor::new(ql(), geoip_lookup.clone()),
             trace_attachments: TraceAttachmentsProcessor::new(ql()),
             trace_metrics: TraceMetricsProcessor::new(ql()),
+            trace_metrics_integration_otel: OtelTraceMetricsIntegrationProcessor,
             transactions: TransactionProcessor::new(ql(), geoip_lookup.clone()),
             user_reports: UserReportsProcessor::new(ql()),
         }
@@ -141,6 +145,7 @@ impl RelayProcessor {
         run!(self.logs_integration_otel);
         run!(self.logs_integration_vercel);
         run!(self.trace_metrics);
+        run!(self.trace_metrics_integration_otel);
         run!(self.profile_chunks);
         run!(self.check_ins);
 

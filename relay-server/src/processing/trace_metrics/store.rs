@@ -113,6 +113,7 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         client_sample_rate,
         server_sample_rate,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })
