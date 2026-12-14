@@ -250,11 +250,13 @@ pub fn process_user_ip_and_geo(
             ParsedIp::Auto | ParsedIp::Replacement => (None, None, ApplyRules),
         },
 
-        // An explicit user marker requests a connection backfill on any platform.
+        // With inference enabled, an explicit `{{auto}}` requests the connection IP on any platform.
         (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => {
             (Some(ip), Some(ip.into()), connection_retention)
         }
-        // A missing user IP uses the connection for SDK opt-in or legacy client platforms.
+        // A missing user IP uses the connection when the SDK sets `infer_ip` to `"auto"`.
+        // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
+        // also treat a missing user IP as `{{auto}}`.
         (Err(Missing), Err(Missing))
             if let Some(ip) = transport
                 && infer.allows_missing_user_ip_from_connection(config.platform) =>
