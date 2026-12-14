@@ -409,6 +409,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             for key in ("id", "username", "email"):
                 assert user.get(key) == case.expected_user.get(key), (case.id, key)
             tags = event["spans"][0].get("sentry_tags") or {}
+            assert tags.get("user.id") == case.expected_user.get("id"), case.id
             assert tags.get("user") == case.expected_tag, case.id
             assert tags.get("user.ip") == case.expected_ip, case.id
 
@@ -458,6 +459,8 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             **HASH_USER_IP,
             "$user.id": ["@anything:mask"],
             "$user.email": ["@anything:mask"],
+            # The span rule must not hash an already scrubbed ID again.
+            "$span.sentry_tags.'user.id'": ["@anything:hash"],
         },
         cases=(
             UserCase(
