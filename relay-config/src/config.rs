@@ -1219,6 +1219,20 @@ pub struct Processing {
     /// at once. Keep it well below how often the Kafka config is expected to change. Tests set
     /// this to `0` to observe a swap without waiting.
     pub reloading_producer_jitter_secs: u64,
+    /// The shared Kafka config blob, as the JSON values file of the `ops-kafka` sentry-options
+    /// namespace. Usually set to `${file:/path/to/values.json}`.
+    ///
+    /// The blob is read from `options.config_blob`. When set, Kafka producers take their
+    /// clusters and client settings from it instead of from `kafka_config` and
+    /// `secondary_kafka_configs`. Topic names still come from `topics`. Like any other file
+    /// reference, it is re-read on every `relay.config_reload_interval`.
+    ///
+    /// The file follows the [sentry-options values format], and `config_blob` is Arroyo's
+    /// [`ConfigBlob`].
+    ///
+    /// [sentry-options values format]: https://github.com/getsentry/sentry-options/blob/b40ee5e1d5f904ce1bd0455ab58314b71c6899d2/docs/architecture.md#values--targets
+    /// [`ConfigBlob`]: https://github.com/getsentry/arroyo/blob/50d308f3bab13fbcf1583a414d3c6585e3b06887/rust-arroyo/src/backends/kafka/config_blob.rs#L38
+    pub kafka_config_blob: Option<String>,
     /// Redis hosts to connect to for storing state for rate limits.
     pub redis: Option<RedisConfigs>,
     /// Maximum chunk size of attachments for Kafka.
@@ -1263,6 +1277,7 @@ impl Default for Processing {
             topics: TopicAssignments::default(),
             kafka_validate_topics: false,
             reloading_producer_jitter_secs: 60,
+            kafka_config_blob: None,
             redis: None,
             attachment_chunk_size: ByteSize::mebibytes(1),
             projectconfig_cache_prefix: "relayconfig".to_owned(),
@@ -1272,6 +1287,18 @@ impl Default for Processing {
             objectstore: ObjectstoreServiceConfig::default(),
         }
     }
+}
+
+/// Extracts the Kafka config blob out of a sentry-options values file.
+///
+/// The file looks like `{"options": {"config_blob": {...}}}`.
+fn extract_kafka_config_blob(values: &str) -> anyhow::Result<Vec<u8>> {
+    let values: serde_json::Value =
+        serde_json::from_str(values).context("kafka_config_blob is not valid JSON")?;
+    let blob = values
+        .pointer("/options/config_blob")
+        .context("kafka_config_blob has no options.config_blob")?;
+    Ok(serde_json::to_vec(blob)?)
 }
 
 /// Picks a cluster name for the default `kafka_config` that no secondary config uses.
@@ -1940,11 +1967,14 @@ impl ConfigInner {
         if self.values.processing.kafka_config != other.values.processing.kafka_config
             || self.values.processing.secondary_kafka_configs
                 != other.values.processing.secondary_kafka_configs
+            || self.values.processing.kafka_config_blob != other.values.processing.kafka_config_blob
         {
             relay_log::debug!("updating kafka config");
             self.values.processing.kafka_config = other.values.processing.kafka_config.clone();
             self.values.processing.secondary_kafka_configs =
                 other.values.processing.secondary_kafka_configs.clone();
+            self.values.processing.kafka_config_blob =
+                other.values.processing.kafka_config_blob.clone();
             changed = true;
         }
 
@@ -2900,15 +2930,20 @@ impl ConfigSnapshot {
         Duration::from_secs(self.inner.values.processing.reloading_producer_jitter_secs)
     }
 
-    /// Builds the Kafka config blob describing every configured topic.
+    /// Returns the Kafka config blob describing every topic Relay produces to.
     ///
-    /// # This is a stand-in
-    ///
-    /// The blob is meant to be opaque to Relay: one is published per region covering every
-    /// cluster and topic, and Relay passes the bytes to Arroyo without interpreting them. That
-    /// delivery channel does not yet exist, so this builds a blob out of Relay's own
-    /// `kafka_config`, `secondary_kafka_configs` and `topics` instead.
-    pub fn kafka_config_blob(&self) -> Result<Vec<u8>, KafkaConfigError> {
+    /// Uses the shared blob from `processing.kafka_config_blob` if set. The blob is opaque to
+    /// Relay and passed to Arroyo as-is. Otherwise, a blob is built from Relay's own
+    /// `kafka_config`, `secondary_kafka_configs` and `topics`.
+    pub fn kafka_config_blob(&self) -> anyhow::Result<Vec<u8>> {
+        match &self.inner.values.processing.kafka_config_blob {
+            Some(values) => extract_kafka_config_blob(values),
+            None => Ok(self.generate_kafka_config_blob()?),
+        }
+    }
+
+    /// Builds a Kafka config blob out of Relay's own Kafka config.
+    fn generate_kafka_config_blob(&self) -> Result<Vec<u8>, KafkaConfigError> {
         // Sorted throughout, so an unchanged config always serializes to the same bytes and the
         // caller can skip pushing by comparing them.
         let mut clusters = BTreeMap::new();
@@ -3365,9 +3400,57 @@ processing:
         );
 
         assert!(matches!(
-            config.current().kafka_config_blob(),
+            config.current().generate_kafka_config_blob(),
             Err(KafkaConfigError::AmbiguousTopic(topic)) if topic == "outcomes-topic"
         ));
+    }
+
+    /// With a shared blob, Relay's own Kafka config is ignored.
+    #[cfg(feature = "processing")]
+    #[test]
+    fn test_kafka_config_blob_from_file() {
+        use sentry_arroyo::backends::kafka::config_blob::{ConfigBlob, ProducerSelector};
+
+        let dir = tempfile::tempdir().unwrap();
+        let blob_path = dir.path().join("values.json");
+        fs::write(
+            &blob_path,
+            r#"{"options": {"config_blob": {
+                "clusters": {"events": {"config": {"bootstrap.servers": "shared:9092"}}},
+                "topics": {"events-topic": {"physical_topics": [{"cluster": "events"}]}}
+            }}}"#,
+        )
+        .unwrap();
+
+        let config = processing_config(&format!(
+            r#"
+processing:
+  enabled: true
+  kafka_config_blob: "${{file:{}}}"
+  kafka_config:
+    - {{name: "bootstrap.servers", value: "own:9092"}}
+  topics:
+    ingest-events: "events-topic"
+"#,
+            blob_path.display()
+        ));
+
+        let blob = config.current().kafka_config_blob().unwrap();
+        let resolved = ConfigBlob::parse(&blob)
+            .unwrap()
+            .producer_config(&ProducerSelector::new("events-topic", "relay"))
+            .unwrap();
+        assert_eq!(
+            resolved
+                .config
+                .get_config_value("bootstrap.servers")
+                .unwrap(),
+            "shared:9092"
+        );
+
+        fs::write(&blob_path, r#"{"options": {}}"#).unwrap();
+        config.reload().unwrap();
+        assert!(config.current().kafka_config_blob().is_err());
     }
 
     /// Broker settings reload; topic assignments do not, since producers hold theirs from

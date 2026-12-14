@@ -36,6 +36,7 @@
 
 **Internal**:
 
+- Add `processing.kafka_config_blob` to use the shared Kafka config blob, for example via `${file:...}`. ([#6818](https://github.com/getsentry/relay/pull/6818))
 - Use Arroyo's producer metrics instead of Relay's own. ([#6636](https://github.com/getsentry/relay/pull/6636))
 - Recognize the `projects:relay-client-asn-lookup` flag in project configs. ([#6751](https://github.com/getsentry/relay/pull/6751))
 - Stop writing co-occurring type and unit attributes on trace metrics. ([#6765](https://github.com/getsentry/relay/pull/6765))
