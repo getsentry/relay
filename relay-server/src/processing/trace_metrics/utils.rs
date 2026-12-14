@@ -55,6 +55,9 @@ pub fn calculate_size(metric: &TraceMetric) -> u64 {
 }
 
 /// Sized as stored, fields count with their internal attribute names.
+///
+/// Counting the full internal keys on purpose for now, even the alpha-only ones, since it's
+/// closer to storage cost. We'll switch to a more stable calculation later.
 fn histogram_size(fields: &Object<Value>) -> usize {
     fields
         .iter()
