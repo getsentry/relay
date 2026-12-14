@@ -1889,3 +1889,45 @@ def test_minidump_raw_size_limit(mini_sentry, relay):
     )
     assert response.status_code == 413, response.text
     assert mini_sentry.captured_envelopes.empty()
+
+
+@pytest.mark.parametrize("minidump_uploads", [False, True])
+def test_minidump_attachment_without_objectstore(
+    mini_sentry, relay_with_processing, attachments_consumer, minidump_uploads
+):
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    if minidump_uploads:
+        project_config["config"].setdefault("features", []).append(
+            "projects:relay-minidump-uploads"
+        )
+    mini_sentry.global_config["options"]["relay.endpoint-fetch-config.enabled"] = True
+    mini_sentry.global_config["options"]["relay.attachment-inline.limit"] = 0
+    relay = relay_with_processing(
+        {"processing": {"objectstore": {"objectstore_url": None}}}
+    )
+    attachments_consumer = attachments_consumer()
+
+    minidump_content = b"MDMP content"
+    attachment_content = b"some log line\n" * 10
+    response = relay.send_minidump(
+        project_id=project_id,
+        files=[
+            (MINIDUMP_ATTACHMENT_NAME, "minidump.dmp", minidump_content),
+            ("log", "log.txt", attachment_content),
+        ],
+    )
+    assert response.ok
+
+    chunks = {}
+    for _ in range(2):
+        chunk, message = attachments_consumer.get_attachment_chunk()
+        chunks[message["id"]] = chunks.get(message["id"], b"") + chunk
+
+    _, message = attachments_consumer.get_event()
+    by_name = {a["name"]: a for a in message["attachments"]}
+
+    assert set(by_name) == {"minidump.dmp", "log.txt"}
+    assert chunks[by_name["minidump.dmp"]["id"]] == minidump_content
+    assert chunks[by_name["log.txt"]["id"]] == attachment_content
+    assert all("stored_id" not in a for a in by_name.values())

@@ -464,6 +464,15 @@ async fn multipart_to_items(
     Ok(items)
 }
 
+/// Returns `true` if the Objectstore service is configured.
+#[cfg_attr(not(feature = "processing"), expect(unused_variables))]
+fn has_objectstore(state: &ServiceState) -> bool {
+    #[cfg(feature = "processing")]
+    return state.objectstore().is_some();
+    #[cfg(not(feature = "processing"))]
+    false
+}
+
 /// Creates an [UploadContext].
 async fn upload_context<'a>(
     meta: &RequestMeta,
@@ -505,10 +514,16 @@ async fn upload_context<'a>(
         &scoping.item(DataCategory::Attachment),
     );
 
+    // For processing Relays without an Objectstore (self-hosted) attachments have nowhere to be
+    // uploaded to, so need to be inlined.
+    let can_upload = !state.config().processing_enabled() || has_objectstore(state);
+
     let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) {
         UploadDecision::Inline
     } else if rate_limits.is_limited() {
         UploadDecision::Drop(rate_limits.clone())
+    } else if !can_upload {
+        UploadDecision::Inline
     } else {
         UploadDecision::Upload
     };
@@ -517,6 +532,8 @@ async fn upload_context<'a>(
         UploadDecision::Drop(rate_limits)
     } else if attachment_rate_limits.is_limited() {
         UploadDecision::Drop(attachment_rate_limits)
+    } else if !can_upload {
+        UploadDecision::Inline
     } else {
         UploadDecision::Upload
     };
