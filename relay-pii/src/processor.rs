@@ -158,17 +158,20 @@ impl<'a> PiiProcessor<'a> {
         let id_was_empty = user.id.value().is_none() && user.id.meta().is_empty();
         let before = user.ip_address.value().map(IpAddr::parsed);
         user.process_child_values(self, state)?;
-        if id_was_empty
-            && let Some(ParsedIp::Address(_)) = before
-            && let Some(ip) = user.ip_address.value()
-            && ip.parsed() == ParsedIp::Replacement
-        {
-            if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
-                return Ok(true);
+        let (true, Some(before), Some(ip)) = (id_was_empty, before, user.ip_address.value()) else {
+            return Ok(false);
+        };
+        match (before, ip.parsed()) {
+            (ParsedIp::Address(_), ParsedIp::Replacement) => {
+                if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
+                    return Ok(true);
+                }
+                if user_needs_id(user) {
+                    remove_replaced_ip(user);
+                }
             }
-            if user_needs_id(user) {
-                remove_replaced_ip(user);
-            }
+            (ParsedIp::Auto | ParsedIp::Replacement, _)
+            | (_, ParsedIp::Address(_) | ParsedIp::Auto) => {}
         }
         Ok(false)
     }
