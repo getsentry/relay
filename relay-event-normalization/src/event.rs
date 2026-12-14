@@ -233,15 +233,18 @@ pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfi
     normalize_event_before_filter(event, config, Default::default()).expect("no PII rules");
 }
 
-/// Event work that depends on the inbound filtering decision.
+/// Normalization deferred until after inbound filters and the sampling decision.
+///
+/// Both read the normalized user before PII scrubbing. Embedded spans inherit the
+/// scrubbed user, so their size limit must be applied after deriving the tags.
 #[derive(Default)]
-pub struct AfterFiltering {
+pub struct PendingEventNormalization {
     span_processing: Option<FinalProcessing>,
 }
 
-impl AfterFiltering {
+impl PendingEventNormalization {
     /// Scrub the accepted user before copying any identifying fields into embedded spans.
-    pub fn apply(
+    pub fn finish(
         self,
         event: &mut Annotated<Event>,
         rules: relay_pii::ProjectPii<'_>,
@@ -308,8 +311,8 @@ pub fn normalize_event_before_filter(
     event: &mut Annotated<Event>,
     config: &NormalizationConfig,
     rules: relay_pii::ProjectPii<'_>,
-) -> Result<AfterFiltering, ProcessingAction> {
-    let mut pending = AfterFiltering::default();
+) -> Result<PendingEventNormalization, ProcessingAction> {
+    let mut pending = PendingEventNormalization::default();
     let final_processing = FinalProcessing {
         trim: config.enable_trimming,
         remove_other: config.remove_other,
