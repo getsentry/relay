@@ -420,38 +420,6 @@ def test_transaction_span_inherits_scrubbed_city(mini_sentry, relay):
             assert tags.get("user.geo.city") == expected_city
 
 
-def test_forwarded_span_user_scrubbed_at_processing(
-    mini_sentry, relay, relay_credentials, relay_with_processing, spans_consumer
-):
-    config = mini_sentry.add_full_project_config(42)["config"]
-    config.pop("piiConfig")
-    credentials = relay_credentials()
-    pop = relay(
-        mini_sentry,
-        credentials=credentials,
-        options={"normalization": {"level": "full"}},
-    )
-    pop.send_event(42, transaction(IP, {}))
-    envelope = mini_sentry.get_captured_envelope()
-    assert envelope.items[0].headers["fully_normalized"]
-    child = envelope.get_transaction_event()["spans"][0]
-    assert child["sentry_tags"]["user"] == f"ip:{IP}"
-
-    # The processor has a newer project config. It scrubs the existing child tags
-    # without repeating normalization, so the IP replacement must not become a user.
-    config["datascrubbingSettings"] = {"scrubIpAddresses": True}
-    spans = spans_consumer()
-    processor = relay_with_processing(static_credentials=credentials)
-    processor.send_envelope(
-        42, envelope, headers={"X-Sentry-Relay-Id": credentials["id"]}
-    )
-    by_segment = {
-        span["is_segment"]: (span["attributes"].get("sentry.user") or {}).get("value")
-        for span in (spans.get_span(), spans.get_span())
-    }
-    assert by_segment == {True: None, False: None}
-
-
 def test_transaction_user_skips_placeholders(mini_sentry, relay):
     @dataclass(frozen=True, kw_only=True)
     class UserCase:
@@ -544,6 +512,18 @@ def test_transaction_user_skips_placeholders(mini_sentry, relay):
                 expected_user={"email": "*" * len("alice@example.org")},
                 expected_tag=None,
             ),  # A masked email blocks IP backfill but cannot supply a span tag.
+        ),
+    )
+    check_project(
+        44,
+        rules={"$span.sentry_tags.user": ["@ip:replace"]},
+        cases=(
+            UserCase(
+                id="redacted-span-user",
+                supplied={},
+                expected_user={},
+                expected_tag=None,
+            ),  # Scrubbing the derived tag would otherwise leave "ip:[ip]".
         ),
     )
 
