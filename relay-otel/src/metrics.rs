@@ -601,7 +601,7 @@ impl Histogram {
 /// The bucket counts must add up to the count, the minimum must be within the lowest and the
 /// maximum within the highest bucket, and the sum must be between the sums of the lowest and
 /// highest possible values in the buckets.
-fn check_buckets<'a>(
+fn validate_buckets<'a>(
     buckets: impl DoubleEndedIterator<Item = &'a Bucket> + Clone,
     aggregates: Aggregates,
 ) -> Result<(), Invalid> {
@@ -654,7 +654,7 @@ fn weighted_sum(bounds: impl Iterator<Item = (u64, f64)>) -> (f64, f64) {
     (sum, TOLERANCE * magnitude)
 }
 
-/// Clamps the outer buckets to the minimum and maximum, which [`check_buckets`] verified are
+/// Clamps the outer buckets to the minimum and maximum, which [`validate_buckets`] verified are
 /// within them.
 fn clamp(buckets: &mut [Bucket], Aggregates { min, max, .. }: Aggregates) {
     if let (Some(first), Some(min)) = (buckets.first_mut(), min) {
@@ -687,7 +687,7 @@ fn histogram_buckets(
             upper: f64::INFINITY,
             count: counts.first().copied().unwrap_or(count),
         };
-        check_buckets(std::slice::from_ref(&bucket).iter(), aggregates)?;
+        validate_buckets(std::slice::from_ref(&bucket).iter(), aggregates)?;
 
         // The single bucket spans from the minimum to the maximum, or collapses onto the average.
         let avg = sum.map(|sum| sum / count as f64);
@@ -731,7 +731,7 @@ fn histogram_buckets(
             )
         })
         .collect();
-    check_buckets(buckets.iter().map(|(_, bucket)| bucket), aggregates)?;
+    validate_buckets(buckets.iter().map(|(_, bucket)| bucket), aggregates)?;
 
     // An open-ended bucket collapses onto its finite bound, unless it is clamped below.
     for (_, bucket) in &mut buckets {
@@ -788,7 +788,7 @@ fn exponential_buckets(
     }
     buckets.extend(downscale(&positive, shift));
 
-    check_buckets(buckets.iter(), aggregates)?;
+    validate_buckets(buckets.iter(), aggregates)?;
     clamp(&mut buckets, aggregates);
 
     Ok(Buckets {

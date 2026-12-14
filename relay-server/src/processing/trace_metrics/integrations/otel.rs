@@ -152,15 +152,18 @@ fn expand(
         invalid,
         invalid_aggregates,
     } = dropped;
-    for (quantity, reason) in [
-        (invalid, DiscardReason::InvalidTraceMetric),
-        (invalid_aggregates, DiscardReason::InvalidOtlpAggregates),
-    ] {
-        if quantity > 0 {
-            let quantity = (DataCategory::TraceMetric, quantity);
-            records.add(quantity);
-            records.reject_err(Error::Invalid(reason), quantity);
-        }
+    if invalid > 0 {
+        let invalid = (DataCategory::TraceMetric, invalid);
+        records.add(invalid);
+        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), invalid);
+    }
+    if invalid_aggregates > 0 {
+        let invalid_aggregates = (DataCategory::TraceMetric, invalid_aggregates);
+        records.add(invalid_aggregates);
+        records.reject_err(
+            Error::Invalid(DiscardReason::InvalidOtlpAggregates),
+            invalid_aggregates,
+        );
     }
 
     create_intermediates(headers, metrics)
