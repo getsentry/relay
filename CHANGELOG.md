@@ -10,6 +10,7 @@
 
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
+- Classify CUDA GPU core dumps (`.nvcudmp`) as `event.nv_cudmp` and split them off minidump uploads like `.nv-gpudmp`. ([#6819](https://github.com/getsentry/relay/pull/6819))
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
@@ -57,7 +58,6 @@
 - Add dimensioned rate-limits to cache fast path. ([#6778](https://github.com/getsentry/relay/pull/6778))
 - Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
 - Skip sorting span attributes during trimming when all of them fit. ([#6814](https://github.com/getsentry/relay/pull/6814))
-- Add the `relay.otel-metrics.max-histogram-buckets` global option to limit the stored buckets of histograms converted from OTLP metrics. ([#6845](https://github.com/getsentry/relay/pull/6845))
 
 ## 26.11.0
 
