@@ -112,13 +112,15 @@ pub fn get_event_user_tag(user: &User) -> Option<String> {
             .filter(|_| field.meta().preserves_user_identity())
     }
 
+    let ip = crate::client_ip::value_without_modifying_remark(&user.ip_address);
     format_user_tag(
         identity(&user.id).map(|id| id.as_str()),
         identity(&user.username).map(|name| name.as_str()),
         identity(&user.email).map(String::as_str),
-        crate::client_ip::value_without_modifying_remark(&user.ip_address)
-            .filter(|ip| matches!(ip.parsed(), ParsedIp::Address(_)))
-            .map(|ip| ip.as_str()),
+        ip.and_then(|ip| match ip.parsed() {
+            ParsedIp::Address(_) => Some(ip.as_str()),
+            ParsedIp::Auto | ParsedIp::Replacement => None,
+        }),
     )
 }
 

@@ -249,22 +249,28 @@ pub fn process_user_ip_and_geo(
     rules: ProjectPii<'_>,
 ) -> Result<ResolvedClientIp, ProcessingAction> {
     let infer = infer_ip_setting(config.sdk);
+    let allow_backfill = match infer {
+        AutoInferSetting::Never => false,
+        AutoInferSetting::Auto | AutoInferSetting::Legacy => true,
+    };
     let transport = config.client_ip.filter(|_| {
-        infer != AutoInferSetting::Never
+        allow_backfill
             && (config.infer_ip_address
                 || rules.advanced.is_some_and(|r| !r.applications.is_empty()))
     });
     let supplied = field_value_mut(user).and_then(|user| {
         let ip = field_value_mut(&mut user.ip_address)?.parsed();
-        if ip == ParsedIp::Auto {
-            user.ip_address.set_value(None);
+        match ip {
+            ParsedIp::Auto => user.ip_address.set_value(None),
+            ParsedIp::Address(_) | ParsedIp::Replacement => {}
         }
         Ok(ip)
     });
     let csp_connection = transport.filter(|_| config.security_report && config.infer_ip_address);
-    let use_request = matches!(supplied, Ok(ParsedIp::Auto) | Err(Missing))
-        && csp_connection.is_none()
-        && infer != AutoInferSetting::Never;
+    let use_request = match supplied {
+        Ok(ParsedIp::Auto) | Err(Missing) => allow_backfill && csp_connection.is_none(),
+        Ok(ParsedIp::Address(_) | ParsedIp::Replacement) | Err(MarkedModified) => false,
+    };
     let remote = normalize_request_ip(request, transport, use_request);
     rules.scrub_request_env(request)?;
 
