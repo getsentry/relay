@@ -634,12 +634,11 @@ def test_otlp_metrics_max_histogram_buckets_option(mini_sentry, relay):
     relay.send_otel_metrics(project_id, json=otel_metrics_payload)
 
     envelope = mini_sentry.get_captured_envelope()
-    item = json.loads(envelope.items[0].payload.bytes.decode())["items"][0]
-    attributes = item["attributes"]
+    value = json.loads(envelope.items[0].payload.bytes.decode())["items"][0]["value"]
 
     # The 8 buckets are merged in pairs into 4 buckets.
-    assert attributes["sentry._internal.bucket_counts"]["value"] == [2, 2, 2, 2]
-    assert attributes["sentry._internal.histogram_merge_shift"]["value"] == 1
+    assert value["bucket_counts"] == [2, 2, 2, 2]
+    assert value["merge_shift"] == 1
 
 
 def test_otlp_metrics_invalid(mini_sentry, relay):
@@ -808,7 +807,13 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
         {
             "category": DataCategory.TRACE_METRIC,
             "outcome": Outcome.INVALID,
-            "quantity": 11,
+            "quantity": 4,
+            "reason": "cumulative_otlp_invalid",
+        },
+        {
+            "category": DataCategory.TRACE_METRIC,
+            "outcome": Outcome.INVALID,
+            "quantity": 7,
             "reason": "invalid_trace_metric",
         },
     ]
