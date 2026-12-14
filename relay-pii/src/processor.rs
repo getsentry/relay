@@ -216,6 +216,10 @@ impl<'a> PiiProcessor<'a> {
     }
 
     /// Scrub the user and report whether this pass hashed a concrete IP for a fallback ID.
+    ///
+    /// Downstream IP validation drops hashes. To preserve affected-user counts, use a
+    /// whole-IP hash as `user.id` only when no other identifier survives scrubbing.
+    /// See <https://github.com/getsentry/relay/pull/692>.
     fn scrub_user_fields(
         &mut self,
         user: &mut User,

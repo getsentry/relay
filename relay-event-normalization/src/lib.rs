@@ -29,7 +29,7 @@ mod validation;
 pub use validation::{EventValidationConfig, validate_event, validate_standalone_span};
 pub mod replay;
 pub use event::{
-    AfterFiltering, NormalizationConfig, infer_event_type, normalize_event,
+    NormalizationConfig, PendingEventNormalization, infer_event_type, normalize_event,
     normalize_event_before_filter, normalize_measurements, normalize_performance_score,
 };
 pub use normalize::breakdowns::*;
