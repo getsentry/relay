@@ -520,20 +520,20 @@ async fn upload_context<'a>(
 
     let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) {
         UploadDecision::Inline
-    } else if rate_limits.is_limited() {
-        UploadDecision::Drop(rate_limits.clone())
     } else if !can_upload {
         UploadDecision::Inline
+    } else if rate_limits.is_limited() {
+        UploadDecision::Drop(rate_limits.clone())
     } else {
         UploadDecision::Upload
     };
 
     let upload_attachments = if matches!(upload_minidumps, UploadDecision::Drop(_)) {
         UploadDecision::Drop(rate_limits)
-    } else if attachment_rate_limits.is_limited() {
-        UploadDecision::Drop(attachment_rate_limits)
     } else if !can_upload {
         UploadDecision::Inline
+    } else if attachment_rate_limits.is_limited() {
+        UploadDecision::Drop(attachment_rate_limits)
     } else {
         UploadDecision::Upload
     };
