@@ -374,14 +374,19 @@ pub fn normalize_inject_client_address(
 /// same format as the `user` tag on transactions. Values removed, replaced or masked by PII scrubbing
 /// are skipped, since they do not identify a user. Pseudonymized (hashed) values are kept.
 ///
-/// Does not modify the attributes if [`SENTRY__USER`] is already present. This must run after PII
-/// scrubbing, so that scrubbed user attributes can be skipped.
+/// Run after PII scrubbing. Keep an existing [`SENTRY__USER`] only if it still identifies
+/// a user. A redacted identity must stay redacted even when other identifiers are available.
 pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
     let Some(attributes) = attributes.value_mut() else {
         return;
     };
 
     if attributes.contains_key(SENTRY__USER) {
+        if let Some(user) = attributes.get_annotated_value_mut(SENTRY__USER)
+            && !user.meta().preserves_user_identity()
+        {
+            user.set_value(None);
+        }
         return;
     }
 

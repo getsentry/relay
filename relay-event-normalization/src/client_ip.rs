@@ -67,9 +67,10 @@
 //! - After inference, prefer `client.address` over `user.ip_address`. Only IP
 //!   literals qualify. A hostname, socket name, or modified address blocks fallback.
 //! - Preserve ASN already supplied or scrubbed on a transaction segment or embedded span.
-//!   Transaction PII rules scrub derived ASN in `contexts.trace.data` and `spans[i].data`.
-//! - Standalone spans use the same eligible address for City and ASN. Span PII rules
-//!   apply to the derived attributes.
+//!   Transaction PII rules scrub `contexts.trace.data` and `spans[i].data` before extraction.
+//!   Conversion to V2 skips a second PII pass. See <https://github.com/getsentry/relay/pull/6112>.
+//! - Standalone V1 spans convert to V2 before enrichment. Standalone spans use the same
+//!   address for City and ASN, then V2 PII rules scrub the derived attributes.
 
 use std::cell::LazyCell;
 use std::net::IpAddr;

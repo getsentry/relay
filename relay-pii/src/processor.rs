@@ -10,7 +10,7 @@ use relay_event_schema::processor::{
 };
 use relay_event_schema::protocol::{
     AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, Request, ResponseContext,
-    User,
+    Span, User,
 };
 use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
@@ -445,6 +445,22 @@ impl Processor for PiiProcessor<'_> {
         }
     }
 
+    fn process_span(
+        &mut self,
+        span: &mut Span,
+        _meta: &mut Meta,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        span.process_child_values(self, state)?;
+        // An upstream Relay may have derived this tag before the current rules ran.
+        if let Some(tags) = span.sentry_tags.value_mut()
+            && !tags.user.meta().preserves_user_identity()
+        {
+            tags.user.set_value(None);
+        }
+        Ok(())
+    }
+
     fn process_user(
         &mut self,
         user: &mut User,
@@ -806,7 +822,7 @@ mod tests {
     use relay_event_schema::processor::process_value;
     use relay_event_schema::protocol::{
         Addr, Breadcrumb, DebugImage, DebugMeta, ExtraValue, Headers, IpAddr, LogEntry, Message,
-        NativeDebugImage, Request, Span, TagEntry, Tags, TraceContext,
+        NativeDebugImage, Request, TagEntry, Tags, TraceContext,
     };
     use relay_protocol::{FromValue, Object, assert_annotated_snapshot, get_value};
     use serde_json::json;
