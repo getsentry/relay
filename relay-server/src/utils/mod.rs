@@ -27,6 +27,7 @@ mod memory;
 mod native;
 mod serde;
 mod unreal;
+mod zstd;
 
 pub use self::api::*;
 pub use self::debug::*;
@@ -51,3 +52,4 @@ pub use self::statsd::*;
 pub use self::stream::*;
 pub use self::thread_pool::*;
 pub use self::unreal::*;
+pub use self::zstd::*;

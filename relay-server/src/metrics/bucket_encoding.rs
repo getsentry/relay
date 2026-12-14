@@ -10,6 +10,7 @@ static BASE64_NOPAD: data_encoding::Encoding = data_encoding::BASE64_NOPAD;
 pub struct BucketEncoder<'a> {
     global_config: &'a GlobalConfig,
     buffer: String,
+    raw_buffer: Vec<u8>,
 }
 
 impl<'a> BucketEncoder<'a> {
@@ -18,6 +19,7 @@ impl<'a> BucketEncoder<'a> {
         Self {
             global_config,
             buffer: String::new(),
+            raw_buffer: Vec::new(),
         }
     }
 
@@ -80,7 +82,7 @@ impl<'a> BucketEncoder<'a> {
                 Ok(ArrayEncoding::Dynamic(DynamicArrayEncoding::Array { data }))
             }
             BucketEncoding::Base64 => base64(data, &mut self.buffer),
-            BucketEncoding::Zstd => zstd(data, &mut self.buffer),
+            BucketEncoding::Zstd => zstd(data, &mut self.raw_buffer, &mut self.buffer),
         }
     }
 }
@@ -154,12 +156,18 @@ fn base64<T: Encodable>(data: T, buffer: &mut String) -> io::Result<ArrayEncodin
     }))
 }
 
-fn zstd<T: Encodable>(data: T, buffer: &mut String) -> io::Result<ArrayEncoding<'_, T>> {
+fn zstd<'a, T: Encodable>(
+    data: T,
+    raw_buffer: &mut Vec<u8>,
+    buffer: &'a mut String,
+) -> io::Result<ArrayEncoding<'a, T>> {
+    raw_buffer.clear();
+    data.write_to(&mut *raw_buffer)?;
     // Use the fastest compression level, our main objective here is to get the best
     // compression ratio for least amount of time spent.
-    let mut writer = zstd::Encoder::new(EncoderWriteAdapter(BASE64_NOPAD.new_encoder(buffer)), 1)?;
-    data.write_to(&mut writer)?;
-    writer.finish()?;
+    crate::utils::zstd_compress_with(raw_buffer, 1, |compressed| {
+        BASE64_NOPAD.encode_append(compressed, buffer);
+    })?;
 
     Ok(ArrayEncoding::Dynamic(DynamicArrayEncoding::Zstd {
         data: buffer,

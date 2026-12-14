@@ -18,7 +18,6 @@ use relay_event_schema::protocol::ClientReport;
 use relay_metrics::{Bucket, MetricNamespace};
 use relay_quotas::{RateLimits, Scoping};
 use relay_system::Addr;
-use zstd::stream::Encoder as ZstdEncoder;
 
 use crate::envelope::{self, ClientReportItem, ContentType, Envelope, EnvelopeError};
 use crate::extractors::{PartialDsn, RequestMeta};
@@ -241,9 +240,7 @@ pub fn encode_payload(body: &Bytes, http_encoding: HttpEncoding) -> Result<Bytes
         HttpEncoding::Zstd => {
             // Use the fastest compression level, our main objective here is to get the best
             // compression ratio for least amount of time spent.
-            let mut encoder = ZstdEncoder::new(Vec::new(), 1)?;
-            encoder.write_all(body.as_ref())?;
-            encoder.finish()?
+            utils::zstd_compress(body.as_ref(), 1)?
         }
     };
 

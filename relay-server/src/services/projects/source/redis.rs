@@ -27,7 +27,7 @@ pub enum RedisProjectError {
 
 fn parse_redis_response(raw_response: &[u8]) -> Result<IncomingProjectState, RedisProjectError> {
     let decompression_result = metric!(timer(RelayTimers::ProjectStateDecompression), {
-        zstd::decode_all(raw_response)
+        crate::utils::zstd_decompress(raw_response)
     });
 
     let decoded_response = match &decompression_result {

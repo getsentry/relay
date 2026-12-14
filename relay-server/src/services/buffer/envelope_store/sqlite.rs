@@ -114,7 +114,8 @@ impl TryFrom<DatabaseEnvelope> for Box<Envelope> {
 
         if encoded_envelope.starts_with(ZSTD_MAGIC_WORD) {
             relay_statsd::metric!(timer(RelayTimers::BufferEnvelopeDecompression), {
-                encoded_envelope = zstd::decode_all(&*encoded_envelope)?.into_boxed_slice();
+                encoded_envelope =
+                    crate::utils::zstd_decompress(&encoded_envelope)?.into_boxed_slice();
             });
         }
 
@@ -146,7 +147,10 @@ impl<'a> TryFrom<&'a Envelope> for DatabaseEnvelope {
 
         let encoded_envelope =
             relay_statsd::metric!(timer(RelayTimers::BufferEnvelopeCompression), {
-                zstd::encode_all(serialized_envelope.as_slice(), Self::COMPRESSION_LEVEL)?
+                crate::utils::zstd_compress(
+                    serialized_envelope.as_slice(),
+                    Self::COMPRESSION_LEVEL,
+                )?
             });
         relay_statsd::metric!(
             distribution(RelayDistributions::BufferEnvelopeSizeCompressed) =
