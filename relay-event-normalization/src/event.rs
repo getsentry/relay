@@ -436,24 +436,19 @@ pub fn normalize_ip_addresses(
     client_ip: Option<&IpAddr>,
     client_sdk_settings: Option<&ClientSdkInfo>,
 ) {
+    use AutoInferSetting::{Auto, Legacy, Never};
+
     let infer_ip = client_sdk_settings
         .and_then(|c| c.settings.0.as_ref())
         .map(|s| s.infer_ip())
         .unwrap_or_default();
 
-    let client_ip = client_ip.filter(|ip| {
-        infer_ip != AutoInferSetting::Never && matches!(ip.parsed(), ParsedIp::Address(_))
+    let client_ip = client_ip.filter(|ip| match (infer_ip, ip.parsed()) {
+        (Never, _) => false,
+        (Auto | Legacy, ParsedIp::Address(_)) => true,
+        (Auto | Legacy, ParsedIp::Auto | ParsedIp::Replacement) => false,
     });
     let remote_addr_ip = normalize_remote_addr(request, client_ip);
-
-    if infer_ip == AutoInferSetting::Never {
-        if let Some(user) = user.value_mut()
-            && let Some(ParsedIp::Auto) = user.ip_address.value().map(IpAddr::parsed)
-        {
-            user.ip_address.set_value(None);
-        }
-        return;
-    }
 
     // IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
     // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
@@ -475,36 +470,32 @@ pub fn normalize_ip_addresses(
         .value()
         .and_then(|u| u.ip_address.value())
         .map(IpAddr::parsed);
-    let should_be_inferred = match supplied {
-        Some(ParsedIp::Auto) => true,
-        Some(ParsedIp::Address(_) | ParsedIp::Replacement) => false,
-        None => infer_ip == AutoInferSetting::Auto,
-    };
-
-    if should_be_inferred {
-        if let Some(ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.set_value(Some(ip.to_owned()));
-        } else if let Some(user) = user.value_mut() {
-            user.ip_address.set_value(None);
+    match (infer_ip, supplied) {
+        (_, Some(ParsedIp::Address(_) | ParsedIp::Replacement)) | (Never, None) => {}
+        (Never, Some(ParsedIp::Auto)) => {
+            if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
         }
-    }
-
-    // Legacy behaviour:
-    // * Backfill if there is a REMOTE_ADDR and the user.ip_address was not backfilled until now
-    // * Empty means {{auto}} for some SDKs
-    if infer_ip == AutoInferSetting::Legacy {
-        if let Some(http_ip) = remote_addr_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.value_mut().get_or_insert(http_ip);
-        } else if let Some(client_ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            // auto is already handled above
-            // In an ideal world all SDKs would set {{auto}} explicitly.
-            if user.ip_address.value().is_none()
-                && matches!(platform, Some("javascript" | "cocoa" | "objc"))
-            {
-                user.ip_address = Annotated::new(client_ip.to_owned());
+        (Auto | Legacy, Some(ParsedIp::Auto)) | (Auto, None) => {
+            if let Some(ip) = inferred_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip.clone()));
+            } else if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
+        }
+        (Legacy, None) => {
+            if let Some(ip) = remote_addr_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip));
+            } else if let Some(ip) = client_ip {
+                let user = user.get_or_insert_with(User::default);
+                if matches!(platform, Some("javascript" | "cocoa" | "objc")) {
+                    user.ip_address = Annotated::new(ip.clone());
+                }
             }
         }
     }
