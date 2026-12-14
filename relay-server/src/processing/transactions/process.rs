@@ -235,14 +235,12 @@ pub enum SamplingOutput {
     },
 }
 
-/// Computes the sampling decision for a transaction and associated items.
-pub fn run_dynamic_sampling(
+/// Applies the sampling decision to a transaction and associated items.
+pub fn apply_sampling_decision(
     payload: Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
-    filters_status: FiltersStatus,
+    sampling_result: SamplingResult,
 ) -> SamplingOutput {
-    let sampling_result = make_dynamic_sampling_decision(&payload, ctx, filters_status);
-
     let sampling_match = match sampling_result {
         SamplingResult::Match(m) if m.decision().is_drop() => m,
         keep => {
@@ -277,7 +275,7 @@ pub fn run_dynamic_sampling(
 }
 
 /// Computes the dynamic sampling decision for the unit of work, but does not perform action on data.
-fn make_dynamic_sampling_decision(
+pub fn make_dynamic_sampling_decision(
     work: &Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
     filters_status: FiltersStatus,
