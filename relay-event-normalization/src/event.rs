@@ -250,7 +250,7 @@ impl PendingEventNormalization {
     pub fn finish(
         self,
         event: &mut Annotated<Event>,
-        rules: relay_pii::ProjectPii<'_>,
+        rules: relay_pii::ProjectPiiProcessor<'_>,
         max_tag_value_length: usize,
         span_allowed_hosts: &[String],
     ) -> processor::ProcessingResult {
@@ -311,7 +311,7 @@ impl FinalProcessing {
 pub fn normalize_event_before_filter(
     event: &mut Annotated<Event>,
     config: &NormalizationConfig,
-    rules: relay_pii::ProjectPii<'_>,
+    rules: relay_pii::ProjectPiiProcessor<'_>,
 ) -> Result<PendingEventNormalization, ProcessingAction> {
     let mut pending = PendingEventNormalization::default();
     let final_processing = FinalProcessing {

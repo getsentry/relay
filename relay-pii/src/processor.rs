@@ -43,44 +43,31 @@ pub enum UserIpRetention {
 
 /// Advanced project rules and the rules generated from legacy data scrubbing settings.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ProjectPii<'a> {
-    /// Advanced PII rules, applied first.
-    pub advanced: Option<&'a PiiConfig>,
-    /// Legacy data scrubbing rules.
-    pub legacy: Option<&'a PiiConfig>,
+pub struct ProjectPiiProcessor<'a> {
+    advanced: Option<&'a PiiConfig>,
+    legacy: Option<&'a PiiConfig>,
 }
 
-impl<'a> ProjectPii<'a> {
-    /// Scrub the user in place, then derive and scrub a fallback ID if the final identity allows it.
+impl<'a> ProjectPiiProcessor<'a> {
+    /// Apply advanced project rules first, then legacy data scrubbing rules.
+    pub fn new(advanced: Option<&'a PiiConfig>, legacy: Option<&'a PiiConfig>) -> Self {
+        Self { advanced, legacy }
+    }
+
+    /// Scrub the user at the event path before deriving span tags.
     pub fn scrub_event_user(
         self,
         user: &mut User,
         ip_retention: UserIpRetention,
     ) -> ProcessingResult {
         let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
-        let (saved_id, last_hashed) = match (self.advanced, self.legacy) {
-            // Without scrubbing, there is no replacement to use as a fallback ID.
-            (None, None) => (None, false),
-            // A single pass leaves its replacement in the IP field for the final ID check.
-            (Some(rule), None) | (None, Some(rule)) => {
-                let hashed = PiiProcessor::new(rule.compiled()).scrub_user_fields(user, &state)?;
-                (None, hashed)
-            }
-            // Preserve an eligible advanced replacement before legacy rules scrub the IP and identifiers.
-            (Some(advanced), Some(legacy)) => {
-                let hashed =
-                    PiiProcessor::new(advanced.compiled()).scrub_user_fields(user, &state)?;
-                let saved_id = hashed.then(|| user.ip_address.clone());
-                let hashed =
-                    PiiProcessor::new(legacy.compiled()).scrub_user_fields(user, &state)?;
-                (saved_id, hashed)
-            }
-        };
-        if user_needs_id(user)
-            && let Some(id) =
-                saved_id.or_else(|| last_hashed.then(|| mem::take(&mut user.ip_address)))
-        {
-            self.set_derived_user_id(user, id, &state)?;
+        let legacy = self
+            .legacy
+            .map(|config| PiiProcessor::new(config.compiled()));
+        if let Some(advanced) = self.advanced {
+            PiiProcessor::new(advanced.compiled()).scrub_user(user, &state, legacy)?;
+        } else if let Some(mut legacy) = legacy {
+            legacy.scrub_user(user, &state, None)?;
         }
         if ip_retention == UserIpRetention::HashOnly {
             user.ip_address.set_value(None);
@@ -88,27 +75,10 @@ impl<'a> ProjectPii<'a> {
         Ok(())
     }
 
-    /// Store the replacement as the user ID and apply rules for its new field.
-    fn set_derived_user_id(
-        self,
-        user: &mut User,
-        ip: Annotated<IpAddr>,
-        state: &ProcessingState<'_>,
-    ) -> ProcessingResult {
-        // Match the PII annotation on User::id when visiting just this field.
-        const ID_ATTRS: FieldAttrs = FieldAttrs::new().pii(Pii::True);
-        user.id = ip.map_value(|ip| ip.into_inner().into());
-        for config in [self.advanced, self.legacy].into_iter().flatten() {
-            let mut processor = PiiProcessor::new(config.compiled());
-            let id_state = state.enter_borrowed(
-                "id",
-                Some(Cow::Borrowed(&ID_ATTRS)),
-                ValueType::for_field(&user.id),
-            );
-            process_value(&mut user.id, &mut processor, &id_state)?;
-        }
-        remove_replaced_ip(user);
-        Ok(())
+    /// Whether the project applies any advanced PII rules.
+    pub fn has_advanced_rules(self) -> bool {
+        self.advanced
+            .is_some_and(|config| !config.applications.is_empty())
     }
 
     /// Whether either source of rules is present.
@@ -167,7 +137,7 @@ impl<'a> ProjectPii<'a> {
         let (user, request) = fields(inner);
         let saved_user = mem::take(user);
         let saved_env = request.value_mut().as_mut().map(|r| mem::take(&mut r.env));
-        self.scrub_at(payload, ProcessingState::root())?;
+        let result = self.scrub_at(payload, ProcessingState::root());
         if let Some(inner) = payload.value_mut() {
             let (user, request) = fields(inner);
             *user = saved_user;
@@ -175,7 +145,7 @@ impl<'a> ProjectPii<'a> {
                 request.env = env;
             }
         }
-        Ok(())
+        result
     }
 
     fn scrub_at<T: ProcessValue>(
@@ -213,6 +183,44 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
+    }
+
+    /// Keep a full IP hash until both rule sets have had a chance to remove other identifiers.
+    fn scrub_user(
+        &mut self,
+        user: &mut User,
+        state: &ProcessingState<'_>,
+        mut legacy: Option<Self>,
+    ) -> ProcessingResult {
+        let mut hashed = self.scrub_user_fields(user, state)?;
+        let mut saved_hash = None;
+        if let Some(legacy) = &mut legacy {
+            // Legacy IP removal must not discard an eligible advanced hash.
+            saved_hash = hashed.then(|| user.ip_address.clone());
+            hashed = legacy.scrub_user_fields(user, state)?;
+        }
+
+        if (hashed || saved_hash.is_some()) && user_needs_id(user) {
+            let hash = saved_hash.unwrap_or_else(|| mem::take(&mut user.ip_address));
+            user.id = hash.map_value(|ip| ip.into_inner().into());
+            remove_replaced_ip(user);
+            self.scrub_user_id(user, state)?;
+            if let Some(mut legacy) = legacy {
+                legacy.scrub_user_id(user, state)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn scrub_user_id(&mut self, user: &mut User, state: &ProcessingState<'_>) -> ProcessingResult {
+        // Match the PII annotation on User::id when visiting just this field.
+        const ID_ATTRS: FieldAttrs = FieldAttrs::new().pii(Pii::True);
+        let id_state = state.enter_borrowed(
+            "id",
+            Some(Cow::Borrowed(&ID_ATTRS)),
+            ValueType::for_field(&user.id),
+        );
+        process_value(&mut user.id, self, &id_state)
     }
 
     /// Scrub the user and report whether this pass hashed a concrete IP for a fallback ID.
@@ -474,11 +482,7 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        if self.scrub_user_fields(user, state)? && user_needs_id(user) {
-            user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
-            remove_replaced_ip(user);
-        }
-        Ok(())
+        self.scrub_user(user, state, None)
     }
 
     // Replay PII processor entry point.
@@ -1788,6 +1792,31 @@ mod tests {
                 .is_fully_pseudonymized(user.ip_address.as_str().unwrap())
         );
         assert_eq!(user.id.as_str(), None);
+    }
+
+    #[test]
+    fn test_ip_address_hashing_respects_user_id_removal() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {
+                "$user.ip_address": ["@ip:hash"],
+                "$user.id": ["@anything:remove"],
+            }
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"1.0.0.1"}}"#).unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+
+        let user = event.value().unwrap().user.value().unwrap();
+        assert_eq!(user.ip_address.as_str(), None);
+        assert_eq!(user.id.as_str(), None);
+        assert!(
+            user.id
+                .meta()
+                .iter_remarks()
+                .any(|r| r.ty == RemarkType::Removed)
+        );
     }
 
     #[test]
