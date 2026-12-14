@@ -477,6 +477,8 @@ pub fn normalize_ip_addresses(
                 user.ip_address.set_value(None);
             }
         }
+        // Infer the user IP for an explicit `{{auto}}` marker or when the IP is missing
+        // and the SDK sets `infer_ip` to `"auto"`.
         (Auto | Legacy, Some(ParsedIp::Auto)) | (Auto, None) => {
             if let Some(ip) = inferred_ip {
                 user.get_or_insert_with(User::default)
@@ -486,6 +488,8 @@ pub fn normalize_ip_addresses(
                 user.ip_address.set_value(None);
             }
         }
+        // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
+        // also treat a missing user IP as `{{auto}}`.
         (Legacy, None) => {
             if let Some(ip) = remote_addr_ip {
                 user.get_or_insert_with(User::default)
