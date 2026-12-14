@@ -198,15 +198,7 @@ impl processing::Processor for ReplaysProcessor {
         let mut replay = process::expand(replays)?;
 
         validate::validate(&replay).reject(&replay)?;
-        let rules = relay_pii::ProjectPii {
-            advanced: ctx.project_info.config.pii_config.as_ref(),
-            legacy: ctx
-                .project_info
-                .config
-                .datascrubbing_settings
-                .pii_config()
-                .as_ref(),
-        };
+        let rules = processing::utils::event::project_pii(ctx.project_info);
         process::normalize(
             &mut replay,
             self.city_lookup.as_ref(),

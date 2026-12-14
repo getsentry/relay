@@ -24,7 +24,7 @@ use relay_event_schema::processor::{self, ProcessingState};
 use relay_event_schema::protocol::{Event, Metrics, OtelContext, RelayInfo};
 use relay_filter::FilterStatKey;
 use relay_metrics::MetricNamespace;
-use relay_pii::ProjectPii;
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::Annotated;
 use relay_protocol::Empty;
 use relay_quotas::DataCategory;
@@ -202,11 +202,12 @@ pub fn after_filtering(
     Ok(())
 }
 
-fn project_pii(info: &ProjectInfo) -> ProjectPii<'_> {
-    ProjectPii {
-        advanced: info.config.pii_config.as_ref(),
-        legacy: info.config.datascrubbing_settings.pii_config().as_ref(),
-    }
+/// Build the processor shared by events and replay metadata.
+pub fn project_pii(info: &ProjectInfo) -> ProjectPiiProcessor<'_> {
+    ProjectPiiProcessor::new(
+        info.config.pii_config.as_ref(),
+        info.config.datascrubbing_settings.pii_config().as_ref(),
+    )
 }
 
 /// Performs event normalization and surrounding bookkeeping.

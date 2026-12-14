@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use relay_event_schema::processor::{self, ProcessingResult, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
-use relay_pii::ProjectPii;
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::Annotated;
 
 use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip_and_geo};
@@ -90,7 +90,7 @@ pub fn normalize(
         user_agent,
         city_lookup,
         asn_lookup,
-        ProjectPii::default(),
+        ProjectPiiProcessor::default(),
     )
     .expect("no PII rules");
 }
@@ -102,7 +102,7 @@ pub fn normalize_with_pii(
     user_agent: &RawUserAgentInfo<&str>,
     city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
-    rules: ProjectPii<'_>,
+    rules: ProjectPiiProcessor<'_>,
 ) -> ProcessingResult {
     processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);

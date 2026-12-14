@@ -2,7 +2,7 @@ use crate::envelope::ReplayVideoItem;
 use relay_dynamic_config::Feature;
 use relay_event_normalization::{AsnLookup, CityLookup, RawUserAgentInfo, eap, replay};
 use relay_event_schema::protocol::Replay;
-use relay_pii::ProjectPii;
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::Annotated;
 use relay_replays::recording::{ParseRecordingError, RecordingScrubber, check_recording_size};
 use relay_statsd::metric;
@@ -102,7 +102,7 @@ pub fn normalize(
     replay: &mut Managed<ExpandedReplay>,
     city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
-    rules: ProjectPii<'_>,
+    rules: ProjectPiiProcessor<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let meta = replay.headers.meta();
@@ -202,7 +202,7 @@ fn process_recordings(
 /// Will reject if the scrubbing fails, or if the recording exceeds the maximum uncompressed size.
 pub fn scrub(
     replay: &mut Managed<ExpandedReplay>,
-    rules: ProjectPii<'_>,
+    rules: ProjectPiiProcessor<'_>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     replay.try_modify(|replay, _| {

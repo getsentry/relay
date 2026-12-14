@@ -85,7 +85,7 @@ use relay_event_schema::protocol::{
     Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, Geo,
     IpAddr as ProtocolIp, ParsedIp, Request, SpanData, Tags, User,
 };
-use relay_pii::ProjectPii;
+use relay_pii::ProjectPiiProcessor;
 use relay_pii::UserIpRetention::{ApplyRules, HashOnly};
 use relay_protocol::{Annotated, RemarkType, Value};
 
@@ -127,7 +127,11 @@ impl ResolvedClientIp {
     }
 
     /// Apply user PII after inbound filtering and before deriving span tags.
-    pub fn scrub_user(self, user: &mut Annotated<User>, rules: ProjectPii<'_>) -> ProcessingResult {
+    pub fn scrub_user(
+        self,
+        user: &mut Annotated<User>,
+        rules: ProjectPiiProcessor<'_>,
+    ) -> ProcessingResult {
         if let Some(ip) = self.hash_only_ip {
             let user = user.get_or_insert_with(User::default);
             user.ip_address.set_value(Some(ip));
@@ -143,7 +147,7 @@ impl ResolvedClientIp {
 pub fn process_event_ip(
     event: &mut Event,
     config: &NormalizationConfig<'_>,
-    rules: ProjectPii<'_>,
+    rules: ProjectPiiProcessor<'_>,
 ) -> Result<ResolvedClientIp, ProcessingAction> {
     let resolved = process_user_ip_and_geo(
         &mut event.request,
@@ -247,18 +251,16 @@ pub fn process_user_ip_and_geo(
     request: &mut Annotated<Request>,
     user: &mut Annotated<User>,
     config: ClientIpConfig<'_>,
-    rules: ProjectPii<'_>,
+    rules: ProjectPiiProcessor<'_>,
 ) -> Result<ResolvedClientIp, ProcessingAction> {
     let infer = infer_ip_setting(config.sdk);
     let allow_backfill = match infer {
         AutoInferSetting::Never => false,
         AutoInferSetting::Auto | AutoInferSetting::Legacy => true,
     };
-    let transport = config.client_ip.filter(|_| {
-        allow_backfill
-            && (config.infer_ip_address
-                || rules.advanced.is_some_and(|r| !r.applications.is_empty()))
-    });
+    let transport = config
+        .client_ip
+        .filter(|_| allow_backfill && (config.infer_ip_address || rules.has_advanced_rules()));
     let supplied = field_value_mut(user).and_then(|user| {
         let ip = field_value_mut(&mut user.ip_address)?.parsed();
         match ip {
@@ -637,10 +639,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let rules = ProjectPii {
-            advanced: Some(&advanced),
-            legacy: Some(&legacy),
-        };
+        let rules = ProjectPiiProcessor::new(Some(&advanced), Some(&legacy));
         let mut event = Annotated::<Event>::from_json(
             r#"{"user":{"email":"sdk@example.org","ip_address":"127.0.0.1"}}"#,
         )
