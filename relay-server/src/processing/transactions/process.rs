@@ -1,6 +1,6 @@
 use crate::envelope::ProfileItem;
 use relay_base_schema::events::EventType;
-use relay_event_normalization::{AfterFiltering, CityLookup};
+use relay_event_normalization::{CityLookup, PendingEventNormalization};
 use relay_event_schema::protocol::Event;
 use relay_profiling::{ProfileError, ProfileType};
 use relay_protocol::Annotated;
@@ -157,9 +157,9 @@ pub fn normalize(
     work: &mut Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
     city_lookup: Option<&CityLookup>,
-) -> Result<AfterFiltering, Rejected<Error>> {
+) -> Result<PendingEventNormalization, Rejected<Error>> {
     let project_id = work.scoping().project_id;
-    let mut after_filter = AfterFiltering::default();
+    let mut after_filter = PendingEventNormalization::default();
     work.try_modify(|work, r| {
         let original_span_count = work.count_embedded_spans_and_self();
 
@@ -183,7 +183,7 @@ pub fn normalize(
 
 pub fn after_filtering(
     work: &mut Managed<Box<ExpandedTransaction>>,
-    pending: AfterFiltering,
+    pending: PendingEventNormalization,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     work.try_modify(|work, records| {
