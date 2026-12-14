@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))
+
 ## 0.10.4
 
 - Add the `jwt` PII rule type. ([#6786](https://github.com/getsentry/relay/pull/6786))
