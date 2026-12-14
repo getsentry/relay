@@ -507,7 +507,7 @@ def test_generic_filters_release_condition(
     assert outcomes[0]["reason"] == "old-releases"
 
 
-def test_user_email_filter_before_pii(mini_sentry, relay):
+def test_generic_filters_match_user_email_before_scrubbing(mini_sentry, relay):
     config = mini_sentry.add_full_project_config(42)["config"]
     config["piiConfig"]["applications"]["$user.email"] = ["@anything:remove"]
     config["filterSettings"]["generic"] = {

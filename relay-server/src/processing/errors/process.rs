@@ -1,4 +1,4 @@
-use relay_event_normalization::{AfterFiltering, AsnLookup, CityLookup};
+use relay_event_normalization::{AsnLookup, CityLookup, PendingEventNormalization};
 use relay_event_schema::protocol::EventId;
 use relay_quotas::DataCategory;
 
@@ -166,10 +166,10 @@ pub fn normalize(
     city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
-) -> Result<AfterFiltering, Rejected<Error>> {
+) -> Result<PendingEventNormalization, Rejected<Error>> {
     let scoping = error.scoping();
 
-    let mut after_filter = AfterFiltering::default();
+    let mut after_filter = PendingEventNormalization::default();
     error.try_modify(|error, _| {
         (error.fully_normalized, after_filter) = processing::utils::event::normalize(
             &error.headers,

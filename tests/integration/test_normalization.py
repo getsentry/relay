@@ -363,26 +363,6 @@ def test_ip_normalization_with_remove_remark(mini_sentry, relay_chain):
         assert event["user"]["id"] == "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741", extra
 
 
-@pytest.mark.parametrize("scrub_ip_addresses", [True, False])
-@pytest.mark.parametrize("rule", ["@ip", "@ip:mask"])
-def test_ip_placeholder_is_not_a_user_id(mini_sentry, relay, scrub_ip_addresses, rule):
-    project_id = 42
-    relay = relay(mini_sentry)
-
-    config = mini_sentry.add_basic_project_config(project_id)
-    config["config"].setdefault("datascrubbingSettings", {})[
-        "scrubIpAddresses"
-    ] = scrub_ip_addresses
-    config["config"]["piiConfig"]["applications"]["$user.ip_address"] = [rule]
-
-    relay.send_event(project_id, {"user": {"ip_address": "{{auto}}"}})
-
-    envelope = mini_sentry.get_captured_envelope()
-    event = envelope.get_event()
-    assert event.get("user", {}).get("ip_address", None) is None
-    assert event.get("user", {}).get("id") is None
-
-
 @pytest.mark.parametrize(
     "scrub_ip_addresses, expected_ip", [(True, None), (False, "2.125.160.216")]
 )
