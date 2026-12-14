@@ -77,6 +77,8 @@ impl SentryError for ItemBundle {
         // We receive some item bundles that don't adhere to our spec, instead of rejecting the
         // entire envelope when parsing fails, fallback to treating them as plain attachments.
         let item_bundle = expand_item_bundle(item_bundle.data().payload()).unwrap_or_else(|_| {
+            let mut item_bundle = item_bundle;
+            item_bundle.set_attachment_type(AttachmentType::Attachment);
             attachments.push(item_bundle);
             ExpandedItemBundle::default()
         });
@@ -496,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn test_expand_fails_with_unknown_dictioary() {
+    fn test_expand_falls_back_to_attachment_with_unknown_dictionary() {
         // encoding 0x10 - i.e. envelope items, Zstandard compressed, dictionary ID 1
         let item_bundle = create_compressed_item_bundle(0b0001_0001);
         let mut items = create_envelope_items(item_bundle.into());
@@ -506,12 +508,12 @@ mod tests {
         assert_eq!(parsed.attachments.len(), 1);
         assert_eq!(
             parsed.attachments[0].attachment_type(),
-            AttachmentType::ItemBundle
+            AttachmentType::Attachment
         );
     }
 
     #[test]
-    fn test_expand_fails_on_invalid_data() {
+    fn test_expand_falls_back_to_attachment_on_invalid_data() {
         let mut items = create_envelope_items(Bytes::from(
             "sntr\0\0\0\x62\
             {\"type\":\"event\"}\n\
@@ -522,7 +524,7 @@ mod tests {
         assert_eq!(parsed.attachments.len(), 1);
         assert_eq!(
             parsed.attachments[0].attachment_type(),
-            AttachmentType::ItemBundle
+            AttachmentType::Attachment
         );
     }
 
