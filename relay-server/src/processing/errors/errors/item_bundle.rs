@@ -24,8 +24,9 @@ use crate::processing::errors::{Result, utils};
 use crate::services::outcome::DiscardItemType;
 use crate::services::processor::ProcessingError;
 
-/// Limit the size of the decompressed data to prevent an invalid frame blowing up memory usage.
-const MAX_DECOMPRESSED_SIZE: usize = 100 * 1024;
+/// Limit the size of the item bundle data (after decompression) to prevent an invalid frame blowing
+///  up memory usage.
+const MAX_DATA_SIZE: usize = 100 * 1024;
 
 #[derive(Debug)]
 pub enum ItemBundle {
@@ -298,18 +299,29 @@ fn decompress_data(
     }
 
     let data = payload.slice(0..compressed_length);
-    match compression {
+    let data = match compression {
         // No compression
-        0 => Ok(data),
+        0 => data,
         // Zstandard
         1 => decompress_data_zstd(data, compression_arg)
             .map(Bytes::from)
-            .map_err(ItemBundleError::Zstandard),
-        _ => Err(ItemBundleError::InvalidValue(
-            "compression format",
-            compression as usize,
-        )),
+            .map_err(ItemBundleError::Zstandard)?,
+        _ => {
+            return Err(ItemBundleError::InvalidValue(
+                "compression format",
+                compression as usize,
+            ));
+        }
+    };
+
+    // Enforce the limit independently of the compression format. Note: This should never be hit
+    // since `decompress_data_zstd` already enforces it and the current format doesn't allow for
+    // uncompressed data to be more than 64KiB.
+    if data.len() > MAX_DATA_SIZE {
+        return Err(ItemBundleError::InvalidValue("data length", data.len()));
     }
+
+    Ok(data)
 }
 
 fn get_zstd_dictionary(id: usize) -> Option<&'static zstd::dict::DecoderDictionary<'static>> {
@@ -340,7 +352,7 @@ fn decompress_data_zstd(data: Bytes, dictionary_id: u8) -> std::io::Result<Vec<u
         .ok_or(std::io::Error::other("Unknown compression dictionary"))?;
 
     let mut decompressor = ZstdDecompressor::with_prepared_dictionary(dictionary)?;
-    decompressor.decompress(data.as_ref(), MAX_DECOMPRESSED_SIZE)
+    decompressor.decompress(data.as_ref(), MAX_DATA_SIZE)
 }
 
 #[cfg(test)]
