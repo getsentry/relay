@@ -11,7 +11,7 @@ use relay_base_schema::events::EventType;
 use relay_base_schema::project::ProjectId;
 use relay_config::ConfigSnapshot;
 use relay_config::NormalizationLevel;
-use relay_event_normalization::{AfterFiltering, CityLookup};
+use relay_event_normalization::{CityLookup, PendingEventNormalization};
 use relay_event_normalization::{
     ClockDriftProcessor, normalize_event_before_filter, validate_event,
 };
@@ -186,11 +186,11 @@ pub fn finalize<'a>(
 
 /// Scrub the user before deriving span tags and extracting metrics.
 pub fn after_filtering(
-    pending: AfterFiltering,
+    pending: PendingEventNormalization,
     event: &mut Annotated<Event>,
     ctx: Context<'_>,
 ) -> Result<(), ProcessingError> {
-    pending.apply(
+    pending.finish(
         event,
         project_pii(ctx.project_info),
         ctx.config
@@ -216,13 +216,13 @@ pub fn normalize(
     project_id: ProjectId,
     ctx: Context,
     city_lookup: Option<&CityLookup>,
-) -> Result<(EventFullyNormalized, AfterFiltering), ProcessingError> {
+) -> Result<(EventFullyNormalized, PendingEventNormalization), ProcessingError> {
     if event.value().is_empty() {
         // NOTE(iker): only processing relays create events from
         // attachments, so these events won't be normalized in
         // non-processing relays even if the config is set to run full
         // normalization.
-        return Ok((event_fully_normalized, AfterFiltering::default()));
+        return Ok((event_fully_normalized, PendingEventNormalization::default()));
     }
 
     let ip_pii_rules = project_pii(ctx.project_info);
@@ -233,7 +233,7 @@ pub fn normalize(
                 if let Some(event) = event.value_mut() {
                     ip_pii_rules.scrub_request_env(&mut event.request)?;
                 }
-                return Ok((event_fully_normalized, AfterFiltering::default()));
+                return Ok((event_fully_normalized, PendingEventNormalization::default()));
             }
 
             ctx.config.processing_enabled()

@@ -383,37 +383,17 @@ def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
     assert payload["spans"][0]["sentry_tags"]["user"] == f"id:{expected}"
 
 
-def test_transaction_span_inherits_scrubbed_city(mini_sentry, relay):
-    options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
-    upstream = relay(mini_sentry, options=options)
-    ingress = relay(upstream, options=options)
-    for project_id, rules, expected_city in (
-        (42, {}, "Linköping"),
-        (43, {"$user.geo.city": ["@anything:remove"]}, None),
-    ):
-        project = mini_sentry.add_basic_project_config(project_id)
-        project["config"]["piiConfig"]["applications"] = rules
-        # The second Relay can remove a city that the first already forwarded.
-        # Check the result after each hop.
-        for entry in (upstream, ingress):
-            entry.send_event(project_id, transaction("89.160.20.112", {}))
-            event = mini_sentry.get_captured_envelope().get_transaction_event()
-
-            assert event["user"]["geo"].get("city") == expected_city
-            tags = event["spans"][0]["sentry_tags"]
-            assert tags["user.geo.country_code"] == "SE"
-            assert tags.get("user.geo.city") == expected_city
-
-
-def test_transaction_user_skips_placeholders(mini_sentry, relay):
+def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
     @dataclass(frozen=True, kw_only=True)
     class UserCase:
         id: str
         supplied: dict[str, str]
         expected_user: dict[str, str]
         expected_tag: str | None
+        expected_ip: str | None = None
 
-    ingress = relay(mini_sentry, options={"normalization": {"level": "full"}})
+    options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
+    upstream = relay(mini_sentry, options=options)
 
     def check_project(project_id, *, rules, cases: tuple[UserCase, ...]):
         project = mini_sentry.add_basic_project_config(project_id)
@@ -423,13 +403,14 @@ def test_transaction_user_skips_placeholders(mini_sentry, relay):
         for case in cases:
             tx = transaction(IP, {})
             tx["user"].update(case.supplied)
-            ingress.send_event(project_id, tx)
+            upstream.send_event(project_id, tx)
             event = mini_sentry.get_captured_envelope().get_transaction_event()
             user = event.get("user") or {}
             for key in ("id", "username", "email"):
                 assert user.get(key) == case.expected_user.get(key), (case.id, key)
             tags = event["spans"][0].get("sentry_tags") or {}
             assert tags.get("user") == case.expected_tag, case.id
+            assert tags.get("user.ip") == case.expected_ip, case.id
 
     check_project(
         42,
@@ -508,9 +489,27 @@ def test_transaction_user_skips_placeholders(mini_sentry, relay):
                 supplied={},
                 expected_user={},
                 expected_tag=None,
+                expected_ip=IP,
             ),  # Scrubbing the derived tag would otherwise leave "ip:[ip]".
         ),
     )
+
+    ingress = relay(upstream, options=options)
+    for project_id, rules, expected_city in (
+        (45, {}, "Linköping"),
+        (46, {"$user.geo.city": ["@anything:remove"]}, None),
+    ):
+        project = mini_sentry.add_basic_project_config(project_id)
+        project["config"]["piiConfig"]["applications"] = rules
+        # Send through one and two Relays with the same project rules.
+        for entry in (upstream, ingress):
+            entry.send_event(project_id, transaction("89.160.20.112", {}))
+            event = mini_sentry.get_captured_envelope().get_transaction_event()
+
+            assert event["user"]["geo"].get("city") == expected_city
+            tags = event["spans"][0]["sentry_tags"]
+            assert tags["user.geo.country_code"] == "SE"
+            assert tags.get("user.geo.city") == expected_city
 
 
 def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
