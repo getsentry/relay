@@ -15,6 +15,8 @@
 //!   With no user IP, connection backfill requires SDK opt-in or legacy JavaScript, Cocoa, or ObjC.
 //! - SDK `infer_ip: "never"` disables user IP backfill. City may still
 //!   use the connection IP.
+//! - An upstream redaction blocks fallback. A later Relay must not substitute
+//!   the transport IP for a scrubbed user or request address.
 //!
 //! ## City
 //!
@@ -40,7 +42,9 @@
 //!   rules later remove the IP. The ID must be empty and unmarked before and after
 //!   scrubbing. A remaining email or username also blocks the fallback.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
-//!   Always clear a connection IP admitted only for hashing. Only its hash may supply the ID.
+//!   Discard connection IPs admitted only for hashing.
+//! - A fallback ID yields `id:<hash>` on transaction spans. A hashed standalone
+//!   `user.ip_address` yields `ip:<hash>`.
 //!
 //! ## Span enrichment
 //!
