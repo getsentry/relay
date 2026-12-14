@@ -185,7 +185,7 @@ pub fn finalize<'a>(
     Ok(())
 }
 
-/// Apply destination rules before sampling the event or inheriting its user on spans.
+/// Scrub the user before deriving span tags and extracting metrics.
 pub fn after_filtering(
     pending: AfterFiltering,
     event: &mut Annotated<Event>,
