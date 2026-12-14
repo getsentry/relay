@@ -134,15 +134,13 @@ def test_client_ip_precedence_and_scrubbing(
         # A server SDK's user or request address can differ from the SDK's transport.
         request = {"env": {"REMOTE_ADDR": server_ip}}
         for fields, ip, city, asn in [
-            # REMOTE_ADDR takes priority over the SDK's transport address.
-            ({"request": request}, server_ip, "Milton", "209"),
-            # An explicit user IP takes priority over both.
+            ({"request": request}, server_ip, "Milton", "209"),  # Prefer REMOTE_ADDR.
             (
                 {"request": request, "user": {"ip_address": client_ip}},
                 client_ip,
                 "Linköping",
                 "29518",
-            ),
+            ),  # The user IP wins over both.
         ]:
             ingress.send_event(
                 42,
@@ -163,14 +161,11 @@ def test_client_ip_precedence_and_scrubbing(
             expected_city,
             expected_asn,
         ) in [
-            # Only opt-in lets an addressless span use the connection IP.
-            (None, None, "auto", client_ip, "Linköping", 29518),
-            (None, None, "never", None, None, None),
-            # A user IP supplies lookups without creating client.address.
-            (None, server_ip, "never", None, "Milton", 209),
-            # An explicit client.address wins over the connection and the user IP.
-            (server_ip, None, "auto", server_ip, "Milton", 209),
-            (server_ip, client_ip, "never", server_ip, "Milton", 209),
+            (None, None, "auto", client_ip, "Linköping", 29518),  # Use forwarded IP.
+            (None, None, "never", None, None, None),  # Skip inference.
+            (None, server_ip, "never", None, "Milton", 209),  # Lookup only.
+            (server_ip, None, "auto", server_ip, "Milton", 209),  # Ignore XFF.
+            (server_ip, client_ip, "never", server_ip, "Milton", 209),  # Client wins.
         ]:
             envelope = standalone_span(
                 project, client_address, {}, user_ip=user_ip, infer_ip=infer_ip
@@ -204,7 +199,10 @@ def test_client_ip_precedence_and_scrubbing(
         assert NUMBER not in attrs
         assert ORG not in attrs
 
-    for ingress in (processor, pop):
+    for ingress in (
+        processor,  # Ingest directly.
+        pop,  # Normalize at the PoP before forwarding.
+    ):
         check_event_ip_precedence(ingress)
         check_span_ip_precedence(ingress)
     check_span_enrichment_skips_scrubbed_client_address()
