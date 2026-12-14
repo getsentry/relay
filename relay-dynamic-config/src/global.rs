@@ -171,18 +171,28 @@ pub struct Options {
 
     /// The maximum amount of non-empty buckets stored for a histogram converted from OTLP metrics.
     ///
-    /// Histograms with more non-empty buckets merge neighbouring buckets until they fit. Relay
-    /// uses its built-in default if this is not set.
+    /// Histograms with more non-empty buckets merge neighbouring buckets until they fit.
     #[serde(
         rename = "relay.otel-metrics.max-histogram-buckets",
         deserialize_with = "default_on_error",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "is_default"
     )]
-    pub otel_metrics_max_histogram_buckets: Option<usize>,
+    pub otel_metrics_max_histogram_buckets: MaxHistogramBuckets,
 
     /// All other unknown options.
     #[serde(flatten)]
     other: HashMap<String, Value>,
+}
+
+/// The maximum amount of non-empty buckets stored for a histogram, defaults to `32`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct MaxHistogramBuckets(pub usize);
+
+impl Default for MaxHistogramBuckets {
+    fn default() -> Self {
+        Self(32)
+    }
 }
 
 /// Configuration container to control [`BucketEncoding`] per namespace.
@@ -377,13 +387,24 @@ mod tests {
     fn test_otel_metrics_max_histogram_buckets() {
         let config = r#"{"relay.otel-metrics.max-histogram-buckets":16}"#;
         let options: Options = serde_json::from_str(config).unwrap();
-        assert_eq!(options.otel_metrics_max_histogram_buckets, Some(16));
+        assert_eq!(
+            options.otel_metrics_max_histogram_buckets,
+            MaxHistogramBuckets(16)
+        );
         assert_eq!(serde_json::to_string(&options).unwrap(), config);
 
-        // Invalid values fall back to Relay's default.
+        // Missing and invalid values fall back to the default.
+        let options: Options = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            options.otel_metrics_max_histogram_buckets,
+            MaxHistogramBuckets(32)
+        );
         let config = r#"{"relay.otel-metrics.max-histogram-buckets":"many"}"#;
         let options: Options = serde_json::from_str(config).unwrap();
-        assert_eq!(options.otel_metrics_max_histogram_buckets, None);
+        assert_eq!(
+            options.otel_metrics_max_histogram_buckets,
+            MaxHistogramBuckets(32)
+        );
     }
 
     #[test]

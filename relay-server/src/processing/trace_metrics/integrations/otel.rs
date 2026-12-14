@@ -85,7 +85,7 @@ impl processing::Processor for OtelTraceMetricsIntegrationProcessor {
                 ctx.global_config
                     .options
                     .otel_metrics_max_histogram_buckets
-                    .unwrap_or(relay_otel::DEFAULT_MAX_STORED_BUCKETS),
+                    .0,
             )
         })?;
         Ok(Output::intermediates(intermediates))

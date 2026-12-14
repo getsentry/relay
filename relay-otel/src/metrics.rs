@@ -46,9 +46,6 @@ const HISTOGRAM_MERGE_SHIFT: &str = "sentry._internal.histogram_merge_shift";
 /// histogram data point, larger data points are rejected.
 const MAX_HISTOGRAM_BUCKETS: usize = 160;
 
-/// The default maximum amount of non-empty buckets stored for a histogram data point.
-pub const DEFAULT_MAX_STORED_BUCKETS: usize = 32;
-
 /// The range of exponential histogram scales supported by OpenTelemetry SDKs.
 const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
 
@@ -58,8 +55,7 @@ const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
 /// to limit the expanded size of a metric without materializing all of its trace metrics. The
 /// conversion stops at the first error returned by `sink`.
 ///
-/// Histograms are downscaled to at most `max_stored_buckets` non-empty buckets, see
-/// [`DEFAULT_MAX_STORED_BUCKETS`].
+/// Histograms are downscaled to at most `max_stored_buckets` non-empty buckets.
 ///
 /// Returns the amount of data points and exemplars which could not be converted.
 pub fn otel_to_sentry_trace_metrics<E>(
@@ -764,6 +760,9 @@ mod tests {
 
     use super::*;
 
+    /// The maximum amount of stored histogram buckets used by the tests, the global config default.
+    const MAX_STORED_BUCKETS: usize = 32;
+
     fn convert(metric: serde_json::Value) -> (Vec<Annotated<TraceMetric>>, usize) {
         convert_with(serde_json::from_value(metric).unwrap(), None, None)
     }
@@ -778,7 +777,7 @@ mod tests {
             metric,
             resource,
             scope,
-            DEFAULT_MAX_STORED_BUCKETS,
+            MAX_STORED_BUCKETS,
             &mut |metric| {
                 metrics.push(Annotated::new(metric));
                 Ok::<_, ()>(())
@@ -1554,16 +1553,11 @@ mod tests {
         .unwrap();
 
         let mut converted = 0;
-        let result = otel_to_sentry_trace_metrics(
-            metric,
-            None,
-            None,
-            DEFAULT_MAX_STORED_BUCKETS,
-            &mut |_| {
+        let result =
+            otel_to_sentry_trace_metrics(metric, None, None, MAX_STORED_BUCKETS, &mut |_| {
                 converted += 1;
                 if converted == 3 { Err(()) } else { Ok(()) }
-            },
-        );
+            });
 
         assert_eq!(result, Err(()));
         assert_eq!(converted, 3);
