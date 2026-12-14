@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use relay_event_schema::processor::{
     self, Chunk, FieldAttrs, Pii, ProcessValue, ProcessingAction, ProcessingResult,
-    ProcessingState, Processor, ValueType, enum_set, process_value,
+    ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
     AsPair, Event, IpAddr, NativeImagePath, PairList, Replay, ResponseContext, User,
@@ -88,24 +88,13 @@ impl Processor for PiiProcessor<'_> {
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
         if let Some(Value::String(original_value)) = meta.original_value_as_mut() {
-            // Also apply pii scrubbing to the original value (set by normalization or other processors),
-            // such that we do not leak sensitive data through meta. Deletes `original_value` if an Error
-            // value is returned.
-            if let Some(parent) = state.iter().next() {
-                let path = state.path();
-                let new_state = parent.enter_borrowed(
-                    path.key().unwrap_or(""),
-                    Some(Cow::Borrowed(state.attrs())),
-                    enum_set!(ValueType::String),
-                );
-
-                if self
-                    .apply_all_rules(&mut Meta::default(), &new_state, Some(original_value))
-                    .is_err()
-                {
-                    // `apply_all_rules` returned `DeleteValueHard` or `DeleteValueSoft`, so delete the original as well.
-                    meta.set_original_value(Option::<String>::None);
-                }
+            // Scrub the original string in _meta at the same path as the rejected field.
+            let original_state = state.with_value_type(ValueType::String);
+            if self
+                .apply_all_rules(&mut Meta::default(), &original_state, Some(original_value))
+                .is_err()
+            {
+                meta.set_original_value(Option::<String>::None);
             }
         }
 
@@ -656,7 +645,7 @@ mod tests {
             json!({
                 "user": {
                     "username": "hey  man 73.133.27.120", // should be stripped despite not being "known ip field"
-                    "ip_address": "is this an ip address? 73.133.27.120", //  <--------
+                    "ip_address": "is this an ip address? 73.133.27.120",
                 },
                 "extra":"invalid data my ip address is  74.133.27.120 and my credit card number is  4571234567890112 ",
             })
@@ -676,6 +665,24 @@ mod tests {
         process_value(&mut data, &mut pii_processor, ProcessingState::root()).unwrap();
 
         assert_debug_snapshot!(&data);
+    }
+
+    #[test]
+    fn test_scrub_original_value_by_path() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"user.data": ["@anything:remove"]}
+        }))
+        .unwrap();
+        // user.data expects an object, so Relay keeps the string only in _meta.
+        let mut event = Event::from_value(json!({"user": {"data": "private"}}).into());
+        let meta = get_value!(event.user!).data.meta();
+        assert!(meta.original_value().is_some());
+
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+
+        let meta = get_value!(event.user!).data.meta();
+        assert!(meta.original_value().is_none());
     }
 
     #[test]
