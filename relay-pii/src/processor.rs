@@ -287,15 +287,12 @@ impl Processor for PiiProcessor<'_> {
         // If there are any other fields set that take priority over the IP for uniquely
         // identifying a user (has_other_fields), we do not want to do anything. The value will be
         // wiped out in renormalization anyway.
-        if !has_other_fields
-            && matches!(
-                (before, after),
-                (
-                    Some(ParsedIp::Address(_) | ParsedIp::Auto),
-                    Some(ParsedIp::Replacement)
-                )
-            )
-        {
+        let replaced = match (before, after) {
+            (Some(ParsedIp::Address(_) | ParsedIp::Auto), Some(ParsedIp::Replacement)) => true,
+            (Some(ParsedIp::Replacement) | None, _)
+            | (_, Some(ParsedIp::Address(_) | ParsedIp::Auto) | None) => false,
+        };
+        if !has_other_fields && replaced {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
             user.ip_address.meta_mut().add_remark(Remark::new(
                 RemarkType::Removed,
