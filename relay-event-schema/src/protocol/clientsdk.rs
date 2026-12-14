@@ -85,7 +85,10 @@ pub enum AutoInferSetting {
 
 impl Empty for AutoInferSetting {
     fn is_empty(&self) -> bool {
-        matches!(self, AutoInferSetting::Legacy)
+        match self {
+            Self::Legacy => true,
+            Self::Auto | Self::Never => false,
+        }
     }
 }
 
