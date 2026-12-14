@@ -58,6 +58,7 @@ actually connected.</div></details></div></details><details class="toggle implem
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,
     V: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,
     RV: FromRedisValue,</div></h4></section></summary><div class='docblock'>Sets multiple keys to their values.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/MSET">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.set_ex" class="method trait-impl"><a href="#method.set_ex" class="anchor">§</a><h4 class="code-header">fn <a class="fn">set_ex</a>&lt;'a, K, V, RV&gt;(
     &amp;'a mut self,
     key: K,
@@ -133,6 +134,7 @@ Redis returns an empty string if the key doesn’t exist, not Nil
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,
     RV: FromRedisValue,</div></h4></section></summary><div class='docblock'>Delete one or more keys.
 Returns the number of keys deleted.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/DEL">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.del_ex" class="method trait-impl"><a href="#method.del_ex" class="anchor">§</a><h4 class="code-header">fn <a class="fn">del_ex</a>&lt;'a, K, RV&gt;(
     &amp;'a mut self,
     key: K,
@@ -279,6 +281,7 @@ Returns whether the key was renamed, or false if the new key already exists.
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,
     RV: FromRedisValue,</div></h4></section></summary><div class='docblock'>Unlink one or more keys. This is a non-blocking version of <code>DEL</code>.
 Returns number of keys unlinked.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/UNLINK">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.append" class="method trait-impl"><a href="#method.append" class="anchor">§</a><h4 class="code-header">fn <a class="fn">append</a>&lt;'a, K, V, RV&gt;(
     &amp;'a mut self,
     key: K,
@@ -1685,6 +1688,7 @@ field names matching a pattern.</div></details><details class="toggle method-tog
 ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.1/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, RedisError&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'a&gt;&gt;<div class="where">where
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,
     V: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,</div></h4></section></summary><div class='docblock'>Sets multiple keys to their values.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/MSET">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.set_ex-1" class="method trait-impl"><a href="#method.set_ex-1" class="anchor">§</a><h4 class="code-header">fn <a class="fn">set_ex</a>&lt;'a, K, V&gt;(
     &amp;'a mut self,
     key: K,
@@ -1751,6 +1755,7 @@ Redis returns an empty string if the key doesn’t exist, not Nil
 ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.1/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>, RedisError&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'a&gt;&gt;<div class="where">where
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,</div></h4></section></summary><div class='docblock'>Delete one or more keys.
 Returns the number of keys deleted.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/DEL">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.del_ex-1" class="method trait-impl"><a href="#method.del_ex-1" class="anchor">§</a><h4 class="code-header">fn <a class="fn">del_ex</a>&lt;'a, K&gt;(
     &amp;'a mut self,
     key: K,
@@ -1878,6 +1883,7 @@ Returns whether the key was renamed, or false if the new key already exists.
 ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.1/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>, RedisError&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'a&gt;&gt;<div class="where">where
     K: ToRedisArgs + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> + 'a,</div></h4></section></summary><div class='docblock'>Unlink one or more keys. This is a non-blocking version of <code>DEL</code>.
 Returns number of keys unlinked.
+This request might be split between nodes in cluster mode, and an error might still mean that the request succeeded on some nodes.
 <a href="https://redis.io/commands/UNLINK">Redis Docs</a></div></details><details class="toggle method-toggle" open><summary><section id="method.append-1" class="method trait-impl"><a href="#method.append-1" class="anchor">§</a><h4 class="code-header">fn <a class="fn">append</a>&lt;'a, K, V&gt;(
     &amp;'a mut self,
     key: K,
