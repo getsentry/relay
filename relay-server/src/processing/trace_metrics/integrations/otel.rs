@@ -108,7 +108,7 @@ fn expand(
 
     let mut metrics = Vec::new();
     let mut total_size = 0;
-    let mut dropped = 0;
+    let mut dropped = relay_otel::Dropped::default();
 
     for resource_metrics in parsed.resource_metrics {
         let resource = resource_metrics.resource.as_ref();
@@ -148,10 +148,22 @@ fn expand(
     records.remove(&item);
 
     // Data points which could not be converted are still accounted for.
-    if dropped > 0 {
-        let dropped = (DataCategory::TraceMetric, dropped);
-        records.add(dropped);
-        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), dropped);
+    let relay_otel::Dropped {
+        invalid,
+        invalid_aggregates,
+    } = dropped;
+    if invalid > 0 {
+        let invalid = (DataCategory::TraceMetric, invalid);
+        records.add(invalid);
+        records.reject_err(Error::Invalid(DiscardReason::InvalidTraceMetric), invalid);
+    }
+    if invalid_aggregates > 0 {
+        let invalid_aggregates = (DataCategory::TraceMetric, invalid_aggregates);
+        records.add(invalid_aggregates);
+        records.reject_err(
+            Error::Invalid(DiscardReason::InvalidOtlpAggregates),
+            invalid_aggregates,
+        );
     }
 
     create_intermediates(headers, metrics)
