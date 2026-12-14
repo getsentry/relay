@@ -4,17 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::SourceFile;
-
-/// Whether the policy was enforced or only reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Disposition {
-    /// The policy was enforced.
-    Enforce,
-    /// The policy was only reported.
-    Reporting,
-}
+use crate::{Disposition, SourceFile};
 
 /// The body of a COOP violation report.
 ///

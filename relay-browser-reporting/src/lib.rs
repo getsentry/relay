@@ -9,6 +9,7 @@
     html_favicon_url = "https://raw.githubusercontent.com/getsentry/relay/master/artwork/relay-icon.png"
 )]
 
+pub mod coep;
 pub mod coop;
 pub mod csp;
 pub mod integrity;
@@ -33,6 +34,8 @@ pub enum BrowserReportBody {
     CspViolation(csp::Body),
     /// The body of a Cross-Origin-Opener-Policy violation report.
     Coop(coop::Body),
+    /// The body of a Cross-Origin-Embedder-Policy violation report.
+    Coep(coep::Body),
     /// An unsupported report body.
     #[serde(other, deserialize_with = "deserialize_unknown_report_body")]
     Unsupported,
@@ -49,6 +52,7 @@ impl BrowserReportBody {
             BrowserReportBody::IntegrityViolation(_) => "integrity-violation",
             BrowserReportBody::CspViolation(_) => "csp-violation",
             BrowserReportBody::Coop(_) => "coop",
+            BrowserReportBody::Coep(_) => "coep",
             BrowserReportBody::Unsupported => "unsupported",
         }
     }
@@ -92,6 +96,16 @@ pub struct SourceFile {
     /// According to the spec, this should always be set if `source_file` is,
     /// but it doesn't cost us anything to allow it to be optional.
     pub line_number: Option<u64>,
+}
+
+/// Whether the policy was enforced or only reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Disposition {
+    /// The policy was enforced.
+    Enforce,
+    /// The policy was only reported.
+    Reporting,
 }
 
 /// See <https://github.com/serde-rs/serde/issues/1714>.
@@ -312,6 +326,39 @@ mod tests {
             "initialPopupURL": "https://example.org/popup",
             "otherDocumentURL": null,
             "referrer": null
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn parse_coep() {
+        let json = r#"{
+            "age": 11,
+            "body": {
+                "blockedURL": "https://example.org/img.png",
+                "destination": "image",
+                "disposition": "reporting",
+                "type": "corp"
+            },
+            "type": "coep",
+            "url": "https://example.com/",
+            "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36"
+        }"#;
+
+        let report: BrowserReport = serde_json::from_str(json).unwrap();
+
+        assert_json_snapshot!(report, @r#"
+        {
+          "age": 11,
+          "url": "https://example.com/",
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+          "type": "coep",
+          "body": {
+            "type": "corp",
+            "blockedURL": "https://example.org/img.png",
+            "destination": "image",
+            "disposition": "reporting"
           }
         }
         "#);

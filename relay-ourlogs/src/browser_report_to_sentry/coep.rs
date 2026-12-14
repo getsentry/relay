@@ -1,0 +1,56 @@
+use relay_browser_reporting::Disposition;
+use relay_browser_reporting::coep::Body;
+use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
+
+use crate::browser_report_to_sentry::attributes::*;
+
+fn create_message(body: &Body) -> String {
+    let Body {
+        ty,
+        blocked_url,
+        destination,
+        disposition,
+    } = body;
+
+    let resource = match ty.as_str() {
+        "navigation" => "a frame",
+        "worker initialization" => "a worker",
+        _ => destination.as_deref().unwrap_or("a resource"),
+    };
+
+    match disposition {
+        Disposition::Enforce => format!("COEP blocked {resource} from '{blocked_url}'"),
+        Disposition::Reporting => format!(
+            "COEP would block {resource} from '{blocked_url}', but does not due to report only configuration"
+        ),
+    }
+}
+
+pub fn create_log_from_coep_body(body: Body, mut attributes: Attributes) -> OurLog {
+    let message = create_message(&body);
+
+    let Body {
+        ty,
+        blocked_url,
+        destination,
+        disposition,
+    } = body;
+
+    add_attribute!(
+        attributes,
+        BROWSER__REPORT__REPORT_ONLY,
+        disposition == Disposition::Reporting
+    );
+    add_string_attribute!(attributes, BROWSER__REPORT__COEP__TYPE, ty);
+    add_string_attribute!(attributes, BROWSER__REPORT__BLOCKED_URL, blocked_url);
+    if let Some(destination) = destination {
+        add_string_attribute!(attributes, BROWSER__REPORT__DESTINATION, destination);
+    }
+
+    OurLog {
+        body: message.into(),
+        level: OurLogLevel::Warn.into(),
+        attributes: attributes.into(),
+        ..Default::default()
+    }
+}

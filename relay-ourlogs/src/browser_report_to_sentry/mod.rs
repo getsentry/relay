@@ -22,6 +22,7 @@ macro_rules! add_string_attribute {
     }};
 }
 
+mod coep;
 mod coop;
 mod csp;
 mod integrity;
@@ -62,6 +63,8 @@ mod attributes {
         "browser.report.coop.initial_popup_url";
     pub const BROWSER__REPORT__COOP__OTHER_DOCUMENT_URL: &str =
         "browser.report.coop.other_document_url";
+    pub const BROWSER__REPORT__DESTINATION: &str = "browser.report.destination";
+    pub const BROWSER__REPORT__COEP__TYPE: &str = "browser.report.coep.type";
 }
 
 /// Extracts the domain or IP address from a server address string.
@@ -130,6 +133,7 @@ fn create_log_with_trace_id(
         }
         BrowserReportBody::CspViolation(body) => csp::create_log_from_csp_body(body, attributes),
         BrowserReportBody::Coop(body) => coop::create_log_from_coop_body(body, attributes),
+        BrowserReportBody::Coep(body) => coep::create_log_from_coep_body(body, attributes),
         BrowserReportBody::Unsupported => return None,
     };
 
@@ -747,6 +751,218 @@ mod tests {
             "code.line.number": {
               "type": "integer",
               "value": 10
+            },
+            "sentry.origin": {
+              "type": "string",
+              "value": "auto.http.browser_report"
+            },
+            "url.domain": {
+              "type": "string",
+              "value": "example.com"
+            },
+            "url.full": {
+              "type": "string",
+              "value": "https://example.com/"
+            },
+            "user_agent.original": {
+              "type": "string",
+              "value": "Mozilla/5.0"
+            }
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn test_coep_corp() {
+        let received_at = DateTime::parse_from_rfc3339("2026-10-06T12:00:05+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let report: BrowserReport = serde_json::from_str(
+            r#"{
+                "age": 0,
+                "type": "coep",
+                "url": "https://example.com/",
+                "user_agent": "Mozilla/5.0",
+                "body": {
+                    "blockedURL": "https://example.org/img.png",
+                    "destination": "image",
+                    "disposition": "reporting",
+                    "type": "corp"
+                }
+        }"#,
+        )
+        .unwrap();
+
+        let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
+        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+
+        assert_annotated_snapshot!(
+            &Annotated::new(log), @r#"
+        {
+          "timestamp": 1791288005.0,
+          "trace_id": "de4e189601a342c6bee991645300852e",
+          "level": "warn",
+          "body": "COEP would block image from 'https://example.org/img.png', but does not due to report only configuration",
+          "attributes": {
+            "browser.report.blocked_url": {
+              "type": "string",
+              "value": "https://example.org/img.png"
+            },
+            "browser.report.coep.type": {
+              "type": "string",
+              "value": "corp"
+            },
+            "browser.report.destination": {
+              "type": "string",
+              "value": "image"
+            },
+            "browser.report.report_only": {
+              "type": "boolean",
+              "value": true
+            },
+            "browser.report.type": {
+              "type": "string",
+              "value": "coep"
+            },
+            "sentry.origin": {
+              "type": "string",
+              "value": "auto.http.browser_report"
+            },
+            "url.domain": {
+              "type": "string",
+              "value": "example.com"
+            },
+            "url.full": {
+              "type": "string",
+              "value": "https://example.com/"
+            },
+            "user_agent.original": {
+              "type": "string",
+              "value": "Mozilla/5.0"
+            }
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn test_coep_navigation() {
+        let received_at = DateTime::parse_from_rfc3339("2026-10-06T12:00:05+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let report: BrowserReport = serde_json::from_str(
+            r#"{
+                "age": 0,
+                "type": "coep",
+                "url": "https://example.com/",
+                "user_agent": "Mozilla/5.0",
+                "body": {
+                    "blockedURL": "https://example.org/frame",
+                    "disposition": "reporting",
+                    "type": "navigation"
+                }
+        }"#,
+        )
+        .unwrap();
+
+        let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
+        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+
+        assert_annotated_snapshot!(
+            &Annotated::new(log), @r#"
+        {
+          "timestamp": 1791288005.0,
+          "trace_id": "de4e189601a342c6bee991645300852e",
+          "level": "warn",
+          "body": "COEP would block a frame from 'https://example.org/frame', but does not due to report only configuration",
+          "attributes": {
+            "browser.report.blocked_url": {
+              "type": "string",
+              "value": "https://example.org/frame"
+            },
+            "browser.report.coep.type": {
+              "type": "string",
+              "value": "navigation"
+            },
+            "browser.report.report_only": {
+              "type": "boolean",
+              "value": true
+            },
+            "browser.report.type": {
+              "type": "string",
+              "value": "coep"
+            },
+            "sentry.origin": {
+              "type": "string",
+              "value": "auto.http.browser_report"
+            },
+            "url.domain": {
+              "type": "string",
+              "value": "example.com"
+            },
+            "url.full": {
+              "type": "string",
+              "value": "https://example.com/"
+            },
+            "user_agent.original": {
+              "type": "string",
+              "value": "Mozilla/5.0"
+            }
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn test_coep_worker_initialization() {
+        let received_at = DateTime::parse_from_rfc3339("2026-10-06T12:00:05+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let report: BrowserReport = serde_json::from_str(
+            r#"{
+                "age": 0,
+                "type": "coep",
+                "url": "https://example.com/",
+                "user_agent": "Mozilla/5.0",
+                "body": {
+                    "blockedURL": "https://example.com/worker.js",
+                    "disposition": "enforce",
+                    "type": "worker initialization"
+                }
+        }"#,
+        )
+        .unwrap();
+
+        let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
+        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+
+        assert_annotated_snapshot!(
+            &Annotated::new(log), @r#"
+        {
+          "timestamp": 1791288005.0,
+          "trace_id": "de4e189601a342c6bee991645300852e",
+          "level": "warn",
+          "body": "COEP blocked a worker from 'https://example.com/worker.js'",
+          "attributes": {
+            "browser.report.blocked_url": {
+              "type": "string",
+              "value": "https://example.com/worker.js"
+            },
+            "browser.report.coep.type": {
+              "type": "string",
+              "value": "worker initialization"
+            },
+            "browser.report.report_only": {
+              "type": "boolean",
+              "value": false
+            },
+            "browser.report.type": {
+              "type": "string",
+              "value": "coep"
             },
             "sentry.origin": {
               "type": "string",
