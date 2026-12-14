@@ -176,7 +176,8 @@ pub struct Options {
     #[serde(
         rename = "relay.otel-metrics.max-histogram-buckets",
         deserialize_with = "default_on_error",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default = "default_max_histogram_buckets"
     )]
     pub otel_metrics_max_histogram_buckets: Option<usize>,
 
