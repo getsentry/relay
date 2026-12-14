@@ -108,25 +108,10 @@ pub(crate) fn extract_span_tags_from_event(
         return;
     }
 
-    let mut shared = extract_shared_tags(event, max_tag_value_size);
+    let shared = extract_shared_tags(event, max_tag_value_size, SpanTarget::Embedded);
     let start_type = (shared.mobile.as_str() == Some("true"))
         .then(|| get_event_start_type(event))
         .flatten();
-    if let Some(user) = event.user.value() {
-        // We scrub the user before deriving tags so user-specific rules apply to every copy.
-        // Embedded span tags used to be scrubbed in place. Preserve their `_meta` even
-        // when scrubbing removed the value, such as the user's IP address.
-        // Keep this out of `extract_shared_tags` so the segment synthesized later still
-        // omits removed fields entirely.
-        for (tag, source) in [
-            (&mut shared.user_email, user.email.meta()),
-            (&mut shared.user_username, user.username.meta()),
-            (&mut shared.user_id, user.id.meta()),
-            (&mut shared.user_ip, user.ip_address.meta()),
-        ] {
-            inherit_redactions(tag, source);
-        }
-    }
     if let Some(spans) = event.spans.value_mut() {
         extract_tags_for_spans(
             spans,
@@ -147,7 +132,7 @@ pub fn extract_span_tags(
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
 ) {
-    let shared = extract_shared_tags(event, max_tag_value_size);
+    let shared = extract_shared_tags(event, max_tag_value_size, SpanTarget::Segment);
     let start_type = (shared.mobile.as_str() == Some("true"))
         .then(|| get_event_start_type(event))
         .flatten();
@@ -361,30 +346,15 @@ impl SharedTags {
     }
 }
 
-/// Copy redaction remarks without propagating original values or validation errors.
-fn inherit_redactions(tag: &mut Annotated<String>, source: &Meta) {
-    let mut remarks = source.iter_remarks().peekable();
-    if remarks.peek().is_none() {
-        return;
-    }
-    let kept = tag.as_str().map(str::len);
-    for remark in remarks {
-        let mut remark = remark.clone();
-        // Truncation or suppression can invalidate the range on the copied text.
-        if let (Some(len), Some((_, end))) = (kept, remark.range)
-            && end > len
-        {
-            remark.range = None;
-        }
-        tag.meta_mut().add_remark(remark);
-    }
-    tag.meta_mut().set_original_length(source.original_length());
+enum SpanTarget {
+    Embedded,
+    Segment,
 }
 
 /// Extracts tags shared by every span.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
-fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
+fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTarget) -> SharedTags {
     let mut tags = SharedTags::default();
 
     if let Some(release) = event.release.as_str() {
@@ -392,23 +362,27 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     }
 
     if let Some(user) = event.user.value() {
-        let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
         if let Some(tag) = get_event_user_tag(user) {
             tags.user = truncate_string(tag, max_tag_value_size);
         }
-        if let Some(user_id) = user.id.value() {
-            tags.user_id = truncate_string(user_id.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_ip) = user_ip {
-            tags.user_ip = truncate_string(user_ip.to_owned(), max_tag_value_size);
-        }
-        if let Some(user_username) = user.username.value() {
-            tags.user_username =
-                truncate_string(user_username.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_email) = user.email.value() {
-            tags.user_email = truncate_string(user_email.clone(), max_tag_value_size);
-        }
+
+        // Embedded spans are scrubbed after tag extraction. Keep the user's redactions
+        // so we don't hash the same text twice. The segment omits removed fields entirely.
+        let user_tag = |value: Option<&str>, source: &Meta| {
+            let Annotated(value, meta) = value
+                .map(|s| truncate_string(s.to_owned(), max_tag_value_size))
+                .unwrap_or_default();
+            let meta = match target {
+                SpanTarget::Embedded => meta.with_redactions_from(source, value.as_deref()),
+                SpanTarget::Segment => meta,
+            };
+            Annotated(value, meta)
+        };
+        let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
+        tags.user_id = user_tag(user.id.as_str(), user.id.meta());
+        tags.user_ip = user_tag(user_ip, user.ip_address.meta());
+        tags.user_username = user_tag(user.username.as_str(), user.username.meta());
+        tags.user_email = user_tag(user.email.as_str(), user.email.meta());
 
         if let Some(geo) = user.geo.value() {
             if let Some(city) = geo.city.value() {
