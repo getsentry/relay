@@ -217,35 +217,45 @@ def test_logentry_formatted_data_scrubbing_settings(
         assert non_destructive.additional_checks(formatted_value)
 
 
-def test_ip_hash_uses_final_identity(mini_sentry, relay):
+def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
+    ingress = relay(mini_sentry)
     ip = "1.0.0.1"
-    project = mini_sentry.add_basic_project_config(42)
-    config = project["config"]
+
+    def send(project_id, address, **identity):
+        ingress.send_event(project_id, {"user": {"ip_address": address, **identity}})
+        return mini_sentry.get_captured_envelope().get_event().get("user") or {}
+
+    # Replacing or masking an IP must never identify the user.
+    for project_id, rule, scrub_ip in (
+        (42, "@ip", True),
+        (43, "@ip", False),
+        (44, "@ip:mask", True),
+        (45, "@ip:mask", False),
+    ):
+        config = mini_sentry.add_basic_project_config(project_id)["config"]
+        config["piiConfig"]["applications"]["$user.ip_address"] = [rule]
+        config.setdefault("datascrubbingSettings", {})["scrubIpAddresses"] = scrub_ip
+        user = send(project_id, "{{auto}}")
+        assert user.get("ip_address") is None, (rule, scrub_ip)
+        assert user.get("id") is None, (rule, scrub_ip)
+
+    # A username scrubbed by legacy rules still blocks the IP hash fallback.
+    config = mini_sentry.add_basic_project_config(46)["config"]
     config["piiConfig"]["applications"]["$user.ip_address"] = ["@ip:hash"]
-    # The legacy pass replaces the username. It is still a competing identifier.
     config.setdefault("datascrubbingSettings", {}).update(
         {"scrubData": True, "scrubDefaults": False, "sensitiveFields": ["username"]}
     )
-    ingress = relay(mini_sentry)
-    ingress.send_event(42, {"user": {"ip_address": ip, "username": "original"}})
-    user = mini_sentry.get_captured_envelope().get_event()["user"]
+    user = send(46, ip, username="original")
     assert user["username"] == "[Filtered]"
     assert user.get("ip_address") != ip
     assert user.get("id") is None
 
-
-def test_ip_hash_respects_user_id_removal(mini_sentry, relay):
-    ip = "1.0.0.1"
-    project = mini_sentry.add_basic_project_config(42)
-    project["config"]["piiConfig"]["applications"].update(
+    # Removing user.id must suppress both a fallback hash and an SDK ID.
+    config = mini_sentry.add_basic_project_config(47)["config"]
+    config["piiConfig"]["applications"].update(
         {"$user.ip_address": ["@ip:hash"], "$user.id": ["@anything:remove"]}
     )
-    ingress = relay(mini_sentry)
-    for identity in (
-        {},  # The ID removal rule also applies to the fallback hash.
-        {"id": "sdk-id"},  # Removing an SDK ID blocks backfill from the IP hash.
-    ):
-        ingress.send_event(42, {"user": {"ip_address": ip, **identity}})
-        user = mini_sentry.get_captured_envelope().get_event().get("user") or {}
-        assert user.get("id") is None
-        assert user.get("ip_address") != ip
+    for identity in ({}, {"id": "sdk-id"}):
+        user = send(47, ip, **identity)
+        assert user.get("id") is None, identity
+        assert user.get("ip_address") != ip, identity

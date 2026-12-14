@@ -968,7 +968,7 @@ def get_profile_payload(transaction):
     }
 
 
-def test_transaction_sampling_before_user_pii(mini_sentry, relay):
+def test_transaction_sampling_matches_user_email_before_scrubbing(mini_sentry, relay):
     project = mini_sentry.add_basic_project_config(42)
     project["config"]["piiConfig"]["applications"]["$user.email"] = ["@anything:remove"]
     rules = add_sampling_config(project, sample_rate=0, rule_type="transaction")
