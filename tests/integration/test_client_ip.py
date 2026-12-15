@@ -24,6 +24,7 @@ CITY_DB = {
 NUMBER = "client.as.number"
 ORG = "client.as.organization"
 ASN_TYPES = {NUMBER: "integer", ORG: "string"}
+STANDALONE_SPAN_ID = "eeeeeeeeeeeeeeee"
 IP = "1.0.0.1"
 IP_HASH = hmac.digest(b"", IP.encode(), "sha1").hex().upper()
 ASN_FEATURE = "projects:relay-client-asn-lookup"
@@ -70,7 +71,7 @@ def standalone_span(project, ip, supplied, *, user_ip=None, infer_ip=None):
     return envelope_with_spans(
         {
             "trace_id": trace_id,
-            "span_id": "eeeeeeeeeeeeeeee",
+            "span_id": STANDALONE_SPAN_ID,
             "is_segment": True,
             "name": "request",
             "status": "ok",
@@ -152,29 +153,81 @@ def test_client_ip_precedence_and_scrubbing(
             assert event["user"]["geo"]["city"] == city
             assert dict(event["tags"])[NUMBER] == asn
 
+    @dataclass(frozen=True, kw_only=True)
+    class SpanCase:
+        id: str
+        client_address: str | None
+        user_ip: str | None
+        infer_ip: str
+        expected_address: str | None
+        expected_city: str | None
+        expected_asn: int | None
+
+    span_cases = (
+        SpanCase(
+            id="infer-from-forwarded-ip",
+            client_address=None,
+            user_ip=None,
+            infer_ip="auto",
+            expected_address=client_ip,
+            expected_city="Linköping",
+            expected_asn=29518,
+        ),
+        SpanCase(
+            id="skip-inference",
+            client_address=None,
+            user_ip=None,
+            infer_ip="never",
+            expected_address=None,
+            expected_city=None,
+            expected_asn=None,
+        ),
+        SpanCase(
+            id="look-up-user-ip-without-backfill",
+            client_address=None,
+            user_ip=server_ip,
+            infer_ip="never",
+            expected_address=None,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+        SpanCase(
+            id="client-address-wins-over-forwarded-ip",
+            client_address=server_ip,
+            user_ip=None,
+            infer_ip="auto",
+            expected_address=server_ip,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+        SpanCase(
+            id="client-address-wins-over-user-ip",
+            client_address=server_ip,
+            user_ip=client_ip,
+            infer_ip="never",
+            expected_address=server_ip,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+    )
+
     def check_span_ip_precedence(ingress):
-        for (
-            client_address,
-            user_ip,
-            infer_ip,
-            expected_address,
-            expected_city,
-            expected_asn,
-        ) in [
-            (None, None, "auto", client_ip, "Linköping", 29518),  # Use forwarded IP.
-            (None, None, "never", None, None, None),  # Skip inference.
-            (None, server_ip, "never", None, "Milton", 209),  # Lookup only.
-            (server_ip, None, "auto", server_ip, "Milton", 209),  # Ignore XFF.
-            (server_ip, client_ip, "never", server_ip, "Milton", 209),  # Client wins.
-        ]:
+        for case in span_cases:
             envelope = standalone_span(
-                project, client_address, {}, user_ip=user_ip, infer_ip=infer_ip
+                project,
+                case.client_address,
+                {},
+                user_ip=case.user_ip,
+                infer_ip=case.infer_ip,
             )
             ingress.send_envelope(42, envelope, headers=headers)
             attrs = spans.get_span()["attributes"]
-            assert attrs.get("client.address", {}).get("value") == expected_address
-            assert attrs.get(NUMBER, {}).get("value") == expected_asn
-            assert attrs.get("user.geo.city", {}).get("value") == expected_city
+            address = attrs.get("client.address", {}).get("value")
+            assert address == case.expected_address, case.id
+            assert attrs.get(NUMBER, {}).get("value") == case.expected_asn, case.id
+            assert (
+                attrs.get("user.geo.city", {}).get("value") == case.expected_city
+            ), case.id
 
     def check_span_enrichment_skips_scrubbed_client_address():
         scrubbed = mini_sentry.add_full_project_config(43)
@@ -663,6 +716,13 @@ def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
 
 
 def test_remote_addr_identity_and_lookup(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class IdentityCase:
+        id: str
+        supplied: dict
+        expected_city: str
+        expected_identity: dict[str, str]
+
     # Both fixture databases cover this address. Use a different transport IP so
     # a lookup against the envelope cannot accidentally satisfy the assertions.
     ip = "89.160.20.112"
@@ -682,51 +742,59 @@ def test_remote_addr_identity_and_lookup(mini_sentry, relay):
     ingress = relay(upstream, options=options)
     hashed = hmac.digest(b"", ip.encode(), "sha1").hex().upper()
 
-    def check(event, expected_city, expected_identity):
-        user = event["user"]
-        assert user["geo"]["city"] == expected_city
-        assert dict(event["tags"])[NUMBER] == "29518"
-        assert (event["request"].get("env") or {}).get("REMOTE_ADDR") is None
-        assert user.get("ip_address") != ip
-        assert {k: user.get(k) for k in expected_identity} == expected_identity
-
-    for fields, expected_city, expected_identity in [
-        ({}, "Linköping", {"id": None}),  # A City hit creates the missing user.
-        (
-            {"user": {}},
-            "Linköping",
-            {"id": None},
-        ),  # An existing empty user receives the city.
-        (
-            {"user": {"geo": {"city": "SDK city"}}},
-            "SDK city",
-            {"id": None},
-        ),  # Preserve the SDK city while deriving ASN from REMOTE_ADDR.
-        (
-            {"user": {"ip_address": ip}},
-            "Linköping",
-            {"id": hashed},
-        ),  # The explicit IP supplies the hash.
-        (
-            {"user": {"ip_address": ip, "id": "sdk-id"}},
-            "Linköping",
-            {"id": "sdk-id"},
-        ),  # SDK ID wins.
-        (
-            {"user": {"ip_address": ip, "email": "client@example.org"}},
-            "Linköping",
-            {"id": None, "email": "client@example.org"},
-        ),  # Email takes priority.
-        (
-            {"user": {"ip_address": ip, "username": "sdk-user"}},
-            "Linköping",
-            {"id": None, "username": "sdk-user"},
-        ),  # Username takes priority.
-    ]:
-        event = {"request": {"env": {"REMOTE_ADDR": ip}}, **fields}
+    cases = (
+        IdentityCase(
+            id="city-creates-missing-user",
+            supplied={},
+            expected_city="Linköping",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="city-fills-empty-user",
+            supplied={"user": {}},
+            expected_city="Linköping",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="preserve-sdk-city-and-derive-asn-from-request",
+            supplied={"user": {"geo": {"city": "SDK city"}}},
+            expected_city="SDK city",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="explicit-user-ip-supplies-hash",
+            supplied={"user": {"ip_address": ip}},
+            expected_city="Linköping",
+            expected_identity={"id": hashed},
+        ),
+        IdentityCase(
+            id="sdk-id-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "id": "sdk-id"}},
+            expected_city="Linköping",
+            expected_identity={"id": "sdk-id"},
+        ),
+        IdentityCase(
+            id="email-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "email": "client@example.org"}},
+            expected_city="Linköping",
+            expected_identity={"email": "client@example.org"},
+        ),
+        IdentityCase(
+            id="username-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "username": "sdk-user"}},
+            expected_city="Linköping",
+            expected_identity={"username": "sdk-user"},
+        ),
+    )
+    for case in cases:
+        event = {"request": {"env": {"REMOTE_ADDR": ip}}, **case.supplied}
         ingress.send_event(42, event, headers={"X-Forwarded-For": IP})
-        check(
-            mini_sentry.get_captured_envelope().get_event(),
-            expected_city,
-            expected_identity,
-        )
+        payload = mini_sentry.get_captured_envelope().get_event()
+        user = payload["user"]
+        assert user["geo"]["city"] == case.expected_city, case.id
+        assert dict(payload["tags"])[NUMBER] == "29518", case.id
+        env = payload["request"].get("env") or {}
+        assert env.get("REMOTE_ADDR") is None, case.id
+        assert user.get("ip_address") is None, case.id
+        for key in ("id", "email", "username"):
+            assert user.get(key) == case.expected_identity.get(key), (case.id, key)
