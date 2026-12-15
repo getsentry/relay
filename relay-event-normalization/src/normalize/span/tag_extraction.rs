@@ -17,7 +17,7 @@ use relay_event_schema::protocol::{
     OsContext, ProfileContext, ReplayContext, RuntimeContext, SentryTags, Span, Timestamp,
     TraceContext,
 };
-use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Value};
+use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Remark, RemarkType, Value};
 use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
@@ -369,14 +369,14 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTar
         // Embedded spans are scrubbed after tag extraction. Keep the user's redactions
         // so we don't hash the same text twice. The segment omits removed fields entirely.
         let user_tag = |value: Option<&str>, source: &Meta| {
-            let Annotated(value, meta) = value
-                .map(|s| truncate_string(s.to_owned(), max_tag_value_size))
-                .unwrap_or_default();
-            let meta = match target {
-                SpanTarget::Embedded => meta.with_redactions_from(source, value.as_deref()),
-                SpanTarget::Segment => meta,
+            let source = match target {
+                SpanTarget::Embedded => source,
+                SpanTarget::Segment => &Meta::default(),
             };
-            Annotated(value, meta)
+            match value {
+                Some(s) => truncate_tag(s.to_owned(), max_tag_value_size, source),
+                None => Annotated(None, source.redactions()),
+            }
         };
         let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
         tags.user_id = user_tag(user.id.nonempty_value().map(AsRef::as_ref), user.id.meta());
@@ -1396,32 +1396,41 @@ fn timestamp_by_op(spans: &[Annotated<Span>], op: &str) -> Option<Timestamp> {
         .and_then(|span| span.timestamp.value().copied())
 }
 
-/// Trims the given string with the given maximum bytes. Splitting only happens
-/// on char boundaries.
-///
-/// If the string is short, it remains unchanged. If it's long, this method
-/// truncates it to the maximum allowed size and sets the last character to
-/// `*`.
-fn truncate_string(mut string: String, max_bytes: usize) -> Annotated<String> {
+/// Truncate to a UTF-8 boundary, reserving one byte for the trailing `*`.
+fn truncate_string(string: String, max_bytes: usize) -> Annotated<String> {
+    truncate_tag(string, max_bytes, &Meta::default())
+}
+
+fn truncate_tag(mut string: String, max_bytes: usize, source: &Meta) -> Annotated<String> {
     if string.len() <= max_bytes {
-        return string.into();
+        return Annotated(Some(string), source.redactions());
     }
 
     let mut meta = Meta::default();
     meta.set_original_length(Some(bytecount::num_chars(string.as_bytes())));
-
-    if max_bytes == 0 {
-        return Annotated(Some(String::new()), meta);
-    }
-
-    let mut cutoff = max_bytes - 1; // Leave space for `*`
-
-    while cutoff > 0 && !string.is_char_boundary(cutoff) {
-        cutoff -= 1;
-    }
-
+    let cutoff = string.floor_char_boundary(max_bytes.saturating_sub(1));
     string.truncate(cutoff);
-    string.push('*');
+
+    // A remark without a range won't protect the remaining bytes from another PII pass.
+    for mut remark in source.iter_remarks().cloned() {
+        if let Some((start, end)) = remark.range
+            && end > cutoff
+        {
+            remark.range = (start < cutoff).then_some((start, cutoff));
+        }
+        meta.add_remark(remark);
+    }
+
+    if max_bytes > 0 {
+        string.push('*');
+        if source.iter_remarks().next().is_some() {
+            meta.add_remark(Remark::with_range(
+                RemarkType::Substituted,
+                "!limit",
+                (cutoff, string.len()),
+            ));
+        }
+    }
     Annotated(Some(string), meta)
 }
 
@@ -1635,6 +1644,7 @@ fn get_event_start_type(event: &Event) -> Option<&'static str> {
 mod tests {
     use insta::assert_debug_snapshot;
     use relay_event_schema::protocol::{Request, SpanData};
+    use relay_pii::{PiiConfig, ProjectPiiProcessor};
     use relay_protocol::{Getter, get_value};
 
     use super::*;
@@ -3091,6 +3101,32 @@ LIMIT 1
             get_value!(span.sentry_tags.replay_id!),
             "ff62a8b040f340bda5d830223def1d81",
         );
+    }
+
+    #[test]
+    fn test_truncated_user_id_is_not_hashed_twice() {
+        let config: PiiConfig = serde_json::from_str(
+            r#"{"applications":{"$user.id || $span.sentry_tags.'user.id'":["@anything:hash"]}}"#,
+        )
+        .unwrap();
+        let rules = ProjectPiiProcessor::new(Some(&config), None);
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"type":"transaction","user":{"id":"alice"},"spans":[{"op":"db"}]}"#,
+        )
+        .unwrap();
+        let tx = event.value_mut().as_mut().unwrap();
+        rules
+            .scrub_event_user(tx.user.value_mut().as_mut().unwrap())
+            .unwrap();
+        extract_span_tags_from_event(tx, 16, &[]);
+        rules.scrub_remaining_event(&mut event).unwrap();
+
+        let hash = get_value!(event.user.id!).as_str();
+        let tag = &get_value!(event.spans[0].sentry_tags!).user_id;
+        assert_eq!(tag.value().unwrap(), &format!("{hash:.15}*"));
+        assert_eq!(tag.meta().original_length(), Some(hash.len()));
+        // The truncation marker is not part of the hash.
+        assert!(!tag.meta().is_fully_pseudonymized(tag.as_str().unwrap()));
     }
 
     #[test]
