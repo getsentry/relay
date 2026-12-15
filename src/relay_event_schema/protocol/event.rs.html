@@ -1117,7 +1117,7 @@
 <a href=#1117 id=1117 data-nosnippet>1117</a>            release: Annotated::new(LenientString(<span class="string">"1.1.1"</span>.to_owned())),
 <a href=#1118 id=1118 data-nosnippet>1118</a>            environment: Annotated::new(<span class="string">"prod"</span>.to_owned()),
 <a href=#1119 id=1119 data-nosnippet>1119</a>            user: Annotated::new(User {
-<a href=#1120 id=1120 data-nosnippet>1120</a>                ip_address: Annotated::new(IpAddr(<span class="string">"127.0.0.1"</span>.to_owned())),
+<a href=#1120 id=1120 data-nosnippet>1120</a>                ip_address: Annotated::new(IpAddr::parse(<span class="string">"127.0.0.1"</span>).unwrap()),
 <a href=#1121 id=1121 data-nosnippet>1121</a>                id: Annotated::new(LenientString(<span class="string">"user-id"</span>.into())),
 <a href=#1122 id=1122 data-nosnippet>1122</a>                segment: Annotated::new(<span class="string">"user-seg"</span>.into()),
 <a href=#1123 id=1123 data-nosnippet>1123</a>                ..Default::default()
