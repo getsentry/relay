@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use relay_cogs::{AppFeature, FeatureWeights};
-use relay_event_normalization::GeoIpLookup;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::protocol::{Event, Metrics};
 use relay_protocol::Annotated;
 use relay_quotas::RateLimits;
@@ -66,15 +66,21 @@ impl OutcomeError for Error {
 /// It processes all kinds of error events, user feedback, crashes, ...
 pub struct ErrorsProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: GeoIpLookup,
+    city_lookup: Option<CityLookup>,
+    _asn_lookup: Option<AsnLookup>,
 }
 
 impl ErrorsProcessor {
     /// Creates a new [`Self`].
-    pub fn new(limiter: Arc<QuotaRateLimiter>, geoip_lookup: GeoIpLookup) -> Self {
+    pub fn new(
+        limiter: Arc<QuotaRateLimiter>,
+        city_lookup: Option<CityLookup>,
+        asn_lookup: Option<AsnLookup>,
+    ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
+            _asn_lookup: asn_lookup,
         }
     }
 }
@@ -131,7 +137,7 @@ impl processing::Processor for ErrorsProcessor {
         process::process(&mut error, ctx)?;
 
         process::finalize(&mut error, ctx)?;
-        process::normalize(&mut error, &self.geoip_lookup, ctx)?;
+        process::normalize(&mut error, self.city_lookup.as_ref(), ctx)?;
 
         filter::filter(&error, ctx).reject(&error)?;
 

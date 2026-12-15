@@ -5,8 +5,8 @@
 //!
 //!  - Gauges and cumulative non-monotonic sums become a `gauge`.
 //!  - Monotonic delta sums become a `counter`.
-//!  - Delta histograms and exponential histograms become a `histogram` with the non-empty
-//!    buckets as arrays, downscaled to at most [`MAX_STORED_BUCKETS`] buckets. The
+//!  - Delta histograms and exponential histograms become a `histogram` with a [`HistogramValue`],
+//!    which holds the non-empty buckets downscaled to at most `max_stored_buckets` buckets. The
 //!    [`HistogramKind`], the exponential scale and the merge shift describe how the stored buckets
 //!    relate to the original ones.
 //!
@@ -23,31 +23,19 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use relay_base_schema::metrics::{DurationUnit, FractionUnit, InformationUnit, MetricUnit};
 use relay_conventions::attributes::{SENTRY__ORIGIN, SENTRY__PLATFORM};
 use relay_event_schema::protocol::{
-    Attributes, MetricType, SpanId, Timestamp, TraceId, TraceMetric,
+    Attributes, HistogramValue, MetricType, SpanId, Timestamp, TraceId, TraceMetric,
 };
-use relay_protocol::{Annotated, Value};
+use relay_protocol::{Annotated, IntoValue, Value};
 
 use crate::utils::nanos_to_utc;
 use crate::{otel_resource_to_platform, otel_scope_into_attributes, otel_value_to_attribute};
 
 const POINT_ID: &str = "sentry._internal.point_id";
 const START_TIMESTAMP_NANOS: &str = "sentry._internal.start_timestamp_nanos";
-const BUCKET_LOWERS: &str = "sentry._internal.bucket_lowers";
-const BUCKET_UPPERS: &str = "sentry._internal.bucket_uppers";
-const BUCKET_COUNTS: &str = "sentry._internal.bucket_counts";
-const HISTOGRAM_COUNT: &str = "sentry._internal.histogram_count";
-const HISTOGRAM_MIN: &str = "sentry._internal.histogram_min";
-const HISTOGRAM_MAX: &str = "sentry._internal.histogram_max";
-const HISTOGRAM_KIND: &str = "sentry._internal.histogram_kind";
-const HISTOGRAM_SCALE: &str = "sentry._internal.histogram_scale";
-const HISTOGRAM_MERGE_SHIFT: &str = "sentry._internal.histogram_merge_shift";
 
 /// The maximum amount of buckets of a histogram data point, or of each side of an exponential
 /// histogram data point, larger data points are rejected.
 const MAX_HISTOGRAM_BUCKETS: usize = 160;
-
-/// The maximum amount of non-empty buckets stored for a histogram data point.
-const MAX_STORED_BUCKETS: usize = 32;
 
 /// The range of exponential histogram scales supported by OpenTelemetry SDKs.
 const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
@@ -97,11 +85,14 @@ impl std::iter::Sum for Dropped {
 /// to limit the expanded size of a metric without materializing all of its trace metrics. The
 /// conversion stops at the first error returned by `sink`.
 ///
+/// Histograms are downscaled to at most `max_stored_buckets` non-empty buckets.
+///
 /// Returns the amount of data points and exemplars which could not be converted.
 pub fn otel_to_sentry_trace_metrics<E>(
     otel_metric: OtelMetric,
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
+    max_stored_buckets: usize,
     sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
 ) -> Result<Dropped, E> {
     let OtelMetric {
@@ -123,6 +114,7 @@ pub fn otel_to_sentry_trace_metrics<E>(
         name,
         unit: otel_unit_to_sentry_unit(&unit),
         attributes,
+        max_stored_buckets,
     };
 
     let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
@@ -235,6 +227,8 @@ struct Metric {
     name: String,
     unit: MetricUnit,
     attributes: Attributes,
+    /// The maximum amount of non-empty buckets stored for a histogram data point.
+    max_stored_buckets: usize,
 }
 
 /// Information shared by all trace metrics created from the same data point.
@@ -273,7 +267,7 @@ impl<'a> Point<'a> {
         }
     }
 
-    fn trace_metric(&self, ty: MetricType, value: f64, attributes: Attributes) -> TraceMetric {
+    fn trace_metric(&self, ty: MetricType, value: Value, attributes: Attributes) -> TraceMetric {
         TraceMetric {
             timestamp: Annotated::new(Timestamp(self.timestamp)),
             trace_id: Annotated::new(self.trace_id),
@@ -281,7 +275,7 @@ impl<'a> Point<'a> {
             name: Annotated::new(self.metric.name.clone()),
             ty: Annotated::new(ty),
             unit: Annotated::new(self.metric.unit),
-            value: Annotated::new(Value::F64(value)),
+            value: Annotated::new(value),
             attributes: Annotated::new(attributes),
             other: Default::default(),
         }
@@ -322,7 +316,7 @@ impl<'a> Point<'a> {
         let mut attributes = self.attributes.clone();
         otel_attributes_into(&mut attributes, filtered_attributes);
 
-        let mut metric = self.trace_metric(MetricType::Exemplar, value, attributes);
+        let mut metric = self.trace_metric(MetricType::Exemplar, Value::F64(value), attributes);
         if let Some(timestamp) = nanos_to_utc(time_unix_nano) {
             metric.timestamp = Annotated::new(Timestamp(timestamp));
         }
@@ -362,7 +356,7 @@ fn number_point<E>(
     }
 
     let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
-    sink(point.trace_metric(ty, value, point.attributes.clone()))?;
+    sink(point.trace_metric(ty, Value::F64(value), point.attributes.clone()))?;
     point.exemplars(exemplars, sink)
 }
 
@@ -456,7 +450,12 @@ fn histogram_point<E>(
         },
         exemplars,
     };
-    let buckets = histogram_buckets(histogram.aggregates, &bucket_counts, &explicit_bounds);
+    let buckets = histogram_buckets(
+        histogram.aggregates,
+        &bucket_counts,
+        &explicit_bounds,
+        metric.max_stored_buckets,
+    );
     histogram.convert(metric, buckets, sink)
 }
 
@@ -501,6 +500,7 @@ fn exponential_histogram_point<E>(
         (zero_count, zero_threshold),
         positive.unwrap_or_default(),
         negative.unwrap_or_default(),
+        metric.max_stored_buckets,
     );
     histogram.convert(metric, buckets, sink)
 }
@@ -556,39 +556,38 @@ impl Histogram {
             }
         };
 
-        let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
-
-        let mut attributes = point.attributes.clone();
-        attributes.insert(HISTOGRAM_COUNT, i64::try_from(count).unwrap_or(i64::MAX));
-        // The outer buckets are clamped to the minimum and maximum, so their bounds are the
-        // minimum and maximum, or the finite bounds of the buckets without them.
-        if let Some(first) = buckets.first() {
-            attributes.insert(HISTOGRAM_MIN, first.lower);
-        }
-        if let Some(last) = buckets.last() {
-            attributes.insert(HISTOGRAM_MAX, last.upper);
-        }
-        attributes.insert(HISTOGRAM_KIND, kind.as_str());
-        if let HistogramKind::Exponential { scale } = kind {
-            attributes.insert(HISTOGRAM_SCALE, scale);
-        }
-        attributes.insert(HISTOGRAM_MERGE_SHIFT, i64::from(shift));
-
         // Without a sum, the sum is approximated from the bucket midpoints.
-        let value = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum());
-        if !value.is_finite() {
+        let sum = sum.unwrap_or_else(|| buckets.iter().map(|b| b.count as f64 * b.mid()).sum());
+        if !sum.is_finite() {
             return Ok(dropped);
         }
 
-        let counts: Vec<_> = buckets
-            .iter()
-            .map(|b| i64::try_from(b.count).unwrap_or(i64::MAX))
-            .collect();
-        attributes.insert(BUCKET_COUNTS, counts);
-        let lowers: Vec<_> = buckets.iter().map(|b| b.lower).collect();
-        attributes.insert(BUCKET_LOWERS, lowers);
-        let uppers: Vec<_> = buckets.iter().map(|b| b.upper).collect();
-        attributes.insert(BUCKET_UPPERS, uppers);
+        // The outer buckets are clamped to the minimum and maximum, so their bounds are the
+        // minimum and maximum, or the finite bounds of the buckets without them.
+        let value = HistogramValue {
+            sum: Annotated::new(sum),
+            count: Annotated::new(count),
+            min: buckets.first().map(|b| b.lower).into(),
+            max: buckets.last().map(|b| b.upper).into(),
+            kind: Annotated::new(kind.as_str().to_owned()),
+            scale: match kind {
+                HistogramKind::Exponential { scale } => Annotated::new(scale),
+                HistogramKind::Explicit => Annotated::empty(),
+            },
+            merge_shift: Annotated::new(u64::from(shift)),
+            bucket_lowers: Annotated::new(buckets.iter().map(|b| b.lower.into()).collect()),
+            bucket_uppers: Annotated::new(buckets.iter().map(|b| b.upper.into()).collect()),
+            bucket_counts: Annotated::new(buckets.iter().map(|b| b.count.into()).collect()),
+            other: Default::default(),
+        };
+
+        let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
+        let attributes = point.attributes.clone();
+        // Leave out unset fields (e.g. explicit histogram scale) instead of writing `null`.
+        let mut value = value.into_value();
+        if let Value::Object(fields) = &mut value {
+            fields.retain(|_, field| field.value().is_some());
+        }
 
         sink(point.trace_metric(MetricType::Histogram, value, attributes))?;
         point.exemplars(exemplars, sink)
@@ -673,6 +672,7 @@ fn histogram_buckets(
     aggregates: Aggregates,
     counts: &[u64],
     bounds: &[f64],
+    max_buckets: usize,
 ) -> Result<Buckets, Invalid> {
     let Aggregates {
         count,
@@ -743,7 +743,7 @@ fn histogram_buckets(
         }
     }
 
-    let shift = downscale_shift(&[&buckets], 0);
+    let shift = downscale_shift(&[&buckets], 0, max_buckets);
     let mut buckets: Vec<_> = downscale(&buckets, shift).collect();
     clamp(&mut buckets, aggregates);
 
@@ -761,6 +761,7 @@ fn exponential_buckets(
     (zero_count, zero_threshold): (u64, f64),
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
+    max_buckets: usize,
 ) -> Result<Buckets, Invalid> {
     if !zero_threshold.is_finite() || !EXPONENTIAL_SCALES.contains(&scale) {
         return Err(Invalid::Buckets);
@@ -769,7 +770,11 @@ fn exponential_buckets(
     let negative = exponential_side(scale, negative).ok_or(Invalid::Buckets)?;
     let positive = exponential_side(scale, positive).ok_or(Invalid::Buckets)?;
     // Both sides share the scale, the zero bucket can not be merged.
-    let shift = downscale_shift(&[&negative, &positive], usize::from(zero_count > 0));
+    let shift = downscale_shift(
+        &[&negative, &positive],
+        usize::from(zero_count > 0),
+        max_buckets,
+    );
 
     let mut buckets: Vec<_> = downscale(&negative, shift)
         .rev()
@@ -834,12 +839,12 @@ fn exponential_side(
     Some(buckets)
 }
 
-/// Returns the smallest shift which downscales all sides to at most [`MAX_STORED_BUCKETS`] in
+/// Returns the smallest shift which downscales all sides to at most `max_buckets` in
 /// total, including `reserved` buckets which are not downscaled.
-fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize) -> u32 {
+fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize, max_buckets: usize) -> u32 {
     let count = |shift| -> usize { sides.iter().map(|s| downscale(s, shift).count()).sum() };
     (0..i64::BITS)
-        .find(|&shift| reserved + count(shift) <= MAX_STORED_BUCKETS)
+        .find(|&shift| reserved + count(shift) <= max_buckets)
         .unwrap_or(i64::BITS - 1)
 }
 
@@ -877,10 +882,12 @@ fn otel_attributes_into(attributes: &mut Attributes, otel_attributes: Vec<KeyVal
 #[cfg(test)]
 mod tests {
     use opentelemetry_proto::tonic::metrics::v1::{Gauge, Histogram as OtelHistogram};
-    use relay_event_schema::protocol::AttributeValue;
-    use relay_protocol::{SerializableAnnotated, get_value};
+    use relay_protocol::{Array, FromValue, SerializableAnnotated, get_value};
 
     use super::*;
+
+    /// The maximum amount of stored histogram buckets used by the tests, the global config default.
+    const MAX_STORED_BUCKETS: usize = 32;
 
     fn convert(metric: serde_json::Value) -> (Vec<Annotated<TraceMetric>>, Dropped) {
         convert_with(serde_json::from_value(metric).unwrap(), None, None)
@@ -892,10 +899,16 @@ mod tests {
         scope: Option<&InstrumentationScope>,
     ) -> (Vec<Annotated<TraceMetric>>, Dropped) {
         let mut metrics = Vec::new();
-        let dropped = otel_to_sentry_trace_metrics(metric, resource, scope, &mut |metric| {
-            metrics.push(Annotated::new(metric));
-            Ok::<_, ()>(())
-        })
+        let dropped = otel_to_sentry_trace_metrics(
+            metric,
+            resource,
+            scope,
+            MAX_STORED_BUCKETS,
+            &mut |metric| {
+                metrics.push(Annotated::new(metric));
+                Ok::<_, ()>(())
+            },
+        )
         .unwrap();
         (metrics, dropped)
     }
@@ -906,8 +919,14 @@ mod tests {
         metrics.iter().map(SerializableAnnotated).collect()
     }
 
-    fn array(values: Vec<i64>) -> Option<Value> {
-        AttributeValue::from(values).value.into_value()
+    fn histogram_value(metric: &Annotated<TraceMetric>) -> HistogramValue {
+        let value = metric.value().unwrap().value.clone();
+        HistogramValue::from_value(value).into_value().unwrap()
+    }
+
+    fn values<T: Copy>(array: &Annotated<Array<T>>) -> Vec<T> {
+        let array = array.value().unwrap();
+        array.iter().map(|v| *v.value().unwrap()).collect()
     }
 
     /// A delta histogram metric with a single data point.
@@ -928,13 +947,13 @@ mod tests {
         })
     }
 
-    /// The bucket attributes of a histogram metric.
+    /// The buckets of a histogram metric.
     fn buckets(metric: &Annotated<TraceMetric>) -> serde_json::Value {
-        let attributes = get_value!(metric.attributes!);
+        let value = histogram_value(metric);
         serde_json::json!({
-            "lowers": attributes.get_value(BUCKET_LOWERS),
-            "uppers": attributes.get_value(BUCKET_UPPERS),
-            "counts": attributes.get_value(BUCKET_COUNTS),
+            "lowers": values(&value.bucket_lowers),
+            "uppers": values(&value.bucket_uppers),
+            "counts": values(&value.bucket_counts),
         })
     }
 
@@ -1153,49 +1172,27 @@ mod tests {
             "name": "http.server.duration",
             "type": "histogram",
             "unit": "millisecond",
-            "value": 30.0,
+            "value": {
+              "bucket_counts": [
+                1,
+                2
+              ],
+              "bucket_lowers": [
+                5.0,
+                10.0
+              ],
+              "bucket_uppers": [
+                10.0,
+                15.0
+              ],
+              "count": 3,
+              "kind": "explicit",
+              "max": 15.0,
+              "merge_shift": 0,
+              "min": 5.0,
+              "sum": 30.0
+            },
             "attributes": {
-              "sentry._internal.bucket_counts": {
-                "type": "array",
-                "value": [
-                  1,
-                  2
-                ]
-              },
-              "sentry._internal.bucket_lowers": {
-                "type": "array",
-                "value": [
-                  5.0,
-                  10.0
-                ]
-              },
-              "sentry._internal.bucket_uppers": {
-                "type": "array",
-                "value": [
-                  10.0,
-                  15.0
-                ]
-              },
-              "sentry._internal.histogram_count": {
-                "type": "integer",
-                "value": 3
-              },
-              "sentry._internal.histogram_kind": {
-                "type": "string",
-                "value": "explicit"
-              },
-              "sentry._internal.histogram_max": {
-                "type": "double",
-                "value": 15.0
-              },
-              "sentry._internal.histogram_merge_shift": {
-                "type": "integer",
-                "value": 0
-              },
-              "sentry._internal.histogram_min": {
-                "type": "double",
-                "value": 5.0
-              },
               "sentry._internal.point_id": {
                 "type": "string",
                 "value": "[point_id]"
@@ -1222,11 +1219,10 @@ mod tests {
 
         assert_eq!(dropped, Dropped::default());
         insta::assert_compact_json_snapshot!(buckets(&metrics[0]), @r#"{"counts": [1, 2], "lowers": [0.0, 10.0], "uppers": [0.0, 10.0]}"#);
-        let metric = metrics[0].value().unwrap();
-        assert_eq!(metric.value.value(), Some(&Value::F64(20.0)));
-        let attributes = metric.attributes.value().unwrap();
-        assert_eq!(attributes.get_value(HISTOGRAM_MIN), Some(&Value::F64(0.0)));
-        assert_eq!(attributes.get_value(HISTOGRAM_MAX), Some(&Value::F64(10.0)));
+        let value = histogram_value(&metrics[0]);
+        assert_eq!(value.sum.value(), Some(&20.0));
+        assert_eq!(value.min.value(), Some(&0.0));
+        assert_eq!(value.max.value(), Some(&10.0));
     }
 
     #[test]
@@ -1253,17 +1249,36 @@ mod tests {
         })));
 
         assert_eq!(dropped, Dropped::default());
-        let metric = &metrics[0];
-        let attributes = get_value!(metric.attributes!);
+        let value = histogram_value(&metrics[0]);
         assert_eq!(
-            attributes.get_value(BUCKET_COUNTS),
-            array([vec![2; 16], vec![1]].concat()).as_ref()
+            values(&value.bucket_counts),
+            [vec![2; 16], vec![1]].concat()
         );
-        assert_eq!(
-            attributes.get_value(HISTOGRAM_MERGE_SHIFT),
-            Some(&Value::I64(1))
-        );
-        assert_eq!(attributes.get_value(HISTOGRAM_SCALE), None);
+        assert_eq!(value.merge_shift.value(), Some(&1));
+        assert_eq!(value.scale.value(), None);
+    }
+
+    #[test]
+    fn test_parse_histogram_max_stored_buckets() {
+        // 8 non-empty buckets with a limit of 4 merge neighbouring buckets once.
+        let metric = serde_json::from_value(histogram(serde_json::json!({
+            "count": "8",
+            "bucketCounts": vec!["1"; 8],
+            "explicitBounds": (1..8).map(f64::from).collect::<Vec<_>>()
+        })))
+        .unwrap();
+
+        let mut metrics = Vec::new();
+        let dropped = otel_to_sentry_trace_metrics(metric, None, None, 4, &mut |metric| {
+            metrics.push(Annotated::new(metric));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+
+        assert_eq!(dropped, Dropped::default());
+        let value = histogram_value(&metrics[0]);
+        assert_eq!(values(&value.bucket_counts), vec![2; 4]);
+        assert_eq!(value.merge_shift.value(), Some(&1));
     }
 
     #[test]
@@ -1289,69 +1304,33 @@ mod tests {
         }));
 
         assert_eq!(dropped, Dropped::default());
-        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().attributes), {
-            r#"["sentry._internal.point_id"].value"# => "[point_id]",
-        }, @r#"
+        insta::assert_json_snapshot!(SerializableAnnotated(&metrics[0].value().unwrap().value), @r#"
         {
-          "sentry._internal.bucket_counts": {
-            "type": "array",
-            "value": [
-              1,
-              1,
-              1,
-              2
-            ]
-          },
-          "sentry._internal.bucket_lowers": {
-            "type": "array",
-            "value": [
-              -1.5,
-              -0.0,
-              1.0,
-              2.0
-            ]
-          },
-          "sentry._internal.bucket_uppers": {
-            "type": "array",
-            "value": [
-              -1.0,
-              0.0,
-              2.0,
-              3.0
-            ]
-          },
-          "sentry._internal.histogram_count": {
-            "type": "integer",
-            "value": 5
-          },
-          "sentry._internal.histogram_kind": {
-            "type": "string",
-            "value": "exponential"
-          },
-          "sentry._internal.histogram_max": {
-            "type": "double",
-            "value": 3.0
-          },
-          "sentry._internal.histogram_merge_shift": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.histogram_min": {
-            "type": "double",
-            "value": -1.5
-          },
-          "sentry._internal.histogram_scale": {
-            "type": "integer",
-            "value": 0
-          },
-          "sentry._internal.point_id": {
-            "type": "string",
-            "value": "[point_id]"
-          },
-          "sentry.origin": {
-            "type": "string",
-            "value": "auto.otlp.metrics"
-          }
+          "bucket_counts": [
+            1,
+            1,
+            1,
+            2
+          ],
+          "bucket_lowers": [
+            -1.5,
+            -0.0,
+            1.0,
+            2.0
+          ],
+          "bucket_uppers": [
+            -1.0,
+            0.0,
+            2.0,
+            3.0
+          ],
+          "count": 5,
+          "kind": "exponential",
+          "max": 3.0,
+          "merge_shift": 0,
+          "min": -1.5,
+          "scale": 0,
+          "sum": 6.0
         }
         "#);
     }
@@ -1367,18 +1346,14 @@ mod tests {
         })));
 
         assert_eq!(dropped, Dropped::default());
-        let metric = &metrics[0];
-        let attributes = get_value!(metric.attributes!);
+        let value = histogram_value(&metrics[0]);
         assert_eq!(
-            attributes.get_value(BUCKET_COUNTS),
-            array([vec![1], vec![2; 16]].concat()).as_ref()
+            values(&value.bucket_counts),
+            [vec![1], vec![2; 16]].concat()
         );
-        assert_eq!(
-            attributes.get_value(HISTOGRAM_MERGE_SHIFT),
-            Some(&Value::I64(1))
-        );
+        assert_eq!(value.merge_shift.value(), Some(&1));
         // Merging pairs of buckets lowers the scale from 3 to 2.
-        assert_eq!(attributes.get_value(HISTOGRAM_SCALE), Some(&Value::I64(2)));
+        assert_eq!(value.scale.value(), Some(&2));
     }
 
     #[test]
@@ -1549,11 +1524,9 @@ mod tests {
         })));
 
         assert_eq!(dropped, Dropped::default());
-        let metric = &metrics[0];
-        let attributes = get_value!(metric.attributes!);
-        assert_eq!(attributes.get_value(HISTOGRAM_MIN), Some(&Value::F64(min)));
-        let lowers = AttributeValue::from(vec![min]).value.into_value();
-        assert_eq!(attributes.get_value(BUCKET_LOWERS), lowers.as_ref());
+        let value = histogram_value(&metrics[0]);
+        assert_eq!(value.min.value(), Some(&min));
+        assert_eq!(values(&value.bucket_lowers), vec![min]);
     }
 
     #[test]
@@ -1783,10 +1756,11 @@ mod tests {
         .unwrap();
 
         let mut converted = 0;
-        let result = otel_to_sentry_trace_metrics(metric, None, None, &mut |_| {
-            converted += 1;
-            if converted == 3 { Err(()) } else { Ok(()) }
-        });
+        let result =
+            otel_to_sentry_trace_metrics(metric, None, None, MAX_STORED_BUCKETS, &mut |_| {
+                converted += 1;
+                if converted == 3 { Err(()) } else { Ok(()) }
+            });
 
         assert_eq!(result, Err(()));
         assert_eq!(converted, 3);
@@ -1807,11 +1781,8 @@ mod tests {
         })));
 
         assert_eq!(dropped, Dropped::default());
-        let metric = &metrics[0];
-        assert_eq!(
-            get_value!(metric.attributes!).get_value(BUCKET_COUNTS),
-            array(vec![16; 20]).as_ref()
-        );
+        let value = histogram_value(&metrics[0]);
+        assert_eq!(values(&value.bucket_counts), vec![16; 20]);
 
         // A single side with more than 160 buckets drops the data point.
         let too_many = convert(exponential_histogram(serde_json::json!({

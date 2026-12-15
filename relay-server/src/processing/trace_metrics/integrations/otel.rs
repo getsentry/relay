@@ -5,7 +5,7 @@ use relay_event_schema::protocol::trace_metric::container::{
     ContainerMetadata, InferIp, InferUserAgent, IngestSettings,
 };
 use relay_otel::descriptors::Decodable;
-use relay_otel::otel_metrics::MetricsData;
+use relay_otel::otel_metrics::{AggregationTemporality, Metric, MetricsData, metric};
 use relay_quotas::DataCategory;
 
 use crate::Envelope;
@@ -82,6 +82,10 @@ impl processing::Processor for OtelTraceMetricsIntegrationProcessor {
                 records,
                 ctx.config.max_expanded_trace_metric_operations(),
                 ctx.config.max_expanded_trace_metrics_size(),
+                ctx.global_config
+                    .options
+                    .otel_metrics_max_histogram_buckets
+                    .0,
             )
         })?;
         Ok(Output::intermediates(intermediates))
@@ -99,6 +103,7 @@ fn expand(
     records: &mut RecordKeeper,
     max_ops: usize,
     max_size: ByteSize,
+    max_stored_buckets: usize,
 ) -> Result<Intermediates> {
     // Byte counts change from the size of the payload to the size of the converted trace metrics.
     records.lenient(DataCategory::TraceMetricByte);
@@ -109,6 +114,7 @@ fn expand(
     let mut metrics = Vec::new();
     let mut total_size = 0;
     let mut dropped = relay_otel::Dropped::default();
+    let mut cumulative = 0;
 
     for resource_metrics in parsed.resource_metrics {
         let resource = resource_metrics.resource.as_ref();
@@ -118,10 +124,12 @@ fn expand(
                 // Every data point and exemplar copies the resource, scope and point attributes,
                 // so a small payload can expand far beyond its own size. Each trace metric is
                 // checked as soon as it is created, which stops the conversion at the limit.
-                dropped += relay_otel::otel_to_sentry_trace_metrics(
+                let is_cumulative = is_cumulative(&metric);
+                let metric_dropped = relay_otel::otel_to_sentry_trace_metrics(
                     metric,
                     resource,
                     scope,
+                    max_stored_buckets,
                     &mut |metric| {
                         total_size += calculate_memory_size(&metric);
                         if total_size > max_size.as_bytes() {
@@ -139,6 +147,13 @@ fn expand(
                         Ok(())
                     },
                 )?;
+                match is_cumulative {
+                    // Cumulative metrics are not converted at all, so every data point is dropped.
+                    true => {
+                        cumulative += metric_dropped.invalid + metric_dropped.invalid_aggregates
+                    }
+                    false => dropped += metric_dropped,
+                }
             }
         }
     }
@@ -165,8 +180,32 @@ fn expand(
             invalid_aggregates,
         );
     }
+    if cumulative > 0 {
+        let cumulative = (DataCategory::TraceMetric, cumulative);
+        records.add(cumulative);
+        records.reject_err(
+            Error::Invalid(DiscardReason::CumulativeOtlpInvalid),
+            cumulative,
+        );
+    }
 
     create_intermediates(headers, metrics)
+}
+
+/// Returns `true` for metrics with cumulative temporality, which are not supported.
+///
+/// Cumulative is the default temporality of most OpenTelemetry SDKs.
+fn is_cumulative(metric: &Metric) -> bool {
+    let cumulative = AggregationTemporality::Cumulative as i32;
+    match &metric.data {
+        // Cumulative up/down counters are supported as gauges.
+        Some(metric::Data::Sum(sum)) => {
+            sum.is_monotonic && sum.aggregation_temporality == cumulative
+        }
+        Some(metric::Data::Histogram(h)) => h.aggregation_temporality == cumulative,
+        Some(metric::Data::ExponentialHistogram(h)) => h.aggregation_temporality == cumulative,
+        Some(metric::Data::Gauge(_) | metric::Data::Summary(_)) | None => false,
+    }
 }
 
 fn create_intermediates(

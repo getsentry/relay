@@ -8,8 +8,11 @@
 
 **Features**:
 
+- Add `geoip.asn_path` for a local ASN database. The City database can be configured with `geoip.city_path` or the existing `geoip.path` key. ([#6759](https://github.com/getsentry/relay/pull/6759))
+- Compute the `score.*` attributes of `browser.web_vital.*` trace metrics sent by SDKs, using the project's performance score profiles. ([#6857](https://github.com/getsentry/relay/pull/6857))
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
+- Classify CUDA GPU core dumps (`.nvcudmp`) as `event.nv_cudmp` and split them off minidump uploads like `.nv-gpudmp`. ([#6819](https://github.com/getsentry/relay/pull/6819))
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
@@ -30,6 +33,8 @@
 - Remove the `user.ip_address` attribute from spans, logs and trace metrics when IP address scrubbing is enabled, like for events. ([#6719](https://github.com/getsentry/relay/pull/6719))
 - Do not derive `sentry.user` for streamed spans from user attributes removed, replaced or masked by PII scrubbing. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
+- Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))
+- Improve GeoIP enrichment for standalone spans and respect previously scrubbed addresses. ([#6841](https://github.com/getsentry/relay/pull/6841))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
 - Reject envelopes with an envelope header larger than 7 MiB or an item header larger than 10 KiB. ([#6812](https://github.com/getsentry/relay/pull/6812))
 - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
@@ -57,6 +62,7 @@
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
 - Add dimensioned rate-limits to cache fast path. ([#6778](https://github.com/getsentry/relay/pull/6778))
 - Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
+- Store OTLP histograms in a typed trace metric value, which the store expands into the same attributes as before. ([#6847](https://github.com/getsentry/relay/pull/6847))
 - Skip sorting span attributes during trimming when all of them fit. ([#6814](https://github.com/getsentry/relay/pull/6814))
 
 ## 26.11.0

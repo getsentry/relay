@@ -73,7 +73,7 @@ pub use self::tags::*;
 pub use self::templateinfo::*;
 pub use self::thread::*;
 pub use self::trace_attachment::*;
-pub use self::trace_metric::{MetricType, TraceMetric, TraceMetricHeader};
+pub use self::trace_metric::{HistogramValue, MetricType, TraceMetric, TraceMetricHeader};
 pub use self::transaction::*;
 pub use self::types::*;
 pub use self::user::*;

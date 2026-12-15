@@ -9,7 +9,7 @@ use relay_event_schema::processor::{
     ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, Replay, ResponseContext, User,
+    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
 };
 use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
 
@@ -66,12 +66,19 @@ impl<'a> PiiProcessor<'a> {
             return Ok(());
         }
 
+        let mut cached_search_string = None;
         for (selector, rules) in self.compiled_config.applications.iter() {
             if selector.matches_path(&state.path()) {
                 #[allow(clippy::needless_option_as_deref)]
                 for rule in rules {
                     let reborrowed_value = value.as_deref_mut();
-                    apply_rule_to_value(meta, rule, state.path().key(), reborrowed_value)?;
+                    apply_rule_to_value(
+                        meta,
+                        rule,
+                        state.path().key(),
+                        reborrowed_value,
+                        &mut cached_search_string,
+                    )?;
                 }
             }
         }
@@ -256,7 +263,7 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let ip_was_valid = user.ip_address.value().is_none_or(IpAddr::is_valid);
+        let before = user.ip_address.value().map(IpAddr::parsed);
 
         // Recurse into the user and does PII processing on fields.
         user.process_child_values(self, state)?;
@@ -265,7 +272,7 @@ impl Processor for PiiProcessor<'_> {
             || user.username.value().is_some()
             || user.email.value().is_some();
 
-        let ip_is_still_valid = user.ip_address.value().is_none_or(IpAddr::is_valid);
+        let after = user.ip_address.value().map(IpAddr::parsed);
 
         // If the IP address has become invalid as part of PII processing, we move it into the user
         // ID. That ensures people can do IP hashing and still have a correct users-affected count.
@@ -276,7 +283,12 @@ impl Processor for PiiProcessor<'_> {
         // If there are any other fields set that take priority over the IP for uniquely
         // identifying a user (has_other_fields), we do not want to do anything. The value will be
         // wiped out in renormalization anyway.
-        if ip_was_valid && !has_other_fields && !ip_is_still_valid {
+        let replaced = match (before, after) {
+            (Some(ParsedIp::Address(_) | ParsedIp::Auto), Some(ParsedIp::Replacement)) => true,
+            (Some(ParsedIp::Replacement) | None, _)
+            | (_, Some(ParsedIp::Address(_) | ParsedIp::Auto) | None) => false,
+        };
+        if !has_other_fields && replaced {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
             user.ip_address.meta_mut().add_remark(Remark::new(
                 RemarkType::Removed,
@@ -429,6 +441,7 @@ fn apply_rule_to_value(
     rule: &RuleRef,
     key: Option<&str>,
     mut value: Option<&mut String>,
+    cached_search_string: &mut Option<String>,
 ) -> ProcessingResult {
     // The rule might specify to remove or to redact. If redaction is chosen, we need to
     // chunk up the value, otherwise we need to simply mark the value for deletion.
@@ -445,9 +458,18 @@ fn apply_rule_to_value(
     macro_rules! apply_regex {
         ($regex:expr, $replace_behavior:expr) => {
             if let Some(ref mut value) = value {
-                processor::process_chunked_value(value, meta, |chunks| {
-                    apply_regex_to_chunks(chunks, rule, $regex, $replace_behavior)
+                let changed = processor::process_chunked_value(value, meta, |chunks| {
+                    apply_regex_to_chunks(
+                        chunks,
+                        rule,
+                        $regex,
+                        $replace_behavior,
+                        cached_search_string,
+                    )
                 });
+                if changed {
+                    *cached_search_string = None;
+                }
             }
         };
     }
@@ -477,30 +499,30 @@ fn apply_regex_to_chunks<'a>(
     rule: &RuleRef,
     regex: ScrubbingRegexRef<'_>,
     replace_behavior: ReplaceBehavior,
+    cached_search_string: &mut Option<String>,
 ) -> Vec<Chunk<'a>> {
-    // NB: This function allocates the entire string and all chunks a second time. This means it
-    // cannot reuse chunks and reallocates them. Ideally, we would be able to run the regex directly
-    // on the chunks, but the `regex` crate does not support that.
-
-    let mut search_string = String::new();
-    let mut has_text = false;
-    for chunk in &chunks {
-        match chunk {
-            Chunk::Text { text } => {
-                has_text = true;
-                search_string.push_str(&text.replace('\x00', ""));
-            }
-            Chunk::Redaction { .. } => search_string.push('\x00'),
-        }
-    }
-
+    let has_text = chunks
+        .iter()
+        .any(|chunk| matches!(chunk, Chunk::Text { .. }));
     if !has_text {
-        // Nothing to replace.
         return chunks;
     }
 
+    let search_string = cached_search_string.get_or_insert_with(|| {
+        let mut search_string = String::new();
+        for chunk in &chunks {
+            match chunk {
+                Chunk::Text { text } => {
+                    search_string.push_str(&text.replace('\x00', ""));
+                }
+                Chunk::Redaction { .. } => search_string.push('\x00'),
+            }
+        }
+        search_string
+    });
+
     // Early exit if this regex does not match and return the original chunks.
-    let mut captures_iter = regex.captures_iter(&search_string).peekable();
+    let mut captures_iter = regex.captures_iter(search_string).peekable();
     if captures_iter.peek().is_none() {
         return chunks;
     }
@@ -572,7 +594,7 @@ fn apply_regex_to_chunks<'a>(
             // We only want to replace a string value, and the replacement chunk for that is
             // inserted by insert_replacement_chunks. Adding chunks from replacement_chunks
             // results in the incorrect behavior of a total of more chunks than the input.
-            insert_replacement_chunks(rule, &search_string, &mut rv);
+            insert_replacement_chunks(rule, search_string, &mut rv);
         }
     }
     rv
@@ -915,6 +937,28 @@ mod tests {
         let mut processor = PiiProcessor::new(config.compiled());
         process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
         assert_annotated_snapshot!(event);
+    }
+
+    #[test]
+    fn test_redact_multiple_patterns_with_same_length_replacements() {
+        let config = serde_json::from_value::<PiiConfig>(json!({
+            "applications": {
+                "$string": ["@email:mask", "@ip:mask"]
+            }
+        }))
+        .unwrap();
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"extra": {"message": "alice@example.test 192.0.2.1 2001:db8:0:0:0:0:0:1"}}"#,
+        )
+        .unwrap();
+
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+
+        assert_eq!(
+            get_value!(event.extra["message"]!).0.as_str(),
+            Some("****************** ********* ********************")
+        );
     }
 
     #[test]
@@ -1621,7 +1665,7 @@ mod tests {
 
         let mut event = Annotated::new(Event {
             user: Annotated::new(User {
-                ip_address: Annotated::new(IpAddr("127.0.0.1".to_owned())),
+                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1656,7 +1700,7 @@ mod tests {
         let mut event = Annotated::new(Event {
             user: Annotated::new(User {
                 id: Annotated::new("123".to_owned().into()),
-                ip_address: Annotated::new(IpAddr("127.0.0.1".to_owned())),
+                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1696,6 +1740,7 @@ mod tests {
             &rule,
             ANYTHING_REGEX.as_ref(),
             ReplaceBehavior::Value,
+            &mut None,
         );
         assert_eq!(chunks, res);
     }
@@ -1720,6 +1765,7 @@ mod tests {
             &rule,
             ANYTHING_REGEX.as_ref(),
             ReplaceBehavior::Groups(smallvec::smallvec![0]),
+            &mut None,
         );
         assert_eq!(chunks, res);
     }
