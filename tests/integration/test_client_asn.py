@@ -12,6 +12,7 @@ from .test_client_ip import (
     IP,
     NUMBER,
     ORG,
+    STANDALONE_SPAN_ID,
     standalone_span,
     transaction,
 )
@@ -105,6 +106,24 @@ PROCESSING_PROJECTS = (
 )
 
 
+def assert_span_asn(spans, tx, *, expected, case_id):
+    # The segment, its child and the standalone span can arrive in any order.
+    expected_ids = {
+        tx["contexts"]["trace"]["span_id"],
+        tx["spans"][0]["span_id"],
+        STANDALONE_SPAN_ID,
+    }
+    seen = set()
+    for _ in range(3):
+        span = spans.get_span()
+        span_id = span["span_id"]
+        seen.add(span_id)
+        for key in (NUMBER, ORG):
+            attr = span["attributes"].get(key) or {}
+            assert attr.get("value") == expected.get(key), (case_id, span_id, key)
+    assert seen == expected_ids, case_id
+
+
 def test_client_asn(
     mini_sentry, relay, relay_with_processing, events_consumer, spans_consumer
 ):
@@ -145,23 +164,9 @@ def test_client_asn(
             for key in (NUMBER, ORG):
                 assert tags.get(key) == expected_tags.get(key), (case.id, event.id, key)
 
-            seen = set()
-            for _ in range(3):
-                span = spans.get_span()
-                seen.add(span["span_id"])
-                for key in (NUMBER, ORG):
-                    attr = span["attributes"].get(key) or {}
-                    assert attr.get("value") == event.expected.get(key), (
-                        case.id,
-                        event.id,
-                        span["span_id"],
-                        key,
-                    )
-            assert seen == {
-                tx["contexts"]["trace"]["span_id"],
-                "bbbbbbbbbbbbbbbb",
-                "eeeeeeeeeeeeeeee",
-            }, (case.id, event.id)
+            assert_span_asn(
+                spans, tx, expected=event.expected, case_id=(case.id, event.id)
+            )
 
     processor = relay_with_processing(options=DB)
     for project_id, case in enumerate(PROCESSING_PROJECTS, start=42):
@@ -232,32 +237,53 @@ def test_replay_city_and_asn(mini_sentry, relay):
 
 
 def test_replay_scrubs_remote_addr_before_user_backfill(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class ReplayCase:
+        id: str
+        user: dict[str, str]
+        expected_id: str | None
+        expected_city: str
+        expected_asn: str
+
     config = mini_sentry.add_full_project_config(42)["config"]
     config["features"] = ["organizations:session-replay", ASN_FEATURE]
     config["piiConfig"]["applications"].update(HASH_AND_REMOVE_REMOTE)
     options = {"geoip": {**CITY_DB, **DB["geoip"]}}
     ingress = relay(relay(mini_sentry, options=options), options=options)
-    ip = "89.160.20.112"
-    for user, expected_id in [
-        # REMOTE_ADDR is the only IP. Removing it leaves no source for a user ID.
-        ({}, None),
-        # The SDK also supplied user.ip_address, so its hash becomes the user ID.
-        ({"ip_address": ip}, hmac.digest(b"", ip.encode(), "sha1").hex().upper()),
-    ]:
+    remote_addr = "89.160.20.112"
+    sdk_ip = "216.160.83.56"
+    cases = (
+        ReplayCase(
+            id="removed-request-ip-supplies-only-city-and-asn",
+            user={},
+            expected_id=None,
+            expected_city="Linköping",
+            expected_asn="29518",
+        ),
+        ReplayCase(
+            id="sdk-ip-supplies-hash-city-and-asn",
+            user={"ip_address": sdk_ip},
+            expected_id=hmac.digest(b"", sdk_ip.encode(), "sha1").hex().upper(),
+            expected_city="Milton",
+            expected_asn="209",
+        ),
+    )
+    for case in cases:
         replay = generate_replay_sdk_event(uuid4().hex)
-        replay["request"]["env"] = {"REMOTE_ADDR": ip}
-        replay["user"] = user
+        replay["request"]["env"] = {"REMOTE_ADDR": remote_addr}
+        replay["user"] = case.user
         ingress.send_replay_event(
             42, replay, envelope_headers={"event_id": replay["event_id"]}
         )
         envelope = mini_sentry.get_captured_envelope()
         item = next(i for i in envelope.items if i.type == "replay_event")
         payload = json.loads(item.payload.bytes)
-        assert (payload["request"].get("env") or {}).get("REMOTE_ADDR") is None
-        assert payload["user"].get("ip_address") is None
-        assert payload["user"].get("id") == expected_id
-        assert payload["user"]["geo"]["city"] == "Linköping"
-        assert dict(payload["tags"])[NUMBER] == "29518"
+        env = payload["request"].get("env") or {}
+        assert env.get("REMOTE_ADDR") is None, case.id
+        assert payload["user"].get("ip_address") is None, case.id
+        assert payload["user"].get("id") == case.expected_id, case.id
+        assert payload["user"]["geo"]["city"] == case.expected_city, case.id
+        assert dict(payload["tags"])[NUMBER] == case.expected_asn, case.id
 
 
 def test_client_asn_preserves_upstream_removal(
@@ -275,10 +301,9 @@ def test_client_asn_preserves_upstream_removal(
         rules = project["config"]["piiConfig"]["applications"]
         rules.update({key: ["@anything:remove"] for key in keys})
         error = make_error({"user": {"ip_address": IP}, "tags": case.supplied})
+        tx = transaction(IP, case.supplied)
         forwarder.send_event(project_id, error, headers=headers)
-        forwarder.send_event(
-            project_id, transaction(IP, case.supplied), headers=headers
-        )
+        forwarder.send_event(project_id, tx, headers=headers)
         forwarder.send_envelope(
             project_id, standalone_span(project, IP, case.supplied), headers=headers
         )
@@ -288,15 +313,7 @@ def test_client_asn_preserves_upstream_removal(
         expected_tags = {k: str(v) for k, v in case.expected.items()}
         for key in (NUMBER, ORG):
             assert tags.get(key) == expected_tags.get(key), (case.id, key)
-        for _ in range(3):
-            span = spans.get_span()
-            for key in (NUMBER, ORG):
-                attr = span["attributes"].get(key) or {}
-                assert attr.get("value") == case.expected.get(key), (
-                    case.id,
-                    span["span_id"],
-                    key,
-                )
+        assert_span_asn(spans, tx, expected=case.expected, case_id=case.id)
 
     # Removing the source IP at ingress must preserve the ASN it supplied.
     check_project(
@@ -336,81 +353,92 @@ def test_client_asn_address_selection(
     processing = relay_with_processing(options={"geoip": {**CITY_DB, **DB["geoip"]}})
     headers = {"X-Forwarded-For": IP}
 
-    for addr, expected_address, expected_asn in [
-        # Resolve the marker from the connection before lookup.
-        ("{{auto}}", IP, {NUMBER: 15169, ORG: "Google Inc."}),
-        # An explicit IPv6 address overrides the forwarded IPv4 address.
-        ("2600::1", "2600::1", {NUMBER: 237, ORG: "Merit Network Inc."}),
-        ("192.0.2.1", "192.0.2.1", {}),  # Valid IP missing from the database.
-        ("example.invalid", "example.invalid", {}),  # Hostnames cannot supply an IP.
-    ]:
-        processing.send_envelope(
-            42, standalone_span(project, addr, {}), headers=headers
+    def check_standalone_addresses():
+        for addr, expected_address, expected_asn in [
+            # Resolve the marker from the connection before lookup.
+            ("{{auto}}", IP, {NUMBER: 15169, ORG: "Google Inc."}),
+            # An explicit IPv6 address overrides the forwarded IPv4 address.
+            ("2600::1", "2600::1", {NUMBER: 237, ORG: "Merit Network Inc."}),
+            ("192.0.2.1", "192.0.2.1", {}),  # Valid IP missing from the database.
+            # Hostnames cannot supply an IP.
+            ("example.invalid", "example.invalid", {}),
+        ]:
+            processing.send_envelope(
+                42, standalone_span(project, addr, {}), headers=headers
+            )
+            attrs = spans.get_span()["attributes"]
+            assert attrs["client.address"]["value"] == expected_address, addr
+            assert "user.geo.city" not in attrs, addr
+            assert {
+                key: attrs[key]["value"] for key in attrs.keys() & {NUMBER, ORG}
+            } == expected_asn, addr
+
+    def check_transaction_inheritance():
+        tx = transaction("89.160.20.112", {})
+        tx["spans"][0]["data"] = {}
+        tx["spans"].append(
+            {
+                **tx["spans"][0],
+                "span_id": "cccccccccccccccc",
+                "data": {"client.address": "2600::1", "user.ip_address": IP},
+            }
         )
-        attrs = spans.get_span()["attributes"]
-        assert attrs["client.address"]["value"] == expected_address
-        assert "user.geo.city" not in attrs
-        assert {
-            key: attrs[key]["value"] for key in attrs.keys() & {NUMBER, ORG}
-        } == expected_asn
-
-    # Embedded spans inherit enrichment from the transaction's user IP.
-    tx = transaction("89.160.20.112", {})
-    tx["spans"][0]["data"] = {}
-    tx["spans"].append(
-        {
-            **tx["spans"][0],
-            "span_id": "cccccccccccccccc",
-            "data": {"client.address": "2600::1", "user.ip_address": IP},
+        processing.send_event(42, tx, headers=headers)
+        results = {
+            s["span_id"]: s["attributes"]
+            for s in (spans.get_span(), spans.get_span(), spans.get_span())
         }
-    )
-    processing.send_event(42, tx, headers=headers)
-    results = {
-        s["span_id"]: s["attributes"]
-        for s in (spans.get_span(), spans.get_span(), spans.get_span())
-    }
-    assert results[tx["contexts"]["trace"]["span_id"]][NUMBER]["value"] == 29518
-    assert (results[tx["contexts"]["trace"]["span_id"]].get(ORG) or {}).get(
-        "value"
-    ) is None
-    assert results["cccccccccccccccc"][NUMBER]["value"] == 29518
-    assert results["cccccccccccccccc"]["user.geo.city"]["value"] == "Linköping"
-    child = results["bbbbbbbbbbbbbbbb"]
-    assert child["user.geo.city"]["value"] == "Linköping"
-    assert child[NUMBER]["value"] == 29518
+        segment = results[tx["contexts"]["trace"]["span_id"]]
+        assert segment[NUMBER]["value"] == 29518
+        assert (segment.get(ORG) or {}).get("value") is None
 
-    # Embedded markers stay literal. Both spans inherit the transaction user's ASN.
-    tx = transaction("2600::1", {})
-    tx["contexts"]["trace"]["data"] = {"client.address": "{{auto}}"}
-    tx["spans"][0]["data"] = {"user.ip_address": "{{auto}}"}
-    processing.send_event(42, tx, headers=headers)
-    by_segment = {
-        span["is_segment"]: span["attributes"]
-        for span in (spans.get_span(), spans.get_span())
-    }
-    for is_segment, key in [(True, "client.address"), (False, "user.ip_address")]:
-        attrs = by_segment[is_segment]
-        assert attrs[key]["value"] == "{{auto}}"
-        assert attrs[NUMBER]["value"] == 237
+        # Only the segment matches the trace selector. Both children keep the
+        # transaction's organization, even when a child has its own addresses.
+        for child in tx["spans"]:
+            attrs = results[child["span_id"]]
+            assert attrs[NUMBER]["value"] == 29518, child["span_id"]
+            assert attrs[ORG]["value"] == "Bredband2 AB", child["span_id"]
+            assert attrs["user.geo.city"]["value"] == "Linköping", child["span_id"]
 
-    processing.send_event(
-        42, make_error({"user": {"ip_address": "{{auto}}"}}), headers=headers
-    )
-    error, _ = events.get_event()
-    assert dict(error["tags"])[NUMBER] == "15169"
-
-    # The marker resolves on the request while the explicit user IP supplies the ASN.
-    event = make_error(
-        {
-            "request": {"env": {"REMOTE_ADDR": "{{auto}}"}},
-            "user": {"ip_address": "2600::1"},
+    def check_embedded_markers():
+        # Embedded markers stay literal. Both spans inherit the transaction user's ASN.
+        tx = transaction("2600::1", {})
+        tx["contexts"]["trace"]["data"] = {"client.address": "{{auto}}"}
+        tx["spans"][0]["data"] = {"user.ip_address": "{{auto}}"}
+        processing.send_event(42, tx, headers=headers)
+        by_segment = {
+            span["is_segment"]: span["attributes"]
+            for span in (spans.get_span(), spans.get_span())
         }
-    )
-    processing.send_event(42, event, headers=headers)
-    error, _ = events.get_event()
-    assert error["request"]["env"]["REMOTE_ADDR"] == IP
-    assert error["user"]["ip_address"] == "2600::1"
-    assert dict(error["tags"])[NUMBER] == "237"
+        for is_segment, key in [(True, "client.address"), (False, "user.ip_address")]:
+            attrs = by_segment[is_segment]
+            assert attrs[key]["value"] == "{{auto}}"
+            assert attrs[NUMBER]["value"] == 237
+
+    def check_error_addresses():
+        processing.send_event(
+            42, make_error({"user": {"ip_address": "{{auto}}"}}), headers=headers
+        )
+        error, _ = events.get_event()
+        assert dict(error["tags"])[NUMBER] == "15169"
+
+        # The marker resolves on the request while the explicit user IP supplies the ASN.
+        event = make_error(
+            {
+                "request": {"env": {"REMOTE_ADDR": "{{auto}}"}},
+                "user": {"ip_address": "2600::1"},
+            }
+        )
+        processing.send_event(42, event, headers=headers)
+        error, _ = events.get_event()
+        assert error["request"]["env"]["REMOTE_ADDR"] == IP
+        assert error["user"]["ip_address"] == "2600::1"
+        assert dict(error["tags"])[NUMBER] == "237"
+
+    check_standalone_addresses()
+    check_transaction_inheritance()
+    check_embedded_markers()
+    check_error_addresses()
 
 
 def test_client_asn_scrubbed_ip_and_indexed_destination(
@@ -474,6 +502,6 @@ def test_client_asn_scrubbed_ip_and_indexed_destination(
     assert by_id[tx["contexts"]["trace"]["span_id"]] == (15169, "Google Inc.")
     assert by_id[first["span_id"]] == (15169, "Google Inc.")
     # Only the standalone span matches the V2 attribute selector.
-    assert by_id["eeeeeeeeeeeeeeee"] == (15169, None)
+    assert by_id[STANDALONE_SPAN_ID] == (15169, None)
     assert by_id["cccccccccccccccc"] == (15169, None)
     assert by_id["dddddddddddddddd"] == (15169, "Google Inc.")
