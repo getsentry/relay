@@ -27,6 +27,7 @@ fn create_message(body: &Body) -> String {
         (_, Some(property), Disposition::Reporting) => format!(
             "COOP '{policy}' would have blocked access to '{property}', but did not due to report-only configuration"
         ),
+        // Branch only reached if browser doesn't follow spec.
         (ty, _, _) => format!("COOP '{policy}' violation ({ty})"),
     }
 }
