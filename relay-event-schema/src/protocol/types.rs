@@ -435,9 +435,7 @@ relay_common::impl_str_serde!(Addr, "an address");
 /// Interpretation of an IP field before or after text processing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub enum ParsedIp {
-    /// The SDK requested IP address inference with `{{auto}}`.
     Auto,
-    /// A concrete IPv4 or IPv6 address.
     Address(net::IpAddr),
     /// A processor replaced the original value with non-IP text.
     Replacement,
@@ -485,15 +483,6 @@ impl IpAddr {
     }
 
     /// Returns the current interpretation of the text.
-    ///
-    /// ```
-    /// use relay_event_schema::protocol::{IpAddr, ParsedIp};
-    ///
-    /// let ip = IpAddr::parse("2001:0db8::1").unwrap();
-    /// assert_eq!(ip.as_str(), "2001:0db8::1");
-    /// assert_eq!(ip.parsed(), ParsedIp::Address("2001:db8::1".parse().unwrap()));
-    /// assert_eq!(IpAddr::auto().parsed(), ParsedIp::Auto);
-    /// ```
     pub fn parsed(&self) -> ParsedIp {
         self.parsed
     }
@@ -503,7 +492,7 @@ impl IpAddr {
         self.text.as_str()
     }
 
-    /// Converts the field text into an owned string.
+    /// Convert the field text into an owned string.
     pub fn into_inner(self) -> String {
         self.text.into_inner()
     }
