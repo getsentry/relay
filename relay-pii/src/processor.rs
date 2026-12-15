@@ -9,7 +9,7 @@ use relay_event_schema::processor::{
     ProcessingState, Processor, ValueType, enum_set, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, Replay, ResponseContext, User,
+    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
 };
 use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
 
@@ -274,7 +274,7 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let ip_was_valid = user.ip_address.value().is_none_or(IpAddr::is_valid);
+        let before = user.ip_address.value().map(IpAddr::parsed);
 
         // Recurse into the user and does PII processing on fields.
         user.process_child_values(self, state)?;
@@ -283,7 +283,7 @@ impl Processor for PiiProcessor<'_> {
             || user.username.value().is_some()
             || user.email.value().is_some();
 
-        let ip_is_still_valid = user.ip_address.value().is_none_or(IpAddr::is_valid);
+        let after = user.ip_address.value().map(IpAddr::parsed);
 
         // If the IP address has become invalid as part of PII processing, we move it into the user
         // ID. That ensures people can do IP hashing and still have a correct users-affected count.
@@ -294,7 +294,12 @@ impl Processor for PiiProcessor<'_> {
         // If there are any other fields set that take priority over the IP for uniquely
         // identifying a user (has_other_fields), we do not want to do anything. The value will be
         // wiped out in renormalization anyway.
-        if ip_was_valid && !has_other_fields && !ip_is_still_valid {
+        let replaced = match (before, after) {
+            (Some(ParsedIp::Address(_) | ParsedIp::Auto), Some(ParsedIp::Replacement)) => true,
+            (Some(ParsedIp::Replacement) | None, _)
+            | (_, Some(ParsedIp::Address(_) | ParsedIp::Auto) | None) => false,
+        };
+        if !has_other_fields && replaced {
             user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
             user.ip_address.meta_mut().add_remark(Remark::new(
                 RemarkType::Removed,
@@ -1626,7 +1631,7 @@ mod tests {
 
         let mut event = Annotated::new(Event {
             user: Annotated::new(User {
-                ip_address: Annotated::new(IpAddr("127.0.0.1".to_owned())),
+                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1661,7 +1666,7 @@ mod tests {
         let mut event = Annotated::new(Event {
             user: Annotated::new(User {
                 id: Annotated::new("123".to_owned().into()),
-                ip_address: Annotated::new(IpAddr("127.0.0.1".to_owned())),
+                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
                 ..Default::default()
             }),
             ..Default::default()

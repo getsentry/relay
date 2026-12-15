@@ -23,8 +23,8 @@ use relay_event_schema::processor::{self, ProcessingAction, ProcessingState, Pro
 use relay_event_schema::protocol::{
     AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
     EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-    PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags, Timestamp,
-    TraceContext, TraceId, User, VALID_PLATFORMS,
+    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
+    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
@@ -75,7 +75,7 @@ pub struct NormalizationConfig<'a> {
     ///
     /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
     /// `request` context, this IP address gets added to the `user` context.
-    pub client_ip: Option<&'a IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
 
     /// Specifies whether the client_ip should be used to determine the ip address of the user.
     pub infer_ip_address: bool,
@@ -284,17 +284,20 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
     );
     let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
 
-    let client_ip = config.client_ip.filter(|_| config.infer_ip_address);
+    let client_ip = config
+        .client_ip
+        .filter(|_| config.infer_ip_address)
+        .map(IpAddr::from);
 
     // Process security reports first to ensure all props.
-    normalize_security_report(event, client_ip, &config.user_agent);
+    normalize_security_report(event, client_ip.as_ref(), &config.user_agent);
 
     // Insert IP addrs before recursing, since geo lookup depends on it.
     normalize_ip_addresses(
         &mut event.request,
         &mut event.user,
         event.platform.as_str(),
-        client_ip,
+        client_ip.as_ref(),
         event.client_sdk.value(),
     );
 
@@ -433,23 +436,19 @@ pub fn normalize_ip_addresses(
     client_ip: Option<&IpAddr>,
     client_sdk_settings: Option<&ClientSdkInfo>,
 ) {
+    use AutoInferSetting::{Auto, Legacy, Never};
+
     let infer_ip = client_sdk_settings
         .and_then(|c| c.settings.0.as_ref())
         .map(|s| s.infer_ip())
         .unwrap_or_default();
 
-    let client_ip = client_ip
-        .filter(|ip| infer_ip != AutoInferSetting::Never && !ip.is_auto() && ip.is_valid());
+    let client_ip = client_ip.filter(|ip| match (infer_ip, ip.parsed()) {
+        (Never, _) => false,
+        (Auto | Legacy, ParsedIp::Address(_)) => true,
+        (Auto | Legacy, ParsedIp::Auto | ParsedIp::Replacement) => false,
+    });
     let remote_addr_ip = normalize_remote_addr(request, client_ip);
-
-    if infer_ip == AutoInferSetting::Never {
-        if let Some(user) = user.value_mut()
-            && user.ip_address.value().is_some_and(IpAddr::is_auto)
-        {
-            user.ip_address.set_value(None);
-        }
-        return;
-    }
 
     // IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
     // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
@@ -467,41 +466,40 @@ pub fn normalize_ip_addresses(
         return;
     }
 
-    // We will infer IP addresses if:
-    // * The IP address is {{auto}}
-    // * the infer_ip setting is set to "auto"
-    let should_be_inferred = match user.value() {
-        Some(user) => match user.ip_address.value() {
-            Some(ip) => ip.is_auto(),
-            None => matches!(infer_ip, AutoInferSetting::Auto),
-        },
-        None => matches!(infer_ip, AutoInferSetting::Auto),
-    };
-
-    if should_be_inferred {
-        if let Some(ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.set_value(Some(ip.to_owned()));
-        } else if let Some(user) = user.value_mut() {
-            user.ip_address.set_value(None);
+    let supplied = user
+        .value()
+        .and_then(|u| u.ip_address.value())
+        .map(IpAddr::parsed);
+    match (infer_ip, supplied) {
+        (_, Some(ParsedIp::Address(_) | ParsedIp::Replacement)) | (Never, None) => {}
+        (Never, Some(ParsedIp::Auto)) => {
+            if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
         }
-    }
-
-    // Legacy behaviour:
-    // * Backfill if there is a REMOTE_ADDR and the user.ip_address was not backfilled until now
-    // * Empty means {{auto}} for some SDKs
-    if infer_ip == AutoInferSetting::Legacy {
-        if let Some(http_ip) = remote_addr_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.value_mut().get_or_insert(http_ip);
-        } else if let Some(client_ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            // auto is already handled above
-            // In an ideal world all SDKs would set {{auto}} explicitly.
-            if user.ip_address.value().is_none()
-                && matches!(platform, Some("javascript" | "cocoa" | "objc"))
-            {
-                user.ip_address = Annotated::new(client_ip.to_owned());
+        // Infer the user IP for an explicit `{{auto}}` marker or when the IP is missing
+        // and the SDK sets `infer_ip` to `"auto"`.
+        (Auto | Legacy, Some(ParsedIp::Auto)) | (Auto, None) => {
+            if let Some(ip) = inferred_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip.clone()));
+            } else if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
+        }
+        // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
+        // also treat a missing user IP as `{{auto}}`.
+        (Legacy, None) => {
+            if let Some(ip) = remote_addr_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip));
+            } else if let Some(ip) = client_ip {
+                let user = user.get_or_insert_with(User::default);
+                if matches!(platform, Some("javascript" | "cocoa" | "objc")) {
+                    user.ip_address = Annotated::new(ip.clone());
+                }
             }
         }
     }
@@ -515,8 +513,10 @@ fn normalize_remote_addr(
     let env = request.value_mut().as_mut()?.env.value_mut().as_mut()?;
     let remote_addr = env.get_mut("REMOTE_ADDR")?;
     let ip = IpAddr::parse(remote_addr.as_str()?).ok()?;
-    if !ip.is_auto() {
-        return Some(ip);
+    match ip.parsed() {
+        ParsedIp::Address(_) => return Some(ip),
+        ParsedIp::Replacement => return None,
+        ParsedIp::Auto => {}
     }
 
     if let Some(ip) = client_ip {
@@ -531,19 +531,19 @@ fn normalize_remote_addr(
 pub fn normalize_user_geoinfo(
     city_lookup: &CityLookup,
     user: &mut Annotated<User>,
-    ip_addr: Option<&IpAddr>,
+    client_ip: Option<std::net::IpAddr>,
 ) {
     let user = user.value_mut().get_or_insert_with(User::default);
     // The event was already populated with geo information so we don't have to do anything.
     if user.geo.value().is_some() {
         return;
     }
-    if let Some(ip_address) = user
-        .ip_address
-        .value()
-        .filter(|ip| !ip.is_auto())
-        .or(ip_addr)
-        .and_then(|ip| ip.as_str().parse().ok())
+    let address = match user.ip_address.value().map(IpAddr::parsed) {
+        Some(ParsedIp::Address(ip)) => Some(ip),
+        Some(ParsedIp::Auto) | None => client_ip,
+        Some(ParsedIp::Replacement) => None,
+    };
+    if let Some(ip_address) = address
         && let Some(geo) = city_lookup.lookup(ip_address)
     {
         user.geo.set_value(Some(geo));
@@ -2161,7 +2161,7 @@ mod tests {
             csp: Annotated::from(Csp::default()),
             ..Default::default()
         };
-        let ipaddr = IpAddr("213.164.1.114".to_owned());
+        let ipaddr = IpAddr::parse("213.164.1.114").unwrap();
 
         let client_ip = Some(&ipaddr);
 
