@@ -99,13 +99,27 @@ pub struct SourceFile {
 }
 
 /// Whether the policy was enforced or only reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Disposition {
     /// The policy was enforced.
     Enforce,
     /// The policy was only reported.
     Reporting,
+    /// A disposition unknown to Relay.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl Disposition {
+    /// Returns whether the policy was only reported, or `None` if the disposition is unknown.
+    pub fn report_only(&self) -> Option<bool> {
+        match self {
+            Self::Enforce => Some(false),
+            Self::Reporting => Some(true),
+            Self::Unknown(_) => None,
+        }
+    }
 }
 
 /// See <https://github.com/serde-rs/serde/issues/1714>.
@@ -359,6 +373,39 @@ mod tests {
             "blockedURL": "https://example.org/img.png",
             "destination": "image",
             "disposition": "reporting"
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn parse_coep_unknown_disposition() {
+        let json = r#"{
+            "age": 0,
+            "body": {
+                "blockedURL": "https://example.org/img.png",
+                "destination": "image",
+                "disposition": "report",
+                "type": "corp"
+            },
+            "type": "coep",
+            "url": "https://example.com/",
+            "user_agent": "Mozilla/5.0"
+        }"#;
+
+        let report: BrowserReport = serde_json::from_str(json).unwrap();
+
+        assert_json_snapshot!(report, @r#"
+        {
+          "age": 0,
+          "url": "https://example.com/",
+          "user_agent": "Mozilla/5.0",
+          "type": "coep",
+          "body": {
+            "type": "corp",
+            "blockedURL": "https://example.org/img.png",
+            "destination": "image",
+            "disposition": "report"
           }
         }
         "#);

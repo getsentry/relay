@@ -23,6 +23,9 @@ fn create_message(body: &Body) -> String {
         Disposition::Reporting => format!(
             "COEP would block {resource} from '{blocked_url}', but does not due to report only configuration"
         ),
+        Disposition::Unknown(disposition) => format!(
+            "COEP violation for {resource} from '{blocked_url}' (disposition: {disposition})"
+        ),
     }
 }
 
@@ -36,11 +39,9 @@ pub fn create_log_from_coep_body(body: Body, mut attributes: Attributes) -> OurL
         disposition,
     } = body;
 
-    add_attribute!(
-        attributes,
-        BROWSER__REPORT__REPORT_ONLY,
-        disposition == Disposition::Reporting
-    );
+    if let Some(report_only) = disposition.report_only() {
+        add_attribute!(attributes, BROWSER__REPORT__REPORT_ONLY, report_only);
+    }
     add_string_attribute!(attributes, BROWSER__REPORT__COEP__TYPE, ty);
     add_string_attribute!(attributes, BROWSER__REPORT__BLOCKED_URL, blocked_url);
     if let Some(destination) = destination {

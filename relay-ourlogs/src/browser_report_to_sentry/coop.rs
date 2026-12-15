@@ -7,7 +7,14 @@ use crate::browser_report_to_sentry::attributes::*;
 
 fn create_message(body: &Body) -> String {
     let policy = &body.effective_policy;
-    let enforced = body.disposition == Disposition::Enforce;
+    let enforced = match &body.disposition {
+        Disposition::Enforce => true,
+        Disposition::Reporting => false,
+        Disposition::Unknown(disposition) => {
+            let ty = &body.ty;
+            return format!("COOP '{policy}' violation ({ty}, disposition: {disposition})");
+        }
+    };
 
     match body.ty.as_str() {
         "navigation-to-response" if enforced => format!(
@@ -50,11 +57,9 @@ pub fn create_log_from_coop_body(body: Body, mut attributes: Attributes) -> OurL
         source_file,
     } = body;
 
-    add_attribute!(
-        attributes,
-        BROWSER__REPORT__REPORT_ONLY,
-        disposition == Disposition::Reporting
-    );
+    if let Some(report_only) = disposition.report_only() {
+        add_attribute!(attributes, BROWSER__REPORT__REPORT_ONLY, report_only);
+    }
     add_string_attribute!(attributes, BROWSER__REPORT__COOP__TYPE, ty);
     add_string_attribute!(
         attributes,
