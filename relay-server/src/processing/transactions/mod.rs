@@ -140,13 +140,14 @@ impl Processor for TransactionProcessor {
         relay_log::trace!("Filter transaction");
         let filters_status = process::run_inbound_filters(&tx, ctx)?;
 
+        // Sampling rules must not see the ID of a rejected profile.
+        relay_log::trace!("Processing profile");
+        process::process_profile(&mut tx, ctx);
+
         // Sampling rules read the normalized user. Even dropped transactions produce
         // metrics, so scrub the user before applying the decision.
         let decision = process::make_dynamic_sampling_decision(&tx, ctx, filters_status);
         process::after_filtering(&mut tx, after_filter, ctx)?;
-
-        relay_log::trace!("Processing profile");
-        process::process_profile(&mut tx, ctx);
 
         relay_log::trace!("Sample transaction");
         let (tx, server_sample_rate) = match process::apply_sampling_decision(tx, ctx, decision) {
