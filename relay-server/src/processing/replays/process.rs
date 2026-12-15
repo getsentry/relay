@@ -121,7 +121,7 @@ pub fn normalize(
                 client_addr,
                 &user_agent.as_deref(),
                 city_lookup,
-                asn_lookup.filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+                ctx.asn_lookup(asn_lookup),
             );
         }
         Ok(())

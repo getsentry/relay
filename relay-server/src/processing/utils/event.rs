@@ -11,7 +11,6 @@ use relay_base_schema::events::EventType;
 use relay_base_schema::project::ProjectId;
 use relay_config::ConfigSnapshot;
 use relay_config::NormalizationLevel;
-use relay_dynamic_config::Feature;
 use relay_event_normalization::{AsnLookup, CityLookup, PendingEventNormalization};
 use relay_event_normalization::{
     ClockDriftProcessor, normalize_event_before_filter, validate_event,
@@ -313,7 +312,7 @@ pub fn normalize(
             emit_event_errors: full_normalization,
             span_description_rules: project_info.config.span_description_rules.as_ref(),
             city_lookup,
-            asn_lookup: asn_lookup.filter(|_| project_info.has_feature(Feature::ClientAsnLookup)),
+            asn_lookup: ctx.asn_lookup(asn_lookup),
             ai_model_metadata,
             enable_trimming: true,
             measurements: Some(CombinedMeasurementsConfig::new(
