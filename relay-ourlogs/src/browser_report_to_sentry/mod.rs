@@ -753,6 +753,80 @@ mod tests {
     }
 
     #[test]
+    fn test_coop_navigation_enforce() {
+        let received_at = DateTime::parse_from_rfc3339("2026-10-06T12:00:05+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let report: BrowserReport = serde_json::from_str(
+            r#"{
+                "age": 0,
+                "type": "coop",
+                "url": "https://example.com/",
+                "user_agent": "Mozilla/5.0",
+                "body": {
+                    "disposition": "enforce",
+                    "effectivePolicy": "same-origin",
+                    "nextResponseURL": "https://example.org/",
+                    "type": "navigation-from-response"
+                }
+        }"#,
+        )
+        .unwrap();
+
+        let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
+        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+
+        assert_annotated_snapshot!(
+            &Annotated::new(log), @r#"
+        {
+          "timestamp": 1791288005.0,
+          "trace_id": "de4e189601a342c6bee991645300852e",
+          "level": "warn",
+          "body": "COOP 'same-origin' loaded a page in a new browsing context group",
+          "attributes": {
+            "browser.report.coop.effective_policy": {
+              "type": "string",
+              "value": "same-origin"
+            },
+            "browser.report.coop.next_response_url": {
+              "type": "string",
+              "value": "https://example.org/"
+            },
+            "browser.report.coop.type": {
+              "type": "string",
+              "value": "navigation-from-response"
+            },
+            "browser.report.report_only": {
+              "type": "boolean",
+              "value": false
+            },
+            "browser.report.type": {
+              "type": "string",
+              "value": "coop"
+            },
+            "sentry.origin": {
+              "type": "string",
+              "value": "auto.http.browser_report"
+            },
+            "url.domain": {
+              "type": "string",
+              "value": "example.com"
+            },
+            "url.full": {
+              "type": "string",
+              "value": "https://example.com/"
+            },
+            "user_agent.original": {
+              "type": "string",
+              "value": "Mozilla/5.0"
+            }
+          }
+        }
+        "#);
+    }
+
+    #[test]
     fn test_coop_access() {
         let received_at = DateTime::parse_from_rfc3339("2026-10-06T12:00:05+00:00")
             .unwrap()

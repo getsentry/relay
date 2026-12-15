@@ -12,9 +12,9 @@ use crate::{Disposition, SourceFile};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReportType {
-    /// A navigation to the COOP page moved it to a new browsing context group.
+    /// A navigation to the COOP page loaded it in a new browsing context group.
     NavigationToResponse,
-    /// A navigation away from the COOP page moved the next page to a new browsing context group.
+    /// A navigation away from the COOP page loaded the next page in a new browsing context group.
     NavigationFromResponse,
     /// The COOP page accessed its opener.
     AccessFromCoopPageToOpener,
