@@ -678,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn test_compressed_ipv6() {
+    fn test_ipv6_compressed() {
         for address in [
             "2001:db8::1",
             "2001:db8:1234:abcd::1:1234",

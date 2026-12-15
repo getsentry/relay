@@ -20,9 +20,12 @@ pub type GeoIpError = maxminddb::MaxMindDbError;
 
 /// The record to decode and the Relay fields to take from it.
 pub trait Edition: Default {
+    /// Record borrowed from the database.
     type Record<'db>: Deserialize<'db>;
+    /// Values used for enrichment.
     type Fields<'db>;
 
+    /// Extracts the fields Relay uses from a decoded record.
     fn fields<'db>(&self, record: Self::Record<'db>) -> Option<Self::Fields<'db>>;
 }
 
@@ -78,7 +81,8 @@ impl<E> fmt::Debug for Lookup<E> {
 /// Reader for city and country lookups.
 pub type CityLookup = Lookup<City>;
 
-#[derive(Clone, Default)]
+/// Decodes location fields from City records.
+#[derive(Clone, Debug, Default)]
 pub struct City;
 
 impl Edition for City {
@@ -103,7 +107,8 @@ impl Edition for City {
 /// Reader for client autonomous system lookups.
 pub type AsnLookup = Lookup<Asn>;
 
-#[derive(Clone, Default)]
+/// Decodes network fields from ASN records.
+#[derive(Clone, Debug, Default)]
 pub struct Asn;
 
 impl Edition for Asn {
@@ -120,8 +125,6 @@ impl Edition for Asn {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
