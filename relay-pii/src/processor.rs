@@ -66,13 +66,18 @@ impl<'a> PiiProcessor<'a> {
             return Ok(());
         }
 
-        for (selector, rules) in self.compiled_config.applications.iter() {
-            if selector.matches_path(&state.path()) {
-                #[allow(clippy::needless_option_as_deref)]
-                for rule in rules {
-                    let reborrowed_value = value.as_deref_mut();
-                    apply_rule_to_value(meta, rule, state.path().key(), reborrowed_value)?;
-                }
+        let path = state.path();
+        let key = path.key();
+
+        for app in &self.compiled_config.applications {
+            if !app.selector.matches_path(&path, key) {
+                continue;
+            }
+
+            #[allow(clippy::needless_option_as_deref)]
+            for rule in &app.rules {
+                let reborrowed_value = value.as_deref_mut();
+                apply_rule_to_value(meta, rule, key, reborrowed_value)?;
             }
         }
 
