@@ -11,7 +11,7 @@ use relay_event_schema::processor::{
 use relay_event_schema::protocol::{
     AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
 };
-use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
+use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
 use crate::config::{PiiConfig, RuleType};
@@ -163,7 +163,7 @@ impl<'a> PiiProcessor<'a> {
         user: &mut User,
         state: &ProcessingState<'_>,
     ) -> Result<bool, ProcessingAction> {
-        let id_was_empty = user.id.value().is_none() && user.id.meta().is_empty();
+        let id_was_empty = user.id.is_empty();
         let before = user.ip_address.value().map(IpAddr::parsed);
         user.process_child_values(self, state)?;
         let (true, Some(before), Some(ip)) = (id_was_empty, before, user.ip_address.value()) else {
@@ -414,10 +414,9 @@ impl Processor for PiiProcessor<'_> {
     }
 }
 
-/// Never overwrite a supplied or redacted ID. Only usable identifiers block the fallback.
+/// An empty ID with metadata (for example, a removal remark) must stay untouched.
 fn user_needs_id(user: &User) -> bool {
-    user.id.value().is_none()
-        && user.id.meta().is_empty()
+    user.id.is_empty()
         && user.email.as_user_identifier().is_none()
         && user.username.as_user_identifier().is_none()
 }

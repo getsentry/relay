@@ -274,7 +274,15 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     config["piiConfig"]["applications"].update(
         {"$user.ip_address": ["@ip:hash"], "$user.id": ["@anything:remove"]}
     )
-    for identity in ({}, {"id": "sdk-id"}):
+    for identity in ({}, {"id": ""}, {"id": "sdk-id"}):
         user = send(47, ip, **identity)
         assert user.get("id") is None, identity
         assert user.get("ip_address") != ip, identity
+
+    # Empty strings disappear on the wire and must behave like absent identifiers.
+    config = mini_sentry.add_basic_project_config(48)["config"]
+    config["piiConfig"]["applications"] = {"$user.ip_address": ["@ip:hash"]}
+    for field in ("email", "username", "id"):
+        user = send(48, ip, **{field: ""})
+        assert user.get("id") == expected_id, field
+        assert user.get("ip_address") is None, field
