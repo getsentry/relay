@@ -533,6 +533,18 @@ impl Meta {
         full_hash
     }
 
+    /// Whether the scrubbing history permits using this value to identify a user.
+    pub fn preserves_user_identity(&self) -> bool {
+        self.iter_remarks().all(|remark| match remark.ty {
+            RemarkType::Annotated | RemarkType::Pseudonymized => true,
+            // Trimming preserves the prefix. An ellipsis alone cannot identify a user.
+            RemarkType::Substituted => {
+                remark.rule_id() == "!limit" && matches!(remark.range, Some((1.., _)))
+            }
+            RemarkType::Removed | RemarkType::Masked | RemarkType::Encrypted => false,
+        })
+    }
+
     /// Clears all remarks
     pub fn clear_remarks(&mut self) {
         if let Some(ref mut inner) = self.0 {
@@ -657,7 +669,7 @@ impl PartialEq for Meta {
 
 #[cfg(test)]
 mod tests {
-    use super::RemarkType::{Pseudonymized, Removed};
+    use super::RemarkType::{Masked, Pseudonymized, Removed, Substituted};
     use super::{Meta, Remark};
 
     #[test]
@@ -673,5 +685,19 @@ mod tests {
 
         meta.add_remark(Remark::new(Removed, "@anything:remove"));
         assert!(!meta.is_fully_pseudonymized(&hash));
+    }
+
+    #[test]
+    fn test_preserves_user_identity_after_trimming() {
+        let mut meta = Meta::default();
+        meta.add_remark(Remark::with_range(Substituted, "!limit", (0, 3)));
+        assert!(!meta.preserves_user_identity());
+
+        meta.clear_remarks();
+        meta.add_remark(Remark::with_range(Substituted, "!limit", (125, 128)));
+        assert!(meta.preserves_user_identity());
+
+        meta.add_remark(Remark::with_range(Masked, "@anything:mask", (0, 125)));
+        assert!(!meta.preserves_user_identity());
     }
 }
