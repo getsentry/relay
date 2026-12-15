@@ -10,6 +10,7 @@
 )]
 #![recursion_limit = "256"]
 
+use convert_case::{Case, Casing};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::parse::ParseStream;
@@ -97,6 +98,7 @@ fn derive_process_value(mut s: synstructure::Structure<'_>) -> syn::Result<Token
         }
     })?;
 
+    let mut field_variants = Vec::new();
     let process_child_values_arms = s.try_each_variant(|variant| {
         let mut is_tuple_struct = false;
 
@@ -151,25 +153,36 @@ fn derive_process_value(mut s: synstructure::Structure<'_>) -> syn::Result<Token
                 }
             };
 
-            if field_attrs.additional_properties {
-                (quote! {
+            let visit = if field_attrs.additional_properties {
+                quote! {
                     __processor.process_other(#ident, &#enter_state)?;
-                })
-                .to_tokens(&mut body);
+                }
             } else if field_attrs.flatten {
-                (quote! {
+                quote! {
                     ::relay_event_schema::processor::ProcessValue::process_child_values(
                         #ident,
                         __processor,
-                       &#enter_state
+                        &#enter_state
                     )?;
-                })
-                .to_tokens(&mut body);
+                }
             } else {
-                (quote! {
+                quote! {
                     ::relay_event_schema::processor::process_value(#ident, __processor, &#enter_state)?;
-                })
-                .to_tokens(&mut body);
+                }
+            };
+            if let Some(fields) = &type_attrs.process_fields {
+                let name = bi.ast().ident.as_ref().ok_or_else(|| {
+                    syn::Error::new_spanned(bi.ast(), "process_fields requires named fields")
+                })?;
+                let variant = Ident::new(&name.to_string().to_case(Case::Pascal), name.span());
+                quote! {
+                    if __fields.contains(#fields::#variant) {
+                        #visit
+                    }
+                }.to_tokens(&mut body);
+                field_variants.push(variant);
+            } else {
+                visit.to_tokens(&mut body);
             }
         }
 
@@ -201,7 +214,45 @@ fn derive_process_value(mut s: synstructure::Structure<'_>) -> syn::Result<Token
         }
     });
 
-    Ok(s.gen_impl(quote! {
+    // Only records that opt in need field selection. Keep the ordinary walk for all others.
+    let mut walk = quote! {
+        match *self {
+            #process_child_values_arms
+        }
+        Ok(())
+    };
+    let mut field_impl = TokenStream::new();
+    if let Some(fields) = &type_attrs.process_fields {
+        let impl_fields = s.gen_impl(quote! {
+            #[automatically_derived]
+            gen impl ::relay_event_schema::processor::ProcessFields for @Self {
+                type Field = #fields;
+
+                #[inline]
+                fn process_fields<P: ::relay_event_schema::processor::Processor>(
+                    &mut self,
+                    __processor: &mut P,
+                    __state: &::relay_event_schema::processor::ProcessingState<'_>,
+                    __fields: ::enumset::EnumSet<Self::Field>,
+                ) -> ::relay_event_schema::processor::ProcessingResult {
+                    #walk
+                }
+            }
+        });
+        field_impl = quote! {
+            /// Direct fields selectable during schema traversal.
+            #[derive(Debug, ::enumset::EnumSetType)]
+            pub enum #fields { #(#field_variants,)* }
+            #impl_fields
+        };
+        walk = quote! {
+            ::relay_event_schema::processor::ProcessFields::process_fields(
+                self, __processor, __state, ::enumset::EnumSet::all()
+            )
+        };
+    }
+
+    let value_impl = s.gen_impl(quote! {
         #[automatically_derived]
         gen impl ::relay_event_schema::processor::ProcessValue for @Self {
             fn value_type(&self) -> ::relay_event_schema::processor::EnumSet<::relay_event_schema::processor::ValueType> {
@@ -236,19 +287,17 @@ fn derive_process_value(mut s: synstructure::Structure<'_>) -> syn::Result<Token
             where
                 P: ::relay_event_schema::processor::Processor,
             {
-                match *self {
-                    #process_child_values_arms
-                }
-
-                Ok(())
+                #walk
             }
         }
-    }))
+    });
+    Ok(quote! { #field_impl #value_impl })
 }
 
 #[derive(Default)]
 struct TypeAttrs {
     process_func: Option<String>,
+    process_fields: Option<Ident>,
     value_type: Vec<String>,
     /// The default trim value for the container.
     ///
@@ -291,6 +340,8 @@ fn parse_type_attributes(s: &synstructure::Structure<'_>) -> syn::Result<TypeAtt
             if ident == "process_func" {
                 let s = meta.value()?.parse::<LitStr>()?;
                 rv.process_func = Some(s.value());
+            } else if ident == "process_fields" {
+                rv.process_fields = Some(meta.value()?.parse::<LitStr>()?.parse()?);
             } else if ident == "value_type" {
                 let s = meta.value()?.parse::<LitStr>()?;
                 rv.value_type.push(s.value());

@@ -1,7 +1,7 @@
 use relay_protocol::{Annotated, IntoValue, Meta, Remark, RemarkType};
 
 use crate::processor::{
-    ProcessValue, ProcessingAction, ProcessingResult, ProcessingState, Processor,
+    ProcessFields, ProcessValue, ProcessingAction, ProcessingResult, ProcessingState, Processor,
 };
 
 /// Modifies this value based on the action returned by `f`.
@@ -63,11 +63,35 @@ where
     T: ProcessValue,
     P: Processor,
 {
+    process_with(annotated, processor, state, T::process_value)
+}
+
+/// Visit a subset of a record's fields, retaining the processor's before and after hooks
+/// on the record itself. This replaces the record's type-specific traversal.
+#[inline]
+pub fn process_fields<T: ProcessFields, P: Processor>(
+    annotated: &mut Annotated<T>,
+    processor: &mut P,
+    state: &ProcessingState<'_>,
+    fields: enumset::EnumSet<T::Field>,
+) -> ProcessingResult {
+    process_with(annotated, processor, state, |value, _, processor, state| {
+        value.process_fields(processor, state, fields)
+    })
+}
+
+#[inline]
+fn process_with<T: ProcessValue, P: Processor>(
+    annotated: &mut Annotated<T>,
+    processor: &mut P,
+    state: &ProcessingState<'_>,
+    visit: impl FnOnce(&mut T, &mut Meta, &mut P, &ProcessingState<'_>) -> ProcessingResult,
+) -> ProcessingResult {
     let action = processor.before_process(annotated.0.as_ref(), &mut annotated.1, state);
     apply(annotated, |_, _| action)?;
 
     apply(annotated, |value, meta| {
-        ProcessValue::process_value(value, meta, processor, state)
+        visit(value, meta, processor, state)
     })?;
 
     let action = processor.after_process(annotated.0.as_ref(), &mut annotated.1, state);
