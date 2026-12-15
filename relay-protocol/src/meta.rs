@@ -515,33 +515,22 @@ impl Meta {
         self.remarks().iter()
     }
 
-    /// Carries remarks into a derived string without copying errors or the original value.
-    /// A truncated string keeps its own length. A removed one retains its redaction history.
-    pub fn with_redactions_from(mut self, source: &Self, value: Option<&str>) -> Self {
-        if source.remarks().is_empty() {
-            return self;
-        }
-
-        let fits = |remark: &Remark| match (value, remark.range) {
-            (Some(value), Some((_, end))) => end <= value.len(),
-            _ => true,
+    /// Returns the remarks and original length for a copy of the value.
+    /// Validation errors and the original value belong only to the source.
+    pub fn redactions(&self) -> Self {
+        let Some(source) = self.0.as_deref().filter(|m| !m.remarks.is_empty()) else {
+            return Self::default();
         };
-        if self.is_empty()
-            && !source.has_errors()
-            && source.original_value().is_none()
-            && source.iter_remarks().all(fits)
-        {
-            return source.clone();
+        if source.errors.is_empty() && source.original_value.is_none() {
+            return self.clone();
         }
 
-        self.set_original_length(source.original_length());
-        for mut remark in source.iter_remarks().cloned() {
-            if !fits(&remark) {
-                remark.range = None;
-            }
-            self.add_remark(remark);
-        }
-        self
+        let redactions = MetaInner {
+            remarks: source.remarks.clone(),
+            original_length: source.original_length,
+            ..Default::default()
+        };
+        Self(Some(redactions.into()))
     }
 
     /// Whether one hash covers the entire value without other redactions.
@@ -702,37 +691,18 @@ mod tests {
     use super::{Error, Meta, Remark};
 
     #[test]
-    fn test_with_redactions_from_excludes_validation_data() {
+    fn test_redactions_excludes_validation_data() {
         let mut source = Meta::from_error(Error::expected("an ip address"));
         source.set_original_value(Some("invalid".to_owned()));
-        assert!(
-            Meta::default()
-                .with_redactions_from(&source, None)
-                .is_empty()
-        );
+        assert!(source.redactions().is_empty());
 
         source.add_remark(Remark::new(Removed, "@anything:remove"));
+        source.set_original_length(Some(7));
         let mut expected = Meta::default();
         expected.add_remark(Remark::new(Removed, "@anything:remove"));
-        assert_eq!(
-            Meta::default().with_redactions_from(&source, None),
-            expected
-        );
-    }
-
-    #[test]
-    fn test_with_redactions_from_truncated_value() {
-        let mut source = Meta::default();
-        source.add_remark(Remark::with_range(Substituted, "@email", (0, 7)));
-        source.set_original_length(Some(15));
-
-        let mut tag = Meta::default();
-        tag.set_original_length(Some(7));
-        let truncated = tag.with_redactions_from(&source, Some("[em*"));
-        assert_eq!(truncated.original_length(), Some(7));
-        assert_eq!(truncated.remarks(), &[Remark::new(Substituted, "@email")]);
-        let full = Meta::default().with_redactions_from(&source, Some("[email]"));
-        assert_eq!(full, source);
+        expected.set_original_length(Some(7));
+        assert_eq!(source.redactions(), expected);
+        assert_eq!(expected.redactions(), expected);
     }
 
     #[test]
