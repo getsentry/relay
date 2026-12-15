@@ -599,6 +599,21 @@ impl<'a> ProcessingState<'a> {
         self.value_type
     }
 
+    /// Borrows the current path and field attributes with a different value type.
+    pub fn with_value_type(&self, value_type: ValueType) -> ProcessingState<'_> {
+        ProcessingState {
+            parent: self.parent.as_deref().map(BoxCow::Borrowed),
+            path_item: self.path_item.as_ref().map(|item| match item {
+                PathItem::StaticKey(key) => PathItem::StaticKey(key),
+                PathItem::OwnedKey(key) => PathItem::StaticKey(key),
+                PathItem::Index(index) => PathItem::Index(*index),
+            }),
+            attrs: self.attrs.as_deref().map(Cow::Borrowed),
+            value_type: EnumSet::only(value_type),
+            depth: self.depth,
+        }
+    }
+
     /// Returns the field attributes.
     pub fn attrs(&self) -> &FieldAttrs {
         match self.attrs {
