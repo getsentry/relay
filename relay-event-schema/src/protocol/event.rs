@@ -623,13 +623,6 @@ impl Event {
     }
 }
 
-fn or_none(string: &Annotated<impl AsRef<str>>) -> Option<&str> {
-    match string.as_str() {
-        None | Some("") => None,
-        Some(other) => Some(other),
-    }
-}
-
 impl Getter for Event {
     fn get_value(&self, path: &str) -> Option<Val<'_>> {
         let path = path.strip_prefix("event.").or_else(|| {
@@ -650,11 +643,11 @@ impl Getter for Event {
             // Fields in top level structures (called "interfaces" in Sentry)
             "logentry.formatted" => self.logentry.value()?.formatted.value()?.as_ref().into(),
             "logentry.message" => self.logentry.value()?.message.value()?.as_ref().into(),
-            "user.email" => or_none(&self.user.value()?.email)?.into(),
-            "user.id" => or_none(&self.user.value()?.id)?.into(),
+            "user.email" => self.user.value()?.email.nonempty_value()?.as_str().into(),
+            "user.id" => self.user.value()?.id.nonempty_value()?.as_str().into(),
             "user.ip_address" => self.user.value()?.ip_address.as_str()?.into(),
             "user.name" => self.user.value()?.name.as_str()?.into(),
-            "user.segment" => or_none(&self.user.value()?.segment)?.into(),
+            "user.segment" => self.user.value()?.segment.nonempty_value()?.as_str().into(),
             "user.geo.city" => self.user.value()?.geo.value()?.city.as_str()?.into(),
             "user.geo.country_code" => self
                 .user
