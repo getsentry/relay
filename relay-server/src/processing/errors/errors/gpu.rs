@@ -1,12 +1,12 @@
 use super::ErrorPayload;
 use relay_quotas::{DataCategory, RateLimits};
 
-use crate::envelope::{AttachmentItem, AttachmentType, Item, UserReportItem};
+use crate::envelope::{AttachmentItem, Item, UserReportItem};
 use crate::managed::{Counted, Quantities, RecordKeeper};
 use crate::processing::errors::errors::{Context, Expansion, SentryError};
 use crate::processing::errors::{Error, Result, utils};
 
-/// An NVIDIA Aftermath GPU crash dump
+/// An NVIDIA GPU crash dump: Aftermath, or a CUDA core dump.
 ///
 /// Builds the event from the envelope's scope and keeps the dump and any shader debug
 /// info as attachments, to be symbolicated later like a minidump.
@@ -23,7 +23,7 @@ impl SentryError for GpuCrash {
 
     fn try_expand(items: &mut Vec<Item>, ctx: Context<'_>) -> Result<Option<Expansion<Self>>> {
         let Some(dump) = utils::take_item_if::<AttachmentItem>(items, |item| {
-            item.attachment_type() == AttachmentType::NvGpuDump
+            item.attachment_type().is_gpu_dump()
         }) else {
             return Ok(None);
         };

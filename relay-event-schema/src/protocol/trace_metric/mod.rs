@@ -1,5 +1,5 @@
 use relay_protocol::{
-    Annotated, Empty, FromValue, Getter, IntoValue, Object, SkipSerialization, Value,
+    Annotated, Array, Empty, FromValue, Getter, IntoValue, Object, SkipSerialization, Value,
 };
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
@@ -41,7 +41,8 @@ pub struct TraceMetric {
 
     /// The metric value.
     ///
-    /// Should be constrained to a number.
+    /// Should be constrained to a number, except for [`MetricType::Histogram`] metrics which can
+    /// contain a [`HistogramValue`].
     #[metastructure(pii = "maybe", required = true, trim = false)]
     pub value: Annotated<Value>,
 
@@ -51,6 +52,46 @@ pub struct TraceMetric {
 
     /// Additional arbitrary fields for forwards compatibility.
     #[metastructure(additional_properties, retain = false)]
+    pub other: Object<Value>,
+}
+
+/// The value of a [`MetricType::Histogram`] trace metric, a pre-aggregated histogram data point.
+///
+/// Only non-empty buckets, lowest to highest, with inclusive bounds.
+#[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue)]
+pub struct HistogramValue {
+    /// The sum of all observations, approximated from the buckets if the source has none.
+    pub sum: Annotated<f64>,
+
+    /// The amount of observations.
+    pub count: Annotated<u64>,
+
+    /// The smallest observation, or the lower bound of the first bucket.
+    pub min: Annotated<f64>,
+
+    /// The largest observation, or the upper bound of the last bucket.
+    pub max: Annotated<f64>,
+
+    /// The bucket layout of the source histogram, `explicit` or `exponential`.
+    pub kind: Annotated<String>,
+
+    /// The scale of the stored buckets, only for exponential histograms.
+    pub scale: Annotated<i64>,
+
+    /// How often neighbouring buckets were merged, `0` for the original buckets.
+    pub merge_shift: Annotated<u64>,
+
+    /// The lower bounds of the buckets.
+    pub bucket_lowers: Annotated<Array<f64>>,
+
+    /// The upper bounds of the buckets.
+    pub bucket_uppers: Annotated<Array<f64>>,
+
+    /// The amount of observations in each bucket.
+    pub bucket_counts: Annotated<Array<u64>>,
+
+    /// Additional arbitrary fields for forwards compatibility.
+    #[metastructure(additional_properties)]
     pub other: Object<Value>,
 }
 

@@ -27,7 +27,6 @@ use crate::extractors::{RequestMeta, RequestTrust};
 use crate::managed::ManagedEnvelope;
 use crate::metrics::MetricOutcomes;
 use crate::metrics_extraction::ExtractedMetrics;
-use crate::processing::errors::ItemBundleError;
 use crate::processing::relay::RelayProcessor;
 use crate::processing::{self, Forward as _, Output, Outputs, QuotaRateLimiter};
 use crate::service::ServiceError;
@@ -100,9 +99,6 @@ pub enum ProcessingError {
     #[error("failed to apply quotas")]
     QuotasFailed(#[from] RateLimitingError),
 
-    #[error("item bundle processing failed {0:?}")]
-    InvalidItemBundle(#[source] ItemBundleError),
-
     #[cfg(all(sentry, feature = "processing"))]
     #[error("playstation dump processing failed: {0}")]
     InvalidPlaystationDump(String),
@@ -134,7 +130,6 @@ impl ProcessingError {
             Self::InvalidFlamegraph => Some(Outcome::Invalid(DiscardReason::InvalidFlamegraph)),
             Self::DuplicateItem(_) => Some(Outcome::Invalid(DiscardReason::DuplicateItem)),
             Self::NoEventPayload => Some(Outcome::Invalid(DiscardReason::NoEventPayload)),
-            Self::InvalidItemBundle(_) => Some(Outcome::Invalid(DiscardReason::Payload)),
             #[cfg(all(sentry, feature = "processing"))]
             Self::InvalidPlaystationDump(_) => Some(Outcome::Invalid(DiscardReason::Payload)),
             Self::InvalidUnrealReport(err) if err.kind() == Unreal4ErrorKind::BadCompression => {
