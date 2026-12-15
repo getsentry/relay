@@ -1,8 +1,10 @@
-use relay_event_schema::processor::{ProcessValue, ProcessingResult, ProcessingState, Processor};
-use relay_event_schema::protocol::{Breadcrumb, Event};
+use relay_event_schema::processor::{
+    EnumSet, ProcessFields, ProcessValue, ProcessingResult, ProcessingState, Processor,
+};
+use relay_event_schema::protocol::{Breadcrumb, Event, EventField};
 use relay_protocol::{Annotated, ErrorKind, Meta, Object, Value};
 
-/// Replace remaining values and all existing meta with an errors.
+/// Replace remaining values and their metadata with invalid attribute errors.
 fn create_errors(other: &mut Object<Value>) {
     for value in other.values_mut() {
         *value = Annotated::from_error(ErrorKind::InvalidAttribute, None);
@@ -11,6 +13,34 @@ fn create_errors(other: &mut Object<Value>) {
 
 /// Removes unknown, internal and deprecated fields from a payload.
 pub struct RemoveOtherProcessor;
+
+impl RemoveOtherProcessor {
+    /// Report unknown top-level fields and remove nested ones in the selected fields.
+    pub fn process_event_fields(
+        &mut self,
+        event: &mut Event,
+        state: &ProcessingState<'_>,
+        fields: EnumSet<EventField>,
+    ) -> ProcessingResult {
+        if fields.contains(EventField::Other) {
+            // Silently drop Sentry internal and known legacy attributes.
+            for key in [
+                "metadata",
+                "hashes",
+                "applecrashreport",
+                "device",
+                "repos",
+                "query",
+            ] {
+                event.other.remove(key);
+            }
+            create_errors(&mut event.other);
+        }
+
+        // Keep the errors above when clearing nested additional properties.
+        event.process_fields(self, state, fields - EventField::Other)
+    }
+}
 
 impl Processor for RemoveOtherProcessor {
     fn process_other(
@@ -49,27 +79,7 @@ impl Processor for RemoveOtherProcessor {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        // Move the current map out so we don't clear it in `process_other`
-        let mut other = std::mem::take(&mut event.other);
-
-        // Drop Sentry internal attributes
-        other.remove("metadata");
-        other.remove("hashes");
-
-        // Drop known legacy attributes at top-level without errors
-        other.remove("applecrashreport");
-        other.remove("device");
-        other.remove("repos");
-        other.remove("query");
-
-        // Replace remaining values and all existing meta with an errors
-        create_errors(&mut other);
-
-        // Recursively clean all `other`s now. Note that this won't touch the event's other
-        event.process_child_values(self, state)?;
-
-        event.other = other;
-        Ok(())
+        self.process_event_fields(event, state, EnumSet::all())
     }
 }
 
