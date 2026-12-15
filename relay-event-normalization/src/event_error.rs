@@ -42,7 +42,9 @@ impl Processor for EmitEventErrors {
             return Ok(());
         }
 
-        // Only append the original value to the first error if there are multiple.
+        // Only the first error gets the original value. Later PII rules on the source
+        // field scrub its _meta, leaving this diagnostic copy unchanged (PR #6856).
+        // PR #619 exempted additional error properties from default scrubbing.
         let mut original_value = meta.original_value().cloned();
 
         for error in meta.iter_errors() {
