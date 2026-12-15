@@ -39,6 +39,10 @@ pub const ATTACHMENT_VIEW_HIERARCHY_FIELD_NAME: &str = "view-hierarchy.json";
 ///
 /// Used in cases where Relay needs to infer the attachment type from a file or field name.
 pub const ATTACHMENT_NV_GPUDUMP_SUFFIX: &str = ".nv-gpudmp";
+/// Suffix identifying Nvidia CUDA GPU core dumps in crash reports.
+///
+/// Used in cases where Relay needs to infer the attachment type from a file or field name.
+pub const ATTACHMENT_NV_CUDA_DUMP_SUFFIX: &str = ".nvcudmp";
 /// Suffix identifying Nvidia GPU shader debug information companions in crash reports.
 ///
 /// Used in cases where Relay needs to infer the attachment type from a file or field name.

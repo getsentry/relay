@@ -237,6 +237,7 @@ impl UploadContext<'_> {
             // decision instead of inlining them into the envelope.
             AttachmentType::Minidump
             | AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::NvShaderDebug
             | AttachmentType::CompiledShader => &self.upload_minidumps,
             AttachmentType::AppleCrashReport
@@ -328,6 +329,9 @@ impl<'a> AttachmentStrategy for MinidumpAttachmentStrategy<'a> {
         match field.file_name() {
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_GPUDUMP_SUFFIX) => {
                 return AttachmentType::NvGpuDump;
+            }
+            Some(name) if name.ends_with(constants::ATTACHMENT_NV_CUDA_DUMP_SUFFIX) => {
+                return AttachmentType::NvCudaDump;
             }
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_DBG_SUFFIX) => {
                 return AttachmentType::NvShaderDebug;
@@ -464,6 +468,15 @@ async fn multipart_to_items(
     Ok(items)
 }
 
+/// Returns `true` if the Objectstore service is configured.
+#[cfg_attr(not(feature = "processing"), expect(unused_variables))]
+fn has_objectstore(state: &ServiceState) -> bool {
+    #[cfg(feature = "processing")]
+    return state.objectstore().is_some();
+    #[cfg(not(feature = "processing"))]
+    false
+}
+
 /// Creates an [UploadContext].
 async fn upload_context<'a>(
     meta: &RequestMeta,
@@ -505,7 +518,11 @@ async fn upload_context<'a>(
         &scoping.item(DataCategory::Attachment),
     );
 
-    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) {
+    // For processing Relays without an Objectstore (self-hosted) attachments have nowhere to be
+    // uploaded to, so need to be inlined.
+    let can_upload = !state.config().processing_enabled() || has_objectstore(state);
+
+    let upload_minidumps = if !project_config.has_feature(Feature::MinidumpUploads) || !can_upload {
         UploadDecision::Inline
     } else if rate_limits.is_limited() {
         UploadDecision::Drop(rate_limits.clone())
@@ -515,6 +532,8 @@ async fn upload_context<'a>(
 
     let upload_attachments = if matches!(upload_minidumps, UploadDecision::Drop(_)) {
         UploadDecision::Drop(rate_limits)
+    } else if !can_upload {
+        UploadDecision::Inline
     } else if attachment_rate_limits.is_limited() {
         UploadDecision::Drop(attachment_rate_limits)
     } else {
