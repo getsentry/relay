@@ -86,20 +86,20 @@ fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
     })
 }
 
-/// Read a present value when its remarks permit using it as a source.
+/// Returns a present value when its remarks permit using it as a source.
 pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
     field.value().filter(|_| !has_modifying_remark(field))
 }
 
 /// Result of resolving an IP before inbound filtering.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ResolvedClientIp {
     // A transport IP admitted only for hashing must never become a filterable user field.
     hash_only_ip: Option<ProtocolIp>,
 }
 
 impl ResolvedClientIp {
-    /// Apply user PII after inbound filtering and before deriving span tags.
+    /// Applies user PII after inbound filtering and before deriving span tags.
     pub fn scrub_user(
         self,
         user: &mut Annotated<User>,
@@ -138,6 +138,7 @@ pub fn process_event_ip(
 }
 
 /// Inputs used to resolve a user IP on events and replays.
+#[derive(Debug)]
 pub struct ClientIpConfig<'a> {
     pub platform: Option<&'a str>,
     pub sdk: Option<&'a ClientSdkInfo>,
@@ -160,7 +161,7 @@ fn field_value_mut<T>(field: &mut Annotated<T>) -> Result<&mut T, Unavailable> {
     field.value_mut().as_mut().ok_or(Missing)
 }
 
-/// Update the request payload's marker and read a concrete address only when needed for fallback.
+/// Updates the request payload's marker and reads a concrete address only when needed for fallback.
 fn normalize_request_ip(
     request: &mut Annotated<Request>,
     transport: Option<IpAddr>,
@@ -191,7 +192,7 @@ fn infer_ip_setting(sdk: Option<&ClientSdkInfo>) -> AutoInferSetting {
         .unwrap_or_default()
 }
 
-/// Normalize the request and user IPs and fill missing `user.geo` from the City database.
+/// Normalizes the request and user IPs and fills missing `user.geo` from the City database.
 /// Return any IP reserved for hashing after filtering.
 pub fn process_user_ip_and_geo(
     request: &mut Annotated<Request>,
@@ -392,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn test_event_ip_sources_without_connection() {
+    fn test_process_event_ip_without_connection() {
         // An HTTP integration test always has at least the loopback peer.
         let config = NormalizationConfig {
             infer_ip_address: true,
@@ -419,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transport_fallback_with_upstream_redaction() {
+    fn test_process_event_ip_upstream_redaction() {
         let db = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
         let config = NormalizationConfig {
             client_ip: Some("89.160.20.112".parse().unwrap()),
@@ -477,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ip_fallback_after_both_rule_sets() {
+    fn test_scrub_user_ip_fallback_after_both_rule_sets() {
         let advanced = serde_json::from_value(json!({
             "applications": {"$user.ip_address": ["@ip:hash"]}
         }))
