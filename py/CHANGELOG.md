@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix `pii_strip_event` skipping original strings in `_meta` when PII rules target a field by path. ([#6856](https://github.com/getsentry/relay/pull/6856))
+
 ## 0.10.4
 
 - Add the `jwt` PII rule type. ([#6786](https://github.com/getsentry/relay/pull/6786))

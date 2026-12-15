@@ -686,6 +686,33 @@ mod tests {
     }
 
     #[test]
+    fn test_scrub_original_value_by_index() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"extra.items.0 && $string": ["@ip:replace"]}
+        }))
+        .unwrap();
+        let mut event = Annotated::<Event>::from_json(
+            r#"{
+                "extra": {"items": [42, 43]},
+                "_meta": {"extra": {"items": {
+                    "0": {"": {"val": "from 192.0.2.1"}},
+                    "1": {"": {"val": "from 192.0.2.2"}}
+                }}}
+            }"#,
+        )
+        .unwrap();
+
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+
+        let value: serde_json::Value = serde_json::from_str(&event.to_json().unwrap()).unwrap();
+        assert_eq!(value["extra"]["items"], json!([42, 43]));
+        let items = &value["_meta"]["extra"]["items"];
+        assert_eq!(items["0"][""]["val"], "from [ip]");
+        assert_eq!(items["1"][""]["val"], "from 192.0.2.2");
+    }
+
+    #[test]
     fn test_remark_overlap() {
         let mut data = Annotated::<Event>::from_json_bytes(
             br#"{
