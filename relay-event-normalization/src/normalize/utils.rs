@@ -108,12 +108,11 @@ pub fn extract_http_status_code(event: &Event) -> Option<String> {
 
 /// Computes the transaction event's "user" tag from the event's user.
 pub fn get_event_user_tag(user: &User) -> Option<String> {
-    let ip = value_without_modifying_remark(&user.ip_address);
     format_user_tag(
         user.id.as_user_identifier().map(AsRef::as_ref),
         user.username.as_user_identifier().map(AsRef::as_ref),
         user.email.as_user_identifier().map(String::as_str),
-        ip.and_then(|ip| match ip.parsed() {
+        value_without_modifying_remark(&user.ip_address).and_then(|ip| match ip.parsed() {
             ParsedIp::Address(_) => Some(ip.as_str()),
             ParsedIp::Auto | ParsedIp::Replacement => None,
         }),
