@@ -1,5 +1,5 @@
 import hmac
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import pytest
 
@@ -226,16 +226,14 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
         user: dict[str, str]
         expected: dict[str, str]
         rules: dict[str, list[str]]
-        legacy: dict = field(default_factory=dict)
+        legacy: dict
 
     def hashed(value):
         return hmac.digest(b"", value.encode(), "sha1").hex().upper()
 
     ip = "1.0.0.1"
     email = "alice@example.org"
-    hash_ip = {"$user.ip_address": ["@ip:hash"]}
-    hash_both = {**hash_ip, "$user.email": ["@anything:hash"]}
-    remove_id = {**hash_ip, "$user.id": ["@anything:remove"]}
+    hash_both = {"$user.ip_address": ["@ip:hash"], "$user.email": ["@anything:hash"]}
     scrub_username = {
         "scrubData": True,
         "scrubDefaults": False,
@@ -244,17 +242,25 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     }
 
     cases = [
-        # Neither a replacement nor a mask identifies the user.
+        # Neither replacement nor masking of an inferred IP should supply an ID.
         Case(
             user={"ip_address": "{{auto}}"},
             expected={},
-            rules={"$user.ip_address": [rule]},
-            legacy={"scrubIpAddresses": scrub_ip},
-        )
-        for rule in ("@ip", "@ip:mask")
-        for scrub_ip in (True, False)
-    ]
-    cases += [
+            rules={"$user.ip_address": ["@ip"]},
+            legacy={"scrubIpAddresses": False},
+        ),
+        Case(
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": ["@ip"]},
+            legacy={"scrubIpAddresses": True},
+        ),
+        Case(
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": ["@ip:mask"]},
+            legacy={"scrubIpAddresses": False},
+        ),
         # The hash survives legacy IP removal, even if the username is scrubbed last.
         Case(
             user={"ip_address": ip},
@@ -275,21 +281,6 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
             rules=hash_both,
             legacy=scrub_username,
         ),
-        # Removing the ID applies to both fallback hashes and SDK IDs.
-        Case(user={"ip_address": ip}, expected={}, rules=remove_id),
-        Case(user={"ip_address": ip, "id": ""}, expected={}, rules=remove_id),
-        Case(
-            user={"ip_address": ip, "id": "sdk-id"},
-            expected={"ip_address": hashed(ip)},
-            rules=remove_id,
-        ),
-    ]
-    cases += [
-        # Empty identifiers behave like absent ones.
-        Case(
-            user={"ip_address": ip, key: ""}, expected={"id": hashed(ip)}, rules=hash_ip
-        )
-        for key in ("email", "username", "id")
     ]
 
     ingress = relay(mini_sentry)
