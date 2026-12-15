@@ -27,6 +27,7 @@
 
 - Apply request IP scrubbing before inferring the user IP for filtering, user IDs, and span tags. City lookup can still use the original address. ([#6837](https://github.com/getsentry/relay/pull/6837))
 - Bump symbolic so Unreal crash parsing caps the length of individual values in the crash context XML. ([#6767](https://github.com/getsentry/relay/pull/6767))
+- Drop masked or replaced span user identities so placeholders such as `ip:[ip]` do not group unrelated users together. ([#6849](https://github.com/getsentry/relay/pull/6849))
 - Keep empty strings, arrays and objects in span `data` when converting transaction spans to streamed spans. ([#6725](https://github.com/getsentry/relay/pull/6725))
 - Prefer an explicit `user_agent.original` over transport client hints when inferring browser fields for logs, spans, and trace metrics. ([#6716](https://github.com/getsentry/relay/pull/6716))
 - Validate credit card numbers before scrubbing them: require a valid Luhn checksum and skip digits that are part of a decimal number. ([#6721](https://github.com/getsentry/relay/pull/6721), [#6730](https://github.com/getsentry/relay/pull/6730))
