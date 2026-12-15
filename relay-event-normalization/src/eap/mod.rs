@@ -381,30 +381,27 @@ pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
         return;
     };
 
-    if attributes.contains_key(SENTRY__USER) {
-        if let Some(user) = attributes.get_annotated_value_mut(SENTRY__USER)
-            && !user.meta().preserves_user_identity()
-        {
-            user.set_value(None);
+    if let Some(Annotated(attribute, meta)) = attributes.0.get_mut(SENTRY__USER) {
+        let Some(attribute) = attribute else {
+            return;
+        };
+        let user = &mut attribute.value.value;
+        if user.as_user_identifier().is_some() {
+            return;
         }
-        return;
+        // Only a blank, unmarked destination can be filled from another identifier.
+        if !meta.is_empty() || !user.is_empty() {
+            user.set_value(None);
+            return;
+        }
+        attributes.remove(SENTRY__USER);
     }
 
-    let get = |key| {
-        let value = attributes.get_annotated_value(key)?;
-        if value
-            .meta()
-            .iter_remarks()
-            .any(|r| r.ty != RemarkType::Pseudonymized)
-        {
-            return None;
-        }
-        match value.value()? {
-            Value::String(s) => Some(Cow::Borrowed(s.as_str())),
-            Value::I64(i) => Some(Cow::Owned(i.to_string())),
-            Value::U64(u) => Some(Cow::Owned(u.to_string())),
-            _ => None,
-        }
+    let get = |key| match attributes.get_annotated_value(key)?.as_user_identifier()? {
+        Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+        Value::I64(i) => Some(Cow::Owned(i.to_string())),
+        Value::U64(u) => Some(Cow::Owned(u.to_string())),
+        _ => None,
     };
 
     let user = format_user_tag(
@@ -2848,6 +2845,21 @@ mod tests {
         }"#,
         );
         assert_eq!(user, None);
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_keeps_trimmed_prefix() {
+        let user = normalized_sentry_user(
+            r#"{
+              "user.id": {"type": "string", "value": "..."},
+              "user.name": {"type": "string", "value": "abc..."},
+              "_meta": {
+                "user.id": {"value": {"": {"rem": [["!limit", "s", 0, 3]]}}},
+                "user.name": {"value": {"": {"rem": [["!limit", "s", 3, 6]]}}}
+              }
+            }"#,
+        );
+        assert_eq!(user.as_deref(), Some("username:abc..."));
     }
 
     #[test]
