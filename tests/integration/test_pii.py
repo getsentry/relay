@@ -244,7 +244,7 @@ def test_scrub_remote_addr_user_ip(mini_sentry, relay, fields, expected_ip):
 
 
 def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
-    @dataclass
+    @dataclass(kw_only=True)
     class Case:
         user: dict[str, str]
         expected: dict[str, str]
@@ -269,38 +269,49 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     cases = [
         # Neither a replacement nor a mask identifies the user.
         Case(
-            {"ip_address": "{{auto}}"},
-            {},
-            {"$user.ip_address": [rule]},
-            {"scrubIpAddresses": scrub_ip},
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": [rule]},
+            legacy={"scrubIpAddresses": scrub_ip},
         )
         for rule in ("@ip", "@ip:mask")
         for scrub_ip in (True, False)
     ]
     cases += [
         # The hash survives legacy IP removal, even if the username is scrubbed last.
-        Case({"ip_address": ip}, {"id": hashed(ip)}, hash_both, scrub_username),
         Case(
-            {"ip_address": ip, "username": "original"},
-            {"id": hashed(ip), "username": "[Filtered]"},
-            hash_both,
-            scrub_username,
+            user={"ip_address": ip},
+            expected={"id": hashed(ip)},
+            rules=hash_both,
+            legacy=scrub_username,
+        ),
+        Case(
+            user={"ip_address": ip, "username": "original"},
+            expected={"id": hashed(ip), "username": "[Filtered]"},
+            rules=hash_both,
+            legacy=scrub_username,
         ),
         # A hashed email still takes precedence over the IP.
         Case(
-            {"ip_address": ip, "username": "original", "email": email},
-            {"email": hashed(email), "username": "[Filtered]"},
-            hash_both,
-            scrub_username,
+            user={"ip_address": ip, "username": "original", "email": email},
+            expected={"email": hashed(email), "username": "[Filtered]"},
+            rules=hash_both,
+            legacy=scrub_username,
         ),
         # Removing the ID applies to both fallback hashes and SDK IDs.
-        Case({"ip_address": ip}, {}, remove_id),
-        Case({"ip_address": ip, "id": ""}, {}, remove_id),
-        Case({"ip_address": ip, "id": "sdk-id"}, {"ip_address": hashed(ip)}, remove_id),
+        Case(user={"ip_address": ip}, expected={}, rules=remove_id),
+        Case(user={"ip_address": ip, "id": ""}, expected={}, rules=remove_id),
+        Case(
+            user={"ip_address": ip, "id": "sdk-id"},
+            expected={"ip_address": hashed(ip)},
+            rules=remove_id,
+        ),
     ]
     cases += [
         # Empty identifiers behave like absent ones.
-        Case({"ip_address": ip, key: ""}, {"id": hashed(ip)}, hash_ip)
+        Case(
+            user={"ip_address": ip, key: ""}, expected={"id": hashed(ip)}, rules=hash_ip
+        )
         for key in ("email", "username", "id")
     ]
 
