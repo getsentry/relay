@@ -18,7 +18,7 @@ fn create_message(body: &Body) -> String {
 
     if *report_only {
         format!(
-            "Integrity policy would block {destination} from '{blocked_url}', but does not due to report-only configuration"
+            "Integrity policy would have blocked {destination} from '{blocked_url}', but did not due to report-only configuration"
         )
     } else {
         format!("Integrity policy blocked {destination} from '{blocked_url}'")
