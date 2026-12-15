@@ -258,6 +258,12 @@ where
     pub fn as_str(&self) -> Option<&str> {
         self.value().map(AsRef::as_ref)
     }
+
+    /// Returns an ID, username or email only if it can still identify the user after scrubbing.
+    pub fn as_user_identifier(&self) -> Option<&str> {
+        self.as_str()
+            .filter(|_| self.meta().preserves_user_identity())
+    }
 }
 
 impl Annotated<Value> {
