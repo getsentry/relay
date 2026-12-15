@@ -39,6 +39,7 @@
 - Reject envelopes with an envelope header larger than 7 MiB or an item header larger than 10 KiB. ([#6812](https://github.com/getsentry/relay/pull/6812))
 - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
 - Fallback to inlining attachments send to the `/minidump` endpoint if there is no objectstore configured. ([#6851](https://github.com/getsentry/relay/pull/6851))
+- Apply path-based PII rules to original strings stored in `_meta`. ([#6856](https://github.com/getsentry/relay/pull/6856))
 
 **Internal**:
 
