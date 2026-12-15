@@ -497,12 +497,12 @@ impl Processor for PiiProcessor<'_> {
     }
 }
 
-/// Whether a replacement IP may supply the ID after scrubbing the user.
+/// Never overwrite a supplied or redacted ID. Only usable identifiers block the fallback.
 fn user_needs_id(user: &User) -> bool {
     user.id.value().is_none()
         && user.id.meta().is_empty()
-        && user.email.value().is_none()
-        && user.username.value().is_none()
+        && user.email.as_user_identifier().is_none()
+        && user.username.as_user_identifier().is_none()
 }
 
 fn remove_replaced_ip(user: &mut User) {
