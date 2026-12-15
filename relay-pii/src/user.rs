@@ -19,17 +19,11 @@ pub fn scrub<'a>(
     first: &mut PiiProcessor<'a>,
     mut legacy: Option<PiiProcessor<'a>>,
 ) -> ProcessingResult {
-    let mut hashed = false;
-    for processor in std::iter::once(&mut *first).chain(legacy.as_mut()) {
-        if hashed {
-            // Legacy rules can remove both the IP and the identifier blocking promotion.
-            // Keep the hash in place until we know which destination's rules to apply.
-            user.process_fields(processor, state, !(UserField::Id | UserField::IpAddress))?;
-            if user_needs_id(user) {
-                break;
-            }
-            return user.process_fields(processor, state, UserField::IpAddress.into());
-        }
+    let mut processors = std::iter::once(&mut *first).chain(legacy.as_mut());
+    loop {
+        let Some(processor) = processors.next() else {
+            return Ok(());
+        };
 
         // An empty ID with metadata (for example, a removal remark) must stay untouched.
         let source = user.ip_address.value().map(IpAddr::parsed);
@@ -40,25 +34,34 @@ pub fn scrub<'a>(
 
         // Visit the empty ID only if we populate it below.
         user.process_fields(processor, state, !UserField::Id)?;
-        if let Some(ip) = user.ip_address.value() {
-            match ip.parsed() {
-                ParsedIp::Replacement => {
-                    hashed = user.ip_address.meta().is_fully_pseudonymized(ip.as_str());
-                    if !hashed && user_needs_id(user) {
-                        remove_replaced_ip(user);
-                    }
-                }
-                ParsedIp::Auto | ParsedIp::Address(_) => {}
-            }
+        let Some(ip) = user.ip_address.value() else {
+            continue;
+        };
+        match ip.parsed() {
+            ParsedIp::Auto | ParsedIp::Address(_) => continue,
+            ParsedIp::Replacement => {}
+        }
+        if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
+            break;
+        }
+        if user_needs_id(user) {
+            take_replaced_ip(user);
         }
     }
 
-    if hashed && user_needs_id(user) {
-        user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
-        remove_replaced_ip(user);
+    // Legacy rules can remove both the IP and the identifier blocking promotion.
+    // Keep the hash in place until we know which destination's rules to apply.
+    let mut remaining = processors.next();
+    if let Some(processor) = remaining.as_deref_mut() {
+        user.process_fields(processor, state, !(UserField::Id | UserField::IpAddress))?;
+    }
+    if user_needs_id(user) {
+        user.id = take_replaced_ip(user).map_value(|ip| ip.into_inner().into());
         for processor in std::iter::once(first).chain(legacy.as_mut()) {
             user.process_fields(processor, state, UserField::Id.into())?;
         }
+    } else if let Some(processor) = remaining {
+        user.process_fields(processor, state, UserField::IpAddress.into())?;
     }
     Ok(())
 }
@@ -69,11 +72,12 @@ fn user_needs_id(user: &User) -> bool {
         && user.username.as_user_identifier().is_none()
 }
 
-fn remove_replaced_ip(user: &mut User) {
-    user.ip_address = Annotated::empty();
+fn take_replaced_ip(user: &mut User) -> Annotated<IpAddr> {
+    let ip = mem::take(&mut user.ip_address);
     user.ip_address
         .meta_mut()
         .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
+    ip
 }
 
 #[cfg(test)]
@@ -82,7 +86,38 @@ mod tests {
     use relay_protocol::{Annotated, RemarkType};
     use serde_json::json;
 
-    use crate::ProjectPiiProcessor;
+    use crate::{DataScrubbingConfig, ProjectPiiProcessor};
+
+    #[test]
+    fn test_ip_hash_preserves_removed_id() {
+        let advanced = serde_json::from_value(json!({
+            "applications": {"$user.ip_address": ["@ip:hash"]}
+        }))
+        .unwrap();
+        // A previous Relay serialized the removed ID as null with a removal remark.
+        let mut user = Annotated::<User>::from_json(
+            r#"{
+                "id": null,
+                "ip_address": "192.0.2.1",
+                "_meta": {"id": {"": {"rem": [["@anything:remove", "x"]]}}}
+            }"#,
+        )
+        .unwrap()
+        .into_value()
+        .unwrap();
+        let removed_id = user.id.clone();
+
+        ProjectPiiProcessor::new(Some(&advanced), None)
+            .scrub_event_user(&mut user)
+            .unwrap();
+
+        assert_eq!(user.id, removed_id);
+        assert!(
+            user.ip_address
+                .meta()
+                .is_fully_pseudonymized(user.ip_address.as_str().unwrap())
+        );
+    }
 
     #[test]
     fn test_deferred_ip_hash_respects_id_removal() {
@@ -93,13 +128,12 @@ mod tests {
             }
         }))
         .unwrap();
-        let legacy = serde_json::from_value(json!({
-            "applications": {
-                "$user.email": ["@anything:remove"],
-                "$user.ip_address": ["@anything:remove"],
-            }
-        }))
-        .unwrap();
+        let legacy = DataScrubbingConfig {
+            scrub_data: true,
+            scrub_ip_addresses: true,
+            sensitive_fields: vec!["email".to_owned()],
+            ..Default::default()
+        };
         let mut user = Annotated::<User>::from_json(
             r#"{"email":"alex@example.org","ip_address":"192.0.2.1"}"#,
         )
@@ -107,11 +141,11 @@ mod tests {
         .into_value()
         .unwrap();
 
-        ProjectPiiProcessor::new(Some(&advanced), Some(&legacy))
+        ProjectPiiProcessor::new(Some(&advanced), legacy.pii_config().as_ref())
             .scrub_event_user(&mut user)
             .unwrap();
 
-        assert!(user.email.value().is_none());
+        assert_eq!(user.email.as_str(), Some("[Filtered]"));
         assert!(user.ip_address.value().is_none());
         assert!(user.id.value().is_none());
         // The advanced rule must see the ID even though legacy rules triggered promotion.
