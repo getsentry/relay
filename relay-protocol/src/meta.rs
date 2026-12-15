@@ -517,7 +517,7 @@ impl Meta {
         self.remarks().iter()
     }
 
-    /// Carry remarks into a derived string without copying errors or the original value.
+    /// Carries remarks into a derived string without copying errors or the original value.
     /// A truncated string keeps its own length. A removed one retains its redaction history.
     pub fn with_redactions_from(mut self, source: &Self, value: Option<&str>) -> Self {
         if source.remarks().is_empty() {
@@ -707,7 +707,7 @@ mod tests {
     use super::{Error, Meta, Remark};
 
     #[test]
-    fn test_redactions_exclude_validation_data() {
+    fn test_with_redactions_from_excludes_validation_data() {
         let mut source = Meta::from_error(Error::expected("an ip address"));
         source.set_original_value(Some("invalid".to_owned()));
         assert!(
@@ -726,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn test_redactions_truncated_value() {
+    fn test_with_redactions_from_truncated_value() {
         let mut source = Meta::default();
         source.add_remark(Remark::with_range(Substituted, "@email", (0, 7)));
         source.set_original_length(Some(15));
@@ -756,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn test_trimmed_user_identity() {
+    fn test_preserves_user_identity_after_trimming() {
         let mut meta = Meta::default();
         meta.add_remark(Remark::with_range(Substituted, "!limit", (0, 3)));
         assert!(!meta.preserves_user_identity());

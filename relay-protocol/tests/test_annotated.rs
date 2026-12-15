@@ -99,7 +99,7 @@ fn test_annotated_deserialize_with_meta() {
 }
 
 #[test]
-fn test_cloned_meta_can_be_scrubbed_independently() {
+fn test_clone_meta_independent_scrubbing() {
     let mut source = Meta::default();
     source.add_remark(Remark::new(RemarkType::Removed, "rule"));
     source.set_original_value(Some("original".to_owned()));

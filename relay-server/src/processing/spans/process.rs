@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use relay_config::ByteSize;
 use relay_conventions::attributes::SENTRY__SEGMENT__ID;
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::{Ingress, Pipeline};
 use relay_event_normalization::{
     AsnLookup, CityLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
@@ -235,10 +236,7 @@ pub fn normalize(
     let settings = spans.settings;
     let user_agent = utils::normalize::user_agent(spans.headers.meta(), settings.infer_user_agent);
     let ingress = spans.ingress.clone();
-    let asn_lookup = asn_lookup.filter(|_| {
-        ctx.project_info
-            .has_feature(relay_dynamic_config::Feature::ClientAsnLookup)
-    });
+    let asn_lookup = asn_lookup.filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup));
 
     spans.retain_with_context(
         |spans| (&mut spans.spans, &spans.headers),

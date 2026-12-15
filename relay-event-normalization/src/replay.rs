@@ -95,7 +95,7 @@ pub fn normalize(
     .expect("no PII rules");
 }
 
-/// Normalize replay metadata and apply project rules before the request can supply the user IP.
+/// Normalizes replay metadata and applies project rules before the request can supply the user IP.
 pub fn normalize_with_pii(
     replay: &mut Annotated<Replay>,
     client_ip: Option<IpAddr>,
