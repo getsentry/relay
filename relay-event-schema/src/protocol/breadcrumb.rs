@@ -46,6 +46,7 @@ use crate::protocol::{EventId, Level, Timestamp};
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue, ProcessValue)]
 #[metastructure(process_func = "process_breadcrumb", value_type = "Breadcrumb")]
+#[metastructure(process_fields = "BreadcrumbField")]
 pub struct Breadcrumb {
     /// The timestamp of the breadcrumb. Recommended.
     ///
