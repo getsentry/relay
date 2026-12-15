@@ -43,7 +43,7 @@ fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
     })
 }
 
-/// Read a present value when its remarks permit using it as a source.
+/// Returns a present value when its remarks permit using it as a source.
 pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
     field.value().filter(|_| !has_modifying_remark(field))
 }
