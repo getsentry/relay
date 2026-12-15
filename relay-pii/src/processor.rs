@@ -65,26 +65,11 @@ impl<'a> ProjectPiiProcessor<'a> {
         self.advanced.is_none() && self.legacy.is_none()
     }
 
-    /// The event user was already scrubbed before extracting span tags.
+    /// Scrub the rest of the event without revisiting the user used for span tags.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
-        if self.is_empty() {
-            return Ok(());
-        }
-        let Some(inner) = event.value_mut() else {
-            return Ok(());
-        };
-        let user = mem::take(&mut inner.user);
-        let result = self.scrub_event(event);
-        if let Some(inner) = event.value_mut() {
-            inner.user = user;
-        }
-        result
-    }
-
-    /// Apply both rule sets to an event at its schema root.
-    fn scrub_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
         for config in [self.advanced, self.legacy].into_iter().flatten() {
             let mut processor = PiiProcessor::new(config.compiled());
+            processor.user_already_scrubbed = true;
             process_value(event, &mut processor, ProcessingState::root())?;
         }
         Ok(())
@@ -96,6 +81,7 @@ pub struct PiiProcessor<'a> {
     /// Controls how rules are applied to attributes.
     attribute_mode: AttributeMode,
     compiled_config: &'a CompiledPiiConfig,
+    user_already_scrubbed: bool,
 }
 
 impl<'a> PiiProcessor<'a> {
@@ -106,6 +92,7 @@ impl<'a> PiiProcessor<'a> {
         PiiProcessor {
             compiled_config,
             attribute_mode: AttributeMode::Object,
+            user_already_scrubbed: false,
         }
     }
 
@@ -115,7 +102,6 @@ impl<'a> PiiProcessor<'a> {
         self
     }
 
-    /// Keeps a full IP hash until both rule sets have had a chance to remove other identifiers.
     fn scrub_user(
         &mut self,
         user: &mut User,
@@ -123,23 +109,37 @@ impl<'a> PiiProcessor<'a> {
         mut legacy: Option<Self>,
     ) -> ProcessingResult {
         let mut hashed = self.scrub_user_fields(user, state)?;
-        let mut saved_hash = None;
+        let mut deferred = None;
         if let Some(legacy) = &mut legacy {
-            // Legacy IP removal must not discard an eligible advanced hash.
-            saved_hash = hashed.then(|| user.ip_address.clone());
+            if hashed && user_needs_id(user) {
+                // Legacy rules can scrub the new ID as part of their normal user pass.
+                self.promote_ip_hash(user, state, None)?;
+                return user.process_child_values(legacy, state);
+            }
+            // Legacy rules can remove both the IP and the identifier blocking its promotion.
+            deferred = hashed.then(|| user.ip_address.clone());
             hashed = legacy.scrub_user_fields(user, state)?;
         }
 
-        if (hashed || saved_hash.is_some()) && user_needs_id(user) {
-            let hash = saved_hash.unwrap_or_else(|| mem::take(&mut user.ip_address));
-            user.id = hash.map_value(|ip| ip.into_inner().into());
-            remove_replaced_ip(user);
-            self.scrub_user_id(user, state)?;
+        if (hashed || deferred.is_some()) && user_needs_id(user) {
+            self.promote_ip_hash(user, state, deferred)?;
             if let Some(mut legacy) = legacy {
                 legacy.scrub_user_id(user, state)?;
             }
         }
         Ok(())
+    }
+
+    fn promote_ip_hash(
+        &mut self,
+        user: &mut User,
+        state: &ProcessingState<'_>,
+        deferred: Option<Annotated<IpAddr>>,
+    ) -> ProcessingResult {
+        let hash = deferred.unwrap_or_else(|| mem::take(&mut user.ip_address));
+        user.id = hash.map_value(|ip| ip.into_inner().into());
+        remove_replaced_ip(user);
+        self.scrub_user_id(user, state)
     }
 
     fn scrub_user_id(&mut self, user: &mut User, state: &ProcessingState<'_>) -> ProcessingResult {
@@ -403,6 +403,9 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
+        if self.user_already_scrubbed {
+            return Ok(());
+        }
         self.scrub_user(user, state, None)
     }
 
