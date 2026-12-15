@@ -258,12 +258,6 @@ where
     pub fn as_str(&self) -> Option<&str> {
         self.value().map(AsRef::as_ref)
     }
-
-    /// Returns an ID, username or email only if it can still identify the user after scrubbing.
-    pub fn as_user_identifier(&self) -> Option<&str> {
-        self.as_str()
-            .filter(|_| self.meta().preserves_user_identity())
-    }
 }
 
 impl Annotated<Value> {
@@ -278,6 +272,17 @@ impl<T> Annotated<T>
 where
     T: Empty,
 {
+    /// Returns a nonempty value, regardless of whether the field has metadata.
+    pub fn nonempty_value(&self) -> Option<&T> {
+        self.value().filter(|value| !value.is_empty())
+    }
+
+    /// Returns a nonempty identifier whose scrubbing history permits user attribution.
+    pub fn as_user_identifier(&self) -> Option<&T> {
+        self.nonempty_value()
+            .filter(|_| self.meta().preserves_user_identity())
+    }
+
     /// Returns whether this value should be skipped during serialization.
     ///
     /// An `Annotated<T>` is always serialized if it has meta data. Otherwise, serialization
@@ -447,5 +452,41 @@ impl<T> From<Result<T, Error>> for Annotated<T> {
 impl<T> Default for Annotated<T> {
     fn default() -> Annotated<T> {
         Annotated::empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Annotated;
+    use crate::RemarkType::{Masked, Pseudonymized, Removed, Substituted};
+    use crate::{Empty, Remark};
+
+    #[test]
+    fn test_user_identifier_eligibility() {
+        let hash = Remark::new(Pseudonymized, "@ip:hash");
+        let trim = Remark::with_range(Substituted, "!limit", (3, 6));
+        let mask = Remark::new(Masked, "@anything:mask");
+        let replace = Remark::new(Substituted, "@email");
+        let remove = Remark::new(Removed, "@anything:remove");
+
+        // A redacted ID is neither a usable identifier nor a place to write a fallback.
+        for (text, remark, usable, can_backfill) in [
+            (None, None, false, true),
+            (Some(""), None, false, true),
+            (Some("0"), None, true, false),
+            (Some("hash"), Some(hash), true, false),
+            (Some("abc..."), Some(trim), true, false),
+            (Some("***"), Some(mask), false, false),
+            (Some("[email]"), Some(replace.clone()), false, false),
+            (Some(""), Some(replace), false, false),
+            (None, Some(remove), false, false),
+        ] {
+            let mut field = Annotated::<String>::from(text.map(str::to_owned));
+            if let Some(remark) = remark {
+                field.meta_mut().add_remark(remark);
+            }
+            assert_eq!(field.as_user_identifier().is_some(), usable, "{field:?}");
+            assert_eq!(field.is_empty(), can_backfill, "{field:?}");
+        }
     }
 }

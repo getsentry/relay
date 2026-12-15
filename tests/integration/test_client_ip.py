@@ -161,10 +161,13 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             entry.send_event(project_id, tx)
             event = mini_sentry.get_captured_envelope().get_transaction_event()
             user = event.get("user") or {}
+            tags = event["spans"][0].get("sentry_tags") or {}
             for key in ("id", "username", "email"):
                 assert user.get(key) == case.expected_user.get(key), (case.id, key)
-            tags = event["spans"][0].get("sentry_tags") or {}
-            assert tags.get("user.id") == case.expected_user.get("id"), case.id
+                assert tags.get(f"user.{key}") == case.expected_user.get(key), (
+                    case.id,
+                    key,
+                )
             assert tags.get("user") == case.expected_tag, case.id
             assert tags.get("user.ip") is None, case.id
 
@@ -231,6 +234,12 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
                 expected_tag=None,
             ),  # The same text from the SDK has no such metadata and gets masked.
             UserCase(
+                id="empty-id-with-username",
+                supplied={"id": "", "username": "alice"},
+                expected_user={"username": "alice"},
+                expected_tag="username:alice",
+            ),
+            UserCase(
                 id="masked-id-with-username",
                 supplied={"id": "123", "username": "alice"},
                 expected_user={"id": "***", "username": "alice"},
@@ -252,6 +261,12 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
         entry=ingress,
         rules={**HASH_USER_IP, "$user.email": ["@email"]},
         cases=(
+            UserCase(
+                id="empty-identifiers-two-hops",
+                supplied={"id": "", "username": "", "email": ""},
+                expected_user={"id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),
             UserCase(
                 id="replaced-email-two-hops",
                 supplied={"email": "alice@example.org"},
