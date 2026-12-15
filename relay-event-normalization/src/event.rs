@@ -26,6 +26,7 @@ use relay_event_schema::protocol::{
     ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
     Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
     RemarkType, TryFromFloatError, Value,
@@ -237,17 +238,17 @@ pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfi
 ///
 /// Both read the normalized user before PII scrubbing. Embedded spans inherit the
 /// scrubbed user, so their size limit must be applied after deriving the tags.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct PendingEventNormalization {
     span_processing: Option<FinalProcessing>,
 }
 
 impl PendingEventNormalization {
-    /// Scrub the accepted user before copying any identifying fields into embedded spans.
+    /// Scrubs the accepted user before copying any identifying fields into embedded spans.
     pub fn finish(
         self,
         event: &mut Annotated<Event>,
-        rules: relay_pii::ProjectPiiProcessor<'_>,
+        rules: ProjectPiiProcessor<'_>,
         max_tag_value_length: usize,
         span_allowed_hosts: &[String],
     ) -> processor::ProcessingResult {
@@ -273,7 +274,7 @@ impl PendingEventNormalization {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct FinalProcessing {
     trim: bool,
     remove_other: bool,
@@ -306,11 +307,11 @@ impl FinalProcessing {
     }
 }
 
-/// Normalize the event for inbound filters before scrubbing the user for span tags.
+/// Normalizes the event for inbound filters before scrubbing the user for span tags.
 pub fn normalize_event_before_filter(
     event: &mut Annotated<Event>,
     config: &NormalizationConfig,
-    rules: relay_pii::ProjectPiiProcessor<'_>,
+    rules: ProjectPiiProcessor<'_>,
 ) -> Result<PendingEventNormalization, ProcessingAction> {
     let mut pending = PendingEventNormalization::default();
     let final_processing = FinalProcessing {

@@ -9,6 +9,8 @@ use relay_conventions::attributes::HTTP__RESPONSE__STATUS_CODE;
 use relay_event_schema::protocol::{Event, ParsedIp, ResponseContext, Span, TraceContext, User};
 use relay_protocol::{Annotated, Value};
 
+use crate::client_ip::value_without_modifying_remark;
+
 /// Used to decide when to extract mobile-specific tags.
 pub const MOBILE_SDKS: [&str; 4] = [
     "sentry.cocoa",
@@ -116,9 +118,7 @@ pub fn get_event_user_tag(user: &User) -> Option<String> {
         identity(&user.id).map(|id| id.as_str()),
         identity(&user.username).map(|name| name.as_str()),
         identity(&user.email).map(String::as_str),
-        crate::client_ip::value_without_modifying_remark(&user.ip_address).and_then(|ip| match ip
-            .parsed()
-        {
+        value_without_modifying_remark(&user.ip_address).and_then(|ip| match ip.parsed() {
             ParsedIp::Address(_) => Some(ip.as_str()),
             ParsedIp::Auto | ParsedIp::Replacement => None,
         }),
