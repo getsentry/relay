@@ -63,6 +63,11 @@ impl LazyPattern {
         self
     }
 
+    /// Returns whether this pattern was configured as case-insensitive.
+    pub(crate) fn is_case_insensitive(&self) -> bool {
+        self.case_insensitive
+    }
+
     /// Compiles the regex from the internal raw string.
     pub fn compiled(&self) -> Result<&Regex, &PiiConfigError> {
         self.pattern

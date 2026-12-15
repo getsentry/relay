@@ -1,11 +1,103 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::OnceLock;
+
+use regex::{RegexSet, RegexSetBuilder};
 
 use crate::builtin::BUILTIN_RULES_MAP;
+use crate::regexes::{self, PatternType};
 use crate::{PiiConfig, PiiConfigError, Redaction, RuleSpec, RuleType, SelectorSpec};
 
 /// Maximum depth for recursive rules;
 const MAX_DEPTH: usize = 200;
+
+/// Precompiled `RegexSet` prefilters for a single PII application's rules.
+#[derive(Debug, Clone)]
+pub(super) struct CompiledMatchers {
+    pub has_anything: bool,
+    pub has_key_patterns: bool,
+    pub has_value_patterns: bool,
+    pub key_set: Option<RegexSet>,
+    pub value_set: Option<RegexSet>,
+}
+
+impl CompiledMatchers {
+    fn build(rules: &[RuleRef]) -> Self {
+        let mut has_anything = false;
+        let mut key_patterns: Vec<String> = Vec::new();
+        let mut value_patterns: Vec<String> = Vec::new();
+        let mut seen_key: HashSet<String> = HashSet::new();
+        let mut seen_value: HashSet<String> = HashSet::new();
+
+        for rule in rules {
+            if rule.ty == RuleType::Anything {
+                has_anything = true;
+                continue;
+            }
+
+            let case_insensitive = match &rule.ty {
+                RuleType::Pattern(r) => r.pattern.is_case_insensitive(),
+                RuleType::RedactPair(r) => r.key_pattern.is_case_insensitive(),
+                _ => false,
+            };
+
+            for (pattern_type, regex, _) in regexes::get_regex_for_rule_type(&rule.ty) {
+                let pat = if case_insensitive {
+                    format!("(?i:{})", regex.as_str())
+                } else {
+                    regex.as_str().to_owned()
+                };
+
+                if matches!(pattern_type, PatternType::Key | PatternType::KeyValue)
+                    && seen_key.insert(pat.clone())
+                {
+                    key_patterns.push(pat.clone());
+                }
+                if matches!(pattern_type, PatternType::Value | PatternType::KeyValue)
+                    && seen_value.insert(pat.clone())
+                {
+                    value_patterns.push(pat);
+                }
+            }
+        }
+
+        let has_key_patterns = !key_patterns.is_empty();
+        let has_value_patterns = !value_patterns.is_empty();
+
+        let key_set = if has_key_patterns {
+            RegexSetBuilder::new(&key_patterns).build().ok()
+        } else {
+            None
+        };
+        let value_set = if has_value_patterns {
+            RegexSetBuilder::new(&value_patterns).build().ok()
+        } else {
+            None
+        };
+
+        Self {
+            has_anything,
+            has_key_patterns,
+            has_value_patterns,
+            key_set,
+            value_set,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CompiledApplication {
+    pub selector: SelectorSpec,
+    pub rules: Vec<RuleRef>,
+    matchers: OnceLock<CompiledMatchers>,
+}
+
+impl CompiledApplication {
+    pub fn matchers(&self) -> &CompiledMatchers {
+        self.matchers
+            .get_or_init(|| CompiledMatchers::build(&self.rules))
+    }
+}
 
 /// A representation of `PiiConfig` that is more (CPU-)efficient for use in `PiiProcessor`.
 ///
@@ -13,7 +105,7 @@ const MAX_DEPTH: usize = 200;
 /// to be kept around.
 #[derive(Debug, Clone)]
 pub struct CompiledPiiConfig {
-    pub(super) applications: Vec<(SelectorSpec, BTreeSet<RuleRef>)>,
+    pub(super) applications: Vec<CompiledApplication>,
 }
 
 impl CompiledPiiConfig {
@@ -27,7 +119,11 @@ impl CompiledPiiConfig {
             for rule_id in rules {
                 collect_rules(config, &mut rule_set, &mut seen_ids, rule_id, None, 0);
             }
-            applications.push((selector.clone(), rule_set));
+            applications.push(CompiledApplication {
+                selector: selector.clone(),
+                rules: rule_set.into_iter().collect(),
+                matchers: OnceLock::new(),
+            });
         }
 
         CompiledPiiConfig { applications }
@@ -37,7 +133,7 @@ impl CompiledPiiConfig {
     ///
     /// Used to verify that all patterns are valid regex.
     pub fn force_compile(&self) -> Result<(), PiiConfigError> {
-        for rule in self.applications.iter().flat_map(|(_, rules)| rules.iter()) {
+        for rule in self.applications.iter().flat_map(|app| app.rules.iter()) {
             match &rule.ty {
                 RuleType::Pattern(rule) => {
                     rule.pattern.compiled().map_err(|e| e.clone())?;
@@ -393,5 +489,40 @@ mod tests {
         collect_rules(&config, &mut collected_rules, &mut seen_ids, "0", None, 0);
 
         assert!(collected_rules.is_empty()); // does not crash
+    }
+
+    #[test]
+    fn compiled_matchers_case_insensitive_redact_pair() {
+        use crate::{LazyPattern, RedactPairRule};
+
+        let config = PiiConfig {
+            rules: BTreeMap::from([(
+                "custom-secret".to_owned(),
+                RuleSpec {
+                    ty: RuleType::RedactPair(RedactPairRule {
+                        key_pattern: LazyPattern::new("MySecret").case_insensitive(true),
+                    }),
+                    redaction: Redaction::Default,
+                },
+            )]),
+            applications: BTreeMap::from([(
+                "$string".parse().unwrap(),
+                vec!["custom-secret".to_owned()],
+            )]),
+            ..Default::default()
+        };
+
+        let compiled = CompiledPiiConfig::new(&config);
+        let matchers = compiled.applications[0].matchers();
+        assert!(matchers.key_set.as_ref().unwrap().is_match("mysecret"));
+        assert!(matchers.key_set.as_ref().unwrap().is_match("MYSECRET"));
+        assert!(!matchers.key_set.as_ref().unwrap().is_match("other"));
+        assert!(
+            matchers
+                .value_set
+                .as_ref()
+                .unwrap()
+                .is_match("mysecret=12345")
+        );
     }
 }

@@ -66,13 +66,52 @@ impl<'a> PiiProcessor<'a> {
             return Ok(());
         }
 
-        for (selector, rules) in self.compiled_config.applications.iter() {
-            if selector.matches_path(&state.path()) {
-                #[allow(clippy::needless_option_as_deref)]
-                for rule in rules {
-                    let reborrowed_value = value.as_deref_mut();
-                    apply_rule_to_value(meta, rule, state.path().key(), reborrowed_value)?;
+        let path = state.path();
+        let key = path.key();
+
+        for app in &self.compiled_config.applications {
+            if !app.selector.matches_path(&path) {
+                continue;
+            }
+
+            let matchers = app.matchers();
+            if value.is_none() {
+                if !matchers.has_anything {
+                    if !matchers.has_key_patterns {
+                        continue;
+                    }
+                    if let Some(ref key_set) = matchers.key_set
+                        && !key.is_some_and(|k| key_set.is_match(k))
+                    {
+                        continue;
+                    }
                 }
+            } else if !matchers.has_anything
+                && let Some(ref val) = value
+                && meta.iter_remarks().next().is_none()
+                && !val.contains('\x00')
+            {
+                let key_could_match = matchers.has_key_patterns
+                    && match &matchers.key_set {
+                        Some(key_set) => key.is_some_and(|k| key_set.is_match(k)),
+                        None => true,
+                    };
+                if !key_could_match {
+                    if !matchers.has_value_patterns {
+                        continue;
+                    }
+                    if let Some(ref value_set) = matchers.value_set
+                        && !value_set.is_match(val)
+                    {
+                        continue;
+                    }
+                }
+            }
+
+            #[allow(clippy::needless_option_as_deref)]
+            for rule in &app.rules {
+                let reborrowed_value = value.as_deref_mut();
+                apply_rule_to_value(meta, rule, key, reborrowed_value)?;
             }
         }
 
@@ -456,9 +495,14 @@ fn apply_rule_to_value(
     macro_rules! apply_regex {
         ($regex:expr, $replace_behavior:expr) => {
             if let Some(ref mut value) = value {
-                processor::process_chunked_value(value, meta, |chunks| {
-                    apply_regex_to_chunks(chunks, rule, $regex, $replace_behavior)
-                });
+                let can_skip = meta.iter_remarks().next().is_none()
+                    && !value.contains('\x00')
+                    && !$regex.is_match(value);
+                if !can_skip {
+                    processor::process_chunked_value(value, meta, |chunks| {
+                        apply_regex_to_chunks(chunks, rule, $regex, $replace_behavior)
+                    });
+                }
             }
         };
     }
@@ -493,13 +537,26 @@ fn apply_regex_to_chunks<'a>(
     // cannot reuse chunks and reallocates them. Ideally, we would be able to run the regex directly
     // on the chunks, but the `regex` crate does not support that.
 
-    let mut search_string = String::new();
+    let estimated_len: usize = chunks
+        .iter()
+        .map(|chunk| match chunk {
+            Chunk::Text { text } => text.len(),
+            Chunk::Redaction { .. } => 1,
+        })
+        .sum();
+    let mut search_string = String::with_capacity(estimated_len);
     let mut has_text = false;
     for chunk in &chunks {
         match chunk {
             Chunk::Text { text } => {
                 has_text = true;
-                search_string.push_str(&text.replace('\x00', ""));
+                if text.contains('\x00') {
+                    for part in text.split('\x00') {
+                        search_string.push_str(part);
+                    }
+                } else {
+                    search_string.push_str(text);
+                }
             }
             Chunk::Redaction { .. } => search_string.push('\x00'),
         }
@@ -511,6 +568,9 @@ fn apply_regex_to_chunks<'a>(
     }
 
     // Early exit if this regex does not match and return the original chunks.
+    if !regex.is_match(&search_string) {
+        return chunks;
+    }
     let mut captures_iter = regex.captures_iter(&search_string).peekable();
     if captures_iter.peek().is_none() {
         return chunks;
