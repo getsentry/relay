@@ -111,17 +111,6 @@ pub enum Disposition {
     Unknown(String),
 }
 
-impl Disposition {
-    /// Returns whether the policy was only reported, or `None` if the disposition is unknown.
-    pub fn report_only(&self) -> Option<bool> {
-        match self {
-            Self::Enforce => Some(false),
-            Self::Reporting => Some(true),
-            Self::Unknown(_) => None,
-        }
-    }
-}
-
 /// See <https://github.com/serde-rs/serde/issues/1714>.
 fn deserialize_unknown_report_body<'de, D>(deserializer: D) -> Result<(), D::Error>
 where

@@ -39,8 +39,12 @@ pub fn create_log_from_coep_body(body: Body, mut attributes: Attributes) -> OurL
         disposition,
     } = body;
 
-    if let Some(report_only) = disposition.report_only() {
-        add_attribute!(attributes, BROWSER__REPORT__REPORT_ONLY, report_only);
+    if !matches!(disposition, Disposition::Unknown(_)) {
+        add_attribute!(
+            attributes,
+            BROWSER__REPORT__REPORT_ONLY,
+            disposition == Disposition::Reporting
+        );
     }
     add_string_attribute!(attributes, BROWSER__REPORT__COEP__TYPE, ty);
     add_string_attribute!(attributes, BROWSER__REPORT__BLOCKED_URL, blocked_url);
