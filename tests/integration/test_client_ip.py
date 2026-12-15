@@ -281,9 +281,26 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             ),  # A usable username still takes precedence over the IP hash.
         ),
     )
-    for project_id, rules, expected_city in (
-        (45, {}, "Linköping"),
-        (46, {"$user.geo.city": ["@anything:remove"]}, None),
+
+    geo = {
+        "city": "Linköping",
+        "country_code": "SE",
+        "region": "Sweden",
+        "subdivision": "Östergötland County",
+    }
+    # The same rule on the user and child must hash each copied value only once.
+    hash_rules = {
+        f"$user.geo.{key} || $span.sentry_tags.'user.geo.{key}'": ["@anything:hash"]
+        for key in geo
+    }
+    hashed_geo = {
+        key: hmac.digest(b"", value.encode(), "sha1").hex().upper()
+        for key, value in geo.items()
+    }
+    for project_id, rules, expected_geo in (
+        (45, {}, geo),
+        (46, {"$user.geo.city": ["@anything:remove"]}, {**geo, "city": None}),
+        (48, hash_rules, hashed_geo),
     ):
         project = mini_sentry.add_basic_project_config(project_id)
         project["config"]["piiConfig"]["applications"] = rules
@@ -291,8 +308,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
         for entry in (upstream, ingress):
             entry.send_event(project_id, transaction("89.160.20.112", {}))
             event = mini_sentry.get_captured_envelope().get_transaction_event()
-
-            assert event["user"]["geo"].get("city") == expected_city
             tags = event["spans"][0]["sentry_tags"]
-            assert tags["user.geo.country_code"] == "SE"
-            assert tags.get("user.geo.city") == expected_city
+            for key, expected in expected_geo.items():
+                assert event["user"]["geo"].get(key) == expected
+                assert tags.get(f"user.geo.{key}") == expected
