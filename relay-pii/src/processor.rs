@@ -49,12 +49,12 @@ pub struct ProjectPiiProcessor<'a> {
 }
 
 impl<'a> ProjectPiiProcessor<'a> {
-    /// Apply advanced project rules first, then legacy data scrubbing rules.
+    /// Creates a processor that applies advanced rules before legacy data scrubbing rules.
     pub fn new(advanced: Option<&'a PiiConfig>, legacy: Option<&'a PiiConfig>) -> Self {
         Self { advanced, legacy }
     }
 
-    /// Scrub the user at the event path before deriving span tags.
+    /// Scrubs the user at the event path before deriving span tags.
     pub fn scrub_event_user(
         self,
         user: &mut User,
@@ -81,12 +81,12 @@ impl<'a> ProjectPiiProcessor<'a> {
             .is_some_and(|config| !config.applications.is_empty())
     }
 
-    /// Whether either source of rules is present.
+    /// Returns whether both PII configurations are absent.
     pub fn is_empty(self) -> bool {
         self.advanced.is_none() && self.legacy.is_none()
     }
 
-    /// Scrub the environment using its schema path, including rules on its ancestors.
+    /// Scrubs the environment using its schema path, including rules on its ancestors.
     pub fn scrub_request_env(self, request: &mut Annotated<Request>) -> ProcessingResult {
         let Some(value) = request.value_mut() else {
             return Ok(());
@@ -172,7 +172,7 @@ impl<'a> PiiProcessor<'a> {
         self
     }
 
-    /// Keep a full IP hash until both rule sets have had a chance to remove other identifiers.
+    /// Keeps a full IP hash until both rule sets have had a chance to remove other identifiers.
     fn scrub_user(
         &mut self,
         user: &mut User,
@@ -210,7 +210,7 @@ impl<'a> PiiProcessor<'a> {
         process_value(&mut user.id, self, &id_state)
     }
 
-    /// Scrub the user and report whether this pass hashed a concrete IP for a fallback ID.
+    /// Scrubs the user and reports whether this pass hashed a concrete IP for a fallback ID.
     ///
     /// Downstream IP validation drops hashes. To preserve affected-user counts, use a
     /// whole-IP hash as `user.id` only when no other identifier survives scrubbing.

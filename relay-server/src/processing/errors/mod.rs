@@ -15,7 +15,7 @@ use crate::managed::{
 };
 use crate::processing::errors::errors::SentryError as _;
 use crate::processing::utils::attachments;
-use crate::processing::utils::event::EventFullyNormalized;
+use crate::processing::utils::event::{EventFullyNormalized, after_filtering};
 use crate::processing::{self, Context, Forward, Output, QuotaRateLimiter};
 use crate::services::outcome::Outcome;
 use crate::services::processor::ProcessingError;
@@ -147,8 +147,7 @@ impl processing::Processor for ErrorsProcessor {
 
         filter::filter(&error, ctx).reject(&error)?;
         error.try_modify(|error, _| {
-            crate::processing::utils::event::after_filtering(after_filter, &mut error.event, ctx)
-                .map_err(Error::from)
+            after_filtering(after_filter, &mut error.event, ctx).map_err(Error::from)
         })?;
 
         dynamic_sampling::apply(&mut error, ctx);

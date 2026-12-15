@@ -185,7 +185,7 @@ pub fn finalize<'a>(
     Ok(())
 }
 
-/// Scrub the user before deriving span tags and extracting metrics.
+/// Scrubs the user before deriving span tags and extracting metrics.
 pub fn after_filtering(
     pending: PendingEventNormalization,
     event: &mut Annotated<Event>,
