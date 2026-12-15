@@ -69,7 +69,7 @@
 //!   even with `infer_ip: "never"`.
 //! - After inference, prefer `client.address` over `user.ip_address`. Only IP
 //!   literals qualify. A hostname, socket name, or modified address blocks fallback.
-//! - Transaction PII rules scrub `contexts.trace.data` and `spans[i].data` independently.
+//! - Transactions enrich and scrub ASN independently in `contexts.trace.data` and `spans[i].data`.
 //!   Conversion to V2 skips a second PII pass. See <https://github.com/getsentry/relay/pull/6112>.
 //! - Standalone V1 spans convert to V2 before enrichment. V2 PII rules run afterward.
 
@@ -429,9 +429,7 @@ fn enrich_event_asn(event: &mut Event, ip: IpAddr, lookup: Option<&AsnLookup>) {
             }
         }
     };
-    if !blocks_asn_enrichment(&event.tags, |tags, k| tags.0.contains(k))
-        && !blocks_asn_enrichment(&event.measurements, |m, k| m.contains_key(k))
-        && let Ok(contexts) = field_value_mut(&mut event.contexts)
+    if let Ok(contexts) = field_value_mut(&mut event.contexts)
         && let Some(trace) = contexts.0.get_mut("trace")
         && let Ok(context) = field_value_mut(trace)
         && let Context::Trace(trace) = &mut context.0
@@ -440,11 +438,7 @@ fn enrich_event_asn(event: &mut Event, ip: IpAddr, lookup: Option<&AsnLookup>) {
     }
     if let Ok(spans) = field_value_mut(&mut event.spans) {
         for span in spans.iter_mut().filter_map(|s| field_value_mut(s).ok()) {
-            if !blocks_asn_enrichment(&span.measurements, |m, k| m.contains_key(k))
-                && !blocks_asn_enrichment(&span.tags, |tags, k| tags.contains_key(k))
-            {
-                inherit(&mut span.data);
-            }
+            inherit(&mut span.data);
         }
     }
 }
