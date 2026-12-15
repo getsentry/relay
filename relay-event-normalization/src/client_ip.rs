@@ -82,8 +82,8 @@ use relay_conventions::attributes::{
 };
 use relay_event_schema::processor::{ProcessingAction, ProcessingResult};
 use relay_event_schema::protocol::{
-    Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, Geo,
-    IpAddr as ProtocolIp, ParsedIp, Request, SpanData, Tags, User,
+    Attributes, AutoInferSetting, ClientSdkInfo, Context, Event, EventType, IpAddr as ProtocolIp,
+    ParsedIp, Request, SpanData, Tags, User,
 };
 use relay_pii::ProjectPiiProcessor;
 use relay_protocol::{Annotated, RemarkType, Value};
@@ -92,6 +92,13 @@ use self::Unavailable::{MarkedModified, Missing};
 use crate::span::country_subregion::Subregion;
 use crate::{AsnLookup, CityLookup, NormalizationConfig};
 
+const GEO_KEYS: [&str; 5] = [
+    USER__GEO__COUNTRY_CODE,
+    USER__GEO__CITY,
+    USER__GEO__SUBDIVISION,
+    USER__GEO__REGION,
+    USER__GEO__SUBREGION,
+];
 const ASN_KEYS: [&str; 2] = [CLIENT__AS__NUMBER, CLIENT__AS__ORGANIZATION];
 
 /// Whether a remark records a change to the field, including a change to only part of its value.
@@ -350,81 +357,39 @@ pub fn process_user_ip(
     })
 }
 
-/// Normalizes the user's geographical information into [`Attributes`].
-///
-/// Does not modify the attributes if there is already user geo information present,
-/// to preserve original values.
-///
-/// This uses [`CLIENT__ADDRESS`] or, when absent, [`USER__IP_ADDRESS`]. Run
-/// [`crate::eap::normalize_client_address`] before [`normalize_user_geo`].
-pub fn normalize_user_geo(
-    attributes: &mut Annotated<Attributes>,
-    lookup_city: impl FnOnce(IpAddr) -> Option<Geo>,
-) {
-    enrich_span_ip(attributes, Some(lookup_city), None);
+/// A present but invalid or redacted client address blocks fallback to the user IP.
+fn span_ip(attributes: &Attributes) -> Option<IpAddr> {
+    let source = attributes
+        .0
+        .get(CLIENT__ADDRESS)
+        .or_else(|| attributes.0.get(USER__IP_ADDRESS))?;
+    let attr = value_without_modifying_remark(source)?;
+    let value = value_without_modifying_remark(&attr.value.value)?;
+    value.as_str()?.parse().ok()
 }
 
-/// Enriches missing City and ASN fields from the same eligible address.
+/// Enriches City and ASN independently from the span's normalized address.
+/// Run [`crate::eap::normalize_client_address`] first.
 pub fn enrich_span_city_and_asn(
     attributes: &mut Annotated<Attributes>,
     city_lookup: Option<&CityLookup>,
     asn_lookup: Option<&AsnLookup>,
 ) {
-    enrich_span_ip(
-        attributes,
-        city_lookup.map(|db| move |ip| db.lookup(ip)),
-        asn_lookup,
-    );
-}
-
-fn enrich_span_ip(
-    attributes: &mut Annotated<Attributes>,
-    city_lookup: Option<impl FnOnce(IpAddr) -> Option<Geo>>,
-    asn_lookup: Option<&AsnLookup>,
-) {
-    if (city_lookup.is_none() && asn_lookup.is_none()) || has_modifying_remark(attributes) {
-        return;
-    }
-    let asn_lookup =
-        asn_lookup.filter(|_| !blocks_asn_enrichment(attributes, |a, k| a.contains_key(k)));
-    let Some(attributes) = attributes.value_mut() else {
+    let Ok(attributes) = field_value_mut(attributes) else {
         return;
     };
-    let city_lookup = city_lookup.filter(|_| {
-        ![
-            USER__GEO__COUNTRY_CODE,
-            USER__GEO__CITY,
-            USER__GEO__SUBDIVISION,
-            USER__GEO__REGION,
-            USER__GEO__SUBREGION,
-        ]
-        .into_iter()
-        .any(|key| attributes.contains_key(key))
-    });
+
+    let has_key = |key| attributes.contains_key(key);
+    let city_lookup = city_lookup.filter(|_| !GEO_KEYS.into_iter().any(has_key));
+    let asn_lookup = asn_lookup.filter(|_| !ASN_KEYS.into_iter().any(has_key));
     if city_lookup.is_none() && asn_lookup.is_none() {
         return;
     }
-    let Some(source @ Annotated(Some(attr), _)) = attributes
-        .0
-        .get(CLIENT__ADDRESS)
-        .or_else(|| attributes.0.get(USER__IP_ADDRESS))
-    else {
+    let Some(ip) = span_ip(attributes) else {
         return;
     };
-    let value = &attr.value.value;
-    if has_modifying_remark(source) || has_modifying_remark(value) {
-        return;
-    }
-    let Some(ip) = value.as_str().and_then(|text| text.parse().ok()) else {
-        return;
-    };
-    if let Some((number, org)) = asn_lookup.and_then(|db| db.lookup(ip)) {
-        attributes.insert(CLIENT__AS__NUMBER, i64::from(number));
-        if let Some(org) = org {
-            attributes.insert(CLIENT__AS__ORGANIZATION, org);
-        }
-    }
-    if let Some(geo) = city_lookup.and_then(|lookup| lookup(ip)) {
+
+    if let Some(geo) = city_lookup.and_then(|db| db.lookup(ip)) {
         let subregion = geo
             .country_code
             .value()
@@ -436,6 +401,13 @@ fn enrich_span_ip(
         attributes.insert(USER__GEO__REGION, geo.region);
         if let Some(subregion) = subregion {
             attributes.insert(USER__GEO__SUBREGION, (subregion as u8).to_string());
+        }
+    }
+
+    if let Some((number, org)) = asn_lookup.and_then(|db| db.lookup(ip)) {
+        attributes.insert(CLIENT__AS__NUMBER, i64::from(number));
+        if let Some(org) = org {
+            attributes.insert(CLIENT__AS__ORGANIZATION, org);
         }
     }
 }
@@ -494,27 +466,69 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn test_enrich_span_city_and_asn_from_user_ip() {
-        let city_lookup =
-            CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
-        let asn_lookup = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
-        let mut source = Attributes::new();
-        source.insert(USER__IP_ADDRESS, "89.160.20.112");
+    fn city_db() -> CityLookup {
+        CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap()
+    }
 
-        let mut attrs = Annotated::new(source.clone());
-        enrich_span_city_and_asn(&mut attrs, Some(&city_lookup), Some(&asn_lookup));
-        assert!(attrs.value().unwrap().contains_key(USER__GEO__CITY));
-        assert!(attrs.value().unwrap().contains_key(CLIENT__AS__NUMBER));
-
-        let mut city_only = Annotated::new(source);
-        enrich_span_city_and_asn(&mut city_only, Some(&city_lookup), None);
-        assert!(city_only.value().unwrap().contains_key(USER__GEO__CITY));
+    fn asn_db() -> AsnLookup {
+        AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap()
     }
 
     #[test]
-    fn test_enrich_span_ip_skips_scrubbed_client_address() {
-        let asn_lookup = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+    fn test_enrich_span_city_and_asn_from_user_ip() {
+        let mut expected = Attributes::new();
+        expected.insert(USER__IP_ADDRESS, "89.160.20.112");
+        let mut attrs = Annotated::new(expected.clone());
+
+        enrich_span_city_and_asn(&mut attrs, Some(&city_db()), Some(&asn_db()));
+
+        expected.insert(USER__GEO__COUNTRY_CODE, "SE");
+        expected.insert(USER__GEO__CITY, "Linköping");
+        expected.insert(USER__GEO__REGION, "Sweden");
+        expected.insert(USER__GEO__SUBDIVISION, "Östergötland County");
+        expected.insert(USER__GEO__SUBREGION, "154");
+        expected.insert(CLIENT__AS__NUMBER, 29518_i64);
+        expected.insert(CLIENT__AS__ORGANIZATION, "Bredband2 AB");
+        assert_eq!(attrs, Annotated::new(expected));
+    }
+
+    #[test]
+    fn test_enrich_span_city_with_scrubbed_email() {
+        let mut attrs = Annotated::from_json(
+            r#"{
+                "client.address": {"type": "string", "value": "89.160.20.112"},
+                "user.email": {"type": "string", "value": "[email]"},
+                "_meta": {"user.email": {"value": {"": {"rem": [["@email", "s", 0, 7]]}}}}
+            }"#,
+        )
+        .unwrap();
+
+        enrich_span_city_and_asn(&mut attrs, Some(&city_db()), None);
+
+        let city = attrs.value().unwrap().get_value(USER__GEO__CITY).unwrap();
+        assert_eq!(city.as_str(), Some("Linköping"));
+    }
+
+    #[test]
+    fn test_enrich_span_preserves_supplied_geo() {
+        let city = city_db();
+        let asn = asn_db();
+        for key in GEO_KEYS {
+            let mut expected = Attributes::new();
+            expected.insert(CLIENT__ADDRESS, "89.160.20.112");
+            expected.insert(key, "supplied");
+            let mut attrs = Annotated::new(expected.clone());
+
+            enrich_span_city_and_asn(&mut attrs, Some(&city), Some(&asn));
+
+            expected.insert(CLIENT__AS__NUMBER, 29518_i64);
+            expected.insert(CLIENT__AS__ORGANIZATION, "Bredband2 AB");
+            assert_eq!(attrs, Annotated::new(expected), "{key}");
+        }
+    }
+
+    #[test]
+    fn test_enrich_span_skips_scrubbed_client_address() {
         let mut source = Attributes::new();
         source.insert(USER__IP_ADDRESS, "89.160.20.112");
         source.insert(CLIENT__ADDRESS, "216.160.83.56");
@@ -523,15 +537,11 @@ mod tests {
             .unwrap()
             .meta_mut()
             .add_remark(Remark::new(RemarkType::Substituted, "test"));
-        let mut attrs = Annotated::new(source);
+        let mut attrs = Annotated::new(source.clone());
 
         // A substitution blocks both the client address and fallback to the user IP.
-        enrich_span_ip(
-            &mut attrs,
-            Some(|ip| panic!("unexpected City lookup for {ip}")),
-            Some(&asn_lookup),
-        );
-        assert!(!attrs.value().unwrap().contains_key(CLIENT__AS__NUMBER));
+        enrich_span_city_and_asn(&mut attrs, Some(&city_db()), Some(&asn_db()));
+        assert_eq!(attrs, Annotated::new(source));
     }
 
     #[test]
@@ -563,14 +573,12 @@ mod tests {
 
     #[test]
     fn test_process_event_ip_asn_without_user() {
-        let city = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
-        let asn = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
         let config = NormalizationConfig {
             // Only the ASN fixture has a record for this connection IP.
             client_ip: Some("1.0.0.1".parse().unwrap()),
             infer_ip_address: false,
-            city_lookup: Some(&city),
-            asn_lookup: Some(&asn),
+            city_lookup: Some(&city_db()),
+            asn_lookup: Some(&asn_db()),
             ..Default::default()
         };
         let mut event = Event::default();
@@ -585,13 +593,11 @@ mod tests {
 
     #[test]
     fn test_process_event_ip_upstream_redaction() {
-        let db = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
-        let asn = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
         let config = NormalizationConfig {
             client_ip: Some("89.160.20.112".parse().unwrap()),
             infer_ip_address: true,
-            city_lookup: Some(&db),
-            asn_lookup: Some(&asn),
+            city_lookup: Some(&city_db()),
+            asn_lookup: Some(&asn_db()),
             ..Default::default()
         };
         for selector in ["$request.env", "$request.env.REMOTE_ADDR"] {

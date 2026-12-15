@@ -38,7 +38,6 @@ pub use self::attribute_like::AttributesLike;
 pub use self::mobile::{normalize_mobile_attributes, normalize_mobile_measurements};
 pub use self::trimming::TrimmingProcessor;
 pub use self::user_agent::UserAgentNormalizer;
-pub use crate::client_ip::normalize_user_geo;
 
 /// How an EAP item entered Relay.
 #[derive(Debug, Clone)]
@@ -969,12 +968,10 @@ mod tests {
     use std::time::Duration;
 
     use relay_base_schema::project::ProjectId;
-    use relay_event_schema::protocol::Geo;
     use relay_protocol::{Empty, SerializableAnnotated, assert_annotated_snapshot};
     use relay_sampling::DynamicSamplingContext;
 
     use super::*;
-    use crate::CityLookup;
 
     fn mock_dsc(transaction: Option<&str>) -> DynamicSamplingContext {
         DynamicSamplingContext {
@@ -1439,132 +1436,6 @@ mod tests {
                 }
               }
             }
-          }
-        }
-        "#);
-    }
-
-    #[test]
-    fn test_normalize_user_geo_none() {
-        let mut attributes = Annotated::from_json(
-            r#"{
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          }
-        }"#,
-        )
-        .unwrap();
-
-        normalize_user_geo(&mut attributes, |addr| {
-            Some(Geo {
-                country_code: "XY".to_owned().into(),
-                city: addr.to_string().into(),
-                subdivision: Annotated::empty(),
-                region: "Illu".to_owned().into(),
-                other: Default::default(),
-            })
-        });
-
-        assert_annotated_snapshot!(attributes, @r#"
-        {
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          },
-          "user.geo.city": {
-            "type": "string",
-            "value": "192.168.2.1"
-          },
-          "user.geo.country_code": {
-            "type": "string",
-            "value": "XY"
-          },
-          "user.geo.region": {
-            "type": "string",
-            "value": "Illu"
-          }
-        }
-        "#);
-    }
-
-    #[test]
-    fn test_normalize_user_geo_with_scrubbed_email() {
-        let mut attrs = Annotated::from_json(
-            r#"{
-                "client.address": {"type": "string", "value": "89.160.20.112"},
-                "user.email": {"type": "string", "value": "[email]"},
-                "_meta": {"user.email": {"value": {"": {"rem": [["@email", "s", 0, 7]]}}}}
-            }"#,
-        )
-        .unwrap();
-        let city_lookup =
-            CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
-
-        normalize_user_geo(&mut attrs, |ip| city_lookup.lookup(ip));
-
-        let city = attrs.value().unwrap().get_value(USER__GEO__CITY).unwrap();
-        assert_eq!(city.as_str(), Some("Linköping"));
-    }
-
-    #[test]
-    fn test_normalize_user_geo_existing() {
-        for key in [
-            USER__GEO__CITY,
-            USER__GEO__COUNTRY_CODE,
-            USER__GEO__REGION,
-            USER__GEO__SUBDIVISION,
-            USER__GEO__SUBREGION,
-        ] {
-            let mut attrs = Attributes::new();
-            attrs.insert(CLIENT__ADDRESS, "89.160.20.112");
-            attrs.insert(key, "supplied");
-            let mut attributes = Annotated::new(attrs);
-            let original = attributes.clone();
-
-            normalize_user_geo(&mut attributes, |_| {
-                panic!("unexpected City lookup for {key}")
-            });
-
-            assert_eq!(attributes, original);
-        }
-    }
-
-    #[test]
-    fn test_normalize_user_geo_subregion() {
-        let mut attributes = Annotated::from_json(
-            r#"{
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          }
-        }"#,
-        )
-        .unwrap();
-
-        normalize_user_geo(&mut attributes, |_| {
-            Some(Geo {
-                country_code: "AT".to_owned().into(),
-                city: Annotated::empty(),
-                subdivision: Annotated::empty(),
-                region: Annotated::empty(),
-                other: Default::default(),
-            })
-        });
-
-        assert_annotated_snapshot!(attributes, @r#"
-        {
-          "client.address": {
-            "type": "string",
-            "value": "192.168.2.1"
-          },
-          "user.geo.country_code": {
-            "type": "string",
-            "value": "AT"
-          },
-          "user.geo.subregion": {
-            "type": "string",
-            "value": "155"
           }
         }
         "#);
