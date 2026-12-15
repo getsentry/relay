@@ -23,8 +23,8 @@
 <a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span>relay_event_schema::protocol::{
 <a href=#24 id=24 data-nosnippet>24</a>    AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
 <a href=#25 id=25 data-nosnippet>25</a>    EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-<a href=#26 id=26 data-nosnippet>26</a>    PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags, Timestamp,
-<a href=#27 id=27 data-nosnippet>27</a>    TraceContext, TraceId, User, VALID_PLATFORMS,
+<a href=#26 id=26 data-nosnippet>26</a>    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
+<a href=#27 id=27 data-nosnippet>27</a>    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 <a href=#28 id=28 data-nosnippet>28</a>};
 <a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span>relay_protocol::{
 <a href=#30 id=30 data-nosnippet>30</a>    Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
@@ -75,7 +75,7 @@
 <a href=#75 id=75 data-nosnippet>75</a>    ///
 <a href=#76 id=76 data-nosnippet>76</a>    /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
 <a href=#77 id=77 data-nosnippet>77</a>    /// `request` context, this IP address gets added to the `user` context.
-<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">pub </span>client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>IpAddr&gt;,
+<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">pub </span>client_ip: <span class="prelude-ty">Option</span>&lt;std::net::IpAddr&gt;,
 <a href=#79 id=79 data-nosnippet>79</a>
 <a href=#80 id=80 data-nosnippet>80</a>    <span class="doccomment">/// Specifies whether the client_ip should be used to determine the ip address of the user.
 <a href=#81 id=81 data-nosnippet>81</a>    </span><span class="kw">pub </span>infer_ip_address: bool,
@@ -284,239 +284,239 @@
 <a href=#284 id=284 data-nosnippet>284</a>    );
 <a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">let _ </span>= transactions_processor.process_event(event, meta, ProcessingState::root());
 <a href=#286 id=286 data-nosnippet>286</a>
-<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">let </span>client_ip = config.client_ip.filter(|<span class="kw">_</span>| config.infer_ip_address);
-<a href=#288 id=288 data-nosnippet>288</a>
-<a href=#289 id=289 data-nosnippet>289</a>    <span class="comment">// Process security reports first to ensure all props.
-<a href=#290 id=290 data-nosnippet>290</a>    </span>normalize_security_report(event, client_ip, <span class="kw-2">&amp;</span>config.user_agent);
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="kw">let </span>client_ip = config
+<a href=#288 id=288 data-nosnippet>288</a>        .client_ip
+<a href=#289 id=289 data-nosnippet>289</a>        .filter(|<span class="kw">_</span>| config.infer_ip_address)
+<a href=#290 id=290 data-nosnippet>290</a>        .map(IpAddr::from);
 <a href=#291 id=291 data-nosnippet>291</a>
-<a href=#292 id=292 data-nosnippet>292</a>    <span class="comment">// Insert IP addrs before recursing, since geo lookup depends on it.
-<a href=#293 id=293 data-nosnippet>293</a>    </span>normalize_ip_addresses(
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="kw-2">&amp;mut </span>event.request,
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw-2">&amp;mut </span>event.user,
-<a href=#296 id=296 data-nosnippet>296</a>        event.platform.as_str(),
-<a href=#297 id=297 data-nosnippet>297</a>        client_ip,
-<a href=#298 id=298 data-nosnippet>298</a>        event.client_sdk.value(),
-<a href=#299 id=299 data-nosnippet>299</a>    );
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(city_lookup) = config.city_lookup {
-<a href=#302 id=302 data-nosnippet>302</a>        normalize_user_geoinfo(city_lookup, <span class="kw-2">&amp;mut </span>event.user, config.client_ip);
-<a href=#303 id=303 data-nosnippet>303</a>    }
-<a href=#304 id=304 data-nosnippet>304</a>
-<a href=#305 id=305 data-nosnippet>305</a>    <span class="comment">// Validate the basic attributes we extract metrics from
-<a href=#306 id=306 data-nosnippet>306</a>    </span><span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.release, |release, meta| {
-<a href=#307 id=307 data-nosnippet>307</a>        <span class="kw">if </span><span class="kw">crate</span>::validate_release(release).is_ok() {
-<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">Ok</span>(())
-<a href=#309 id=309 data-nosnippet>309</a>        } <span class="kw">else </span>{
-<a href=#310 id=310 data-nosnippet>310</a>            meta.add_error(ErrorKind::InvalidData);
-<a href=#311 id=311 data-nosnippet>311</a>            <span class="prelude-val">Err</span>(ProcessingAction::DeleteValueSoft)
-<a href=#312 id=312 data-nosnippet>312</a>        }
-<a href=#313 id=313 data-nosnippet>313</a>    });
-<a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.environment, |environment, meta| {
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">if </span><span class="kw">crate</span>::validate_environment(environment).is_ok() {
-<a href=#316 id=316 data-nosnippet>316</a>            <span class="prelude-val">Ok</span>(())
-<a href=#317 id=317 data-nosnippet>317</a>        } <span class="kw">else </span>{
-<a href=#318 id=318 data-nosnippet>318</a>            meta.add_error(ErrorKind::InvalidData);
-<a href=#319 id=319 data-nosnippet>319</a>            <span class="prelude-val">Err</span>(ProcessingAction::DeleteValueSoft)
-<a href=#320 id=320 data-nosnippet>320</a>        }
-<a href=#321 id=321 data-nosnippet>321</a>    });
-<a href=#322 id=322 data-nosnippet>322</a>
-<a href=#323 id=323 data-nosnippet>323</a>    <span class="comment">// Default required attributes, even if they have errors
-<a href=#324 id=324 data-nosnippet>324</a>    </span>normalize_user(event);
-<a href=#325 id=325 data-nosnippet>325</a>    normalize_logentry(<span class="kw-2">&amp;mut </span>event.logentry, meta);
-<a href=#326 id=326 data-nosnippet>326</a>    normalize_debug_meta(event);
-<a href=#327 id=327 data-nosnippet>327</a>    normalize_breadcrumbs(event);
-<a href=#328 id=328 data-nosnippet>328</a>    normalize_release_dist(event); <span class="comment">// dist is a tag extracted along with other metrics from transactions
-<a href=#329 id=329 data-nosnippet>329</a>    </span>normalize_event_tags(event); <span class="comment">// Tags are added to every metric
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a>    // TODO: Consider moving to store normalization
-<a href=#332 id=332 data-nosnippet>332</a>    </span>normalize_device_class(event);
-<a href=#333 id=333 data-nosnippet>333</a>    normalize_stacktraces(event);
-<a href=#334 id=334 data-nosnippet>334</a>    normalize_exceptions(event); <span class="comment">// Browser extension filters look at the stacktrace
-<a href=#335 id=335 data-nosnippet>335</a>    </span>normalize_user_agent(event, config.normalize_user_agent); <span class="comment">// Legacy browsers filter
-<a href=#336 id=336 data-nosnippet>336</a>    </span>normalize_event_measurements(event, config.measurements, config.max_name_and_unit_len); <span class="comment">// Measurements are part of the metric extraction
-<a href=#337 id=337 data-nosnippet>337</a>    </span>backfill_app_vitals_start(event);
-<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = normalize_performance_score(event, config.performance_score) {
-<a href=#339 id=339 data-nosnippet>339</a>        event
-<a href=#340 id=340 data-nosnippet>340</a>            .contexts
-<a href=#341 id=341 data-nosnippet>341</a>            .get_or_insert_with(Contexts::new)
-<a href=#342 id=342 data-nosnippet>342</a>            .get_or_default::&lt;PerformanceScoreContext&gt;()
-<a href=#343 id=343 data-nosnippet>343</a>            .score_profile_version = Annotated::new(version);
-<a href=#344 id=344 data-nosnippet>344</a>    }
-<a href=#345 id=345 data-nosnippet>345</a>    enrich_ai_event_data(event, config.ai_model_metadata);
-<a href=#346 id=346 data-nosnippet>346</a>    normalize_breakdowns(event, config.breakdowns_config); <span class="comment">// Breakdowns are part of the metric extraction too
-<a href=#347 id=347 data-nosnippet>347</a>    </span>normalize_default_attributes(event, meta, config);
-<a href=#348 id=348 data-nosnippet>348</a>    normalize_trace_context_tags(event);
-<a href=#349 id=349 data-nosnippet>349</a>    normalize_replay_context(event, config.replay_id);
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.request, |request, <span class="kw">_</span>| {
-<a href=#352 id=352 data-nosnippet>352</a>        request::normalize_request(request);
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="prelude-val">Ok</span>(())
-<a href=#354 id=354 data-nosnippet>354</a>    });
-<a href=#355 id=355 data-nosnippet>355</a>
-<a href=#356 id=356 data-nosnippet>356</a>    <span class="kw">if </span>config.force_trace_context &amp;&amp; event.ty.value() != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>EventType::Transaction) {
-<a href=#357 id=357 data-nosnippet>357</a>        normalize_force_trace_context(event, config.dsc);
-<a href=#358 id=358 data-nosnippet>358</a>    }
-<a href=#359 id=359 data-nosnippet>359</a>
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="comment">// Some contexts need to be normalized before metrics extraction takes place.
-<a href=#361 id=361 data-nosnippet>361</a>    </span>normalize_contexts(<span class="kw-2">&amp;mut </span>event.contexts);
+<a href=#292 id=292 data-nosnippet>292</a>    <span class="comment">// Process security reports first to ensure all props.
+<a href=#293 id=293 data-nosnippet>293</a>    </span>normalize_security_report(event, client_ip.as_ref(), <span class="kw-2">&amp;</span>config.user_agent);
+<a href=#294 id=294 data-nosnippet>294</a>
+<a href=#295 id=295 data-nosnippet>295</a>    <span class="comment">// Insert IP addrs before recursing, since geo lookup depends on it.
+<a href=#296 id=296 data-nosnippet>296</a>    </span>normalize_ip_addresses(
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw-2">&amp;mut </span>event.request,
+<a href=#298 id=298 data-nosnippet>298</a>        <span class="kw-2">&amp;mut </span>event.user,
+<a href=#299 id=299 data-nosnippet>299</a>        event.platform.as_str(),
+<a href=#300 id=300 data-nosnippet>300</a>        client_ip.as_ref(),
+<a href=#301 id=301 data-nosnippet>301</a>        event.client_sdk.value(),
+<a href=#302 id=302 data-nosnippet>302</a>    );
+<a href=#303 id=303 data-nosnippet>303</a>
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(city_lookup) = config.city_lookup {
+<a href=#305 id=305 data-nosnippet>305</a>        normalize_user_geoinfo(city_lookup, <span class="kw-2">&amp;mut </span>event.user, config.client_ip);
+<a href=#306 id=306 data-nosnippet>306</a>    }
+<a href=#307 id=307 data-nosnippet>307</a>
+<a href=#308 id=308 data-nosnippet>308</a>    <span class="comment">// Validate the basic attributes we extract metrics from
+<a href=#309 id=309 data-nosnippet>309</a>    </span><span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.release, |release, meta| {
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">if </span><span class="kw">crate</span>::validate_release(release).is_ok() {
+<a href=#311 id=311 data-nosnippet>311</a>            <span class="prelude-val">Ok</span>(())
+<a href=#312 id=312 data-nosnippet>312</a>        } <span class="kw">else </span>{
+<a href=#313 id=313 data-nosnippet>313</a>            meta.add_error(ErrorKind::InvalidData);
+<a href=#314 id=314 data-nosnippet>314</a>            <span class="prelude-val">Err</span>(ProcessingAction::DeleteValueSoft)
+<a href=#315 id=315 data-nosnippet>315</a>        }
+<a href=#316 id=316 data-nosnippet>316</a>    });
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.environment, |environment, meta| {
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">if </span><span class="kw">crate</span>::validate_environment(environment).is_ok() {
+<a href=#319 id=319 data-nosnippet>319</a>            <span class="prelude-val">Ok</span>(())
+<a href=#320 id=320 data-nosnippet>320</a>        } <span class="kw">else </span>{
+<a href=#321 id=321 data-nosnippet>321</a>            meta.add_error(ErrorKind::InvalidData);
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="prelude-val">Err</span>(ProcessingAction::DeleteValueSoft)
+<a href=#323 id=323 data-nosnippet>323</a>        }
+<a href=#324 id=324 data-nosnippet>324</a>    });
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a>    <span class="comment">// Default required attributes, even if they have errors
+<a href=#327 id=327 data-nosnippet>327</a>    </span>normalize_user(event);
+<a href=#328 id=328 data-nosnippet>328</a>    normalize_logentry(<span class="kw-2">&amp;mut </span>event.logentry, meta);
+<a href=#329 id=329 data-nosnippet>329</a>    normalize_debug_meta(event);
+<a href=#330 id=330 data-nosnippet>330</a>    normalize_breadcrumbs(event);
+<a href=#331 id=331 data-nosnippet>331</a>    normalize_release_dist(event); <span class="comment">// dist is a tag extracted along with other metrics from transactions
+<a href=#332 id=332 data-nosnippet>332</a>    </span>normalize_event_tags(event); <span class="comment">// Tags are added to every metric
+<a href=#333 id=333 data-nosnippet>333</a>
+<a href=#334 id=334 data-nosnippet>334</a>    // TODO: Consider moving to store normalization
+<a href=#335 id=335 data-nosnippet>335</a>    </span>normalize_device_class(event);
+<a href=#336 id=336 data-nosnippet>336</a>    normalize_stacktraces(event);
+<a href=#337 id=337 data-nosnippet>337</a>    normalize_exceptions(event); <span class="comment">// Browser extension filters look at the stacktrace
+<a href=#338 id=338 data-nosnippet>338</a>    </span>normalize_user_agent(event, config.normalize_user_agent); <span class="comment">// Legacy browsers filter
+<a href=#339 id=339 data-nosnippet>339</a>    </span>normalize_event_measurements(event, config.measurements, config.max_name_and_unit_len); <span class="comment">// Measurements are part of the metric extraction
+<a href=#340 id=340 data-nosnippet>340</a>    </span>backfill_app_vitals_start(event);
+<a href=#341 id=341 data-nosnippet>341</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(version) = normalize_performance_score(event, config.performance_score) {
+<a href=#342 id=342 data-nosnippet>342</a>        event
+<a href=#343 id=343 data-nosnippet>343</a>            .contexts
+<a href=#344 id=344 data-nosnippet>344</a>            .get_or_insert_with(Contexts::new)
+<a href=#345 id=345 data-nosnippet>345</a>            .get_or_default::&lt;PerformanceScoreContext&gt;()
+<a href=#346 id=346 data-nosnippet>346</a>            .score_profile_version = Annotated::new(version);
+<a href=#347 id=347 data-nosnippet>347</a>    }
+<a href=#348 id=348 data-nosnippet>348</a>    enrich_ai_event_data(event, config.ai_model_metadata);
+<a href=#349 id=349 data-nosnippet>349</a>    normalize_breakdowns(event, config.breakdowns_config); <span class="comment">// Breakdowns are part of the metric extraction too
+<a href=#350 id=350 data-nosnippet>350</a>    </span>normalize_default_attributes(event, meta, config);
+<a href=#351 id=351 data-nosnippet>351</a>    normalize_trace_context_tags(event);
+<a href=#352 id=352 data-nosnippet>352</a>    normalize_replay_context(event, config.replay_id);
+<a href=#353 id=353 data-nosnippet>353</a>
+<a href=#354 id=354 data-nosnippet>354</a>    <span class="kw">let _ </span>= processor::apply(<span class="kw-2">&amp;mut </span>event.request, |request, <span class="kw">_</span>| {
+<a href=#355 id=355 data-nosnippet>355</a>        request::normalize_request(request);
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="prelude-val">Ok</span>(())
+<a href=#357 id=357 data-nosnippet>357</a>    });
+<a href=#358 id=358 data-nosnippet>358</a>
+<a href=#359 id=359 data-nosnippet>359</a>    <span class="kw">if </span>config.force_trace_context &amp;&amp; event.ty.value() != <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>EventType::Transaction) {
+<a href=#360 id=360 data-nosnippet>360</a>        normalize_force_trace_context(event, config.dsc);
+<a href=#361 id=361 data-nosnippet>361</a>    }
 <a href=#362 id=362 data-nosnippet>362</a>
-<a href=#363 id=363 data-nosnippet>363</a>    <span class="kw">if </span>config.normalize_spans &amp;&amp; event.ty.value() == <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>EventType::Transaction) {
-<a href=#364 id=364 data-nosnippet>364</a>        span::normalize_dsc_for_event_spans(event, config);
-<a href=#365 id=365 data-nosnippet>365</a>        span::normalize_app_start_spans(event);
-<a href=#366 id=366 data-nosnippet>366</a>        span::exclusive_time::compute_span_exclusive_time(event);
-<a href=#367 id=367 data-nosnippet>367</a>    }
-<a href=#368 id=368 data-nosnippet>368</a>
-<a href=#369 id=369 data-nosnippet>369</a>    <span class="kw">if </span>config.enrich_spans {
-<a href=#370 id=370 data-nosnippet>370</a>        extract_span_tags_from_event(
-<a href=#371 id=371 data-nosnippet>371</a>            event,
-<a href=#372 id=372 data-nosnippet>372</a>            config.max_tag_value_length,
-<a href=#373 id=373 data-nosnippet>373</a>            config.span_allowed_hosts,
-<a href=#374 id=374 data-nosnippet>374</a>        );
-<a href=#375 id=375 data-nosnippet>375</a>        extract_segment_name_from_event(event, config.max_tag_value_length);
-<a href=#376 id=376 data-nosnippet>376</a>    }
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(context) = event.context_mut::&lt;TraceContext&gt;() {
-<a href=#379 id=379 data-nosnippet>379</a>        context.client_sample_rate = Annotated::from(config.client_sample_rate);
-<a href=#380 id=380 data-nosnippet>380</a>    }
-<a href=#381 id=381 data-nosnippet>381</a>}
-<a href=#382 id=382 data-nosnippet>382</a>
-<a href=#383 id=383 data-nosnippet>383</a><span class="kw">fn </span>normalize_replay_context(event: <span class="kw-2">&amp;mut </span>Event, replay_id: <span class="prelude-ty">Option</span>&lt;Uuid&gt;) {
-<a href=#384 id=384 data-nosnippet>384</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(replay_id) = replay_id {
-<a href=#385 id=385 data-nosnippet>385</a>        <span class="kw">let </span>contexts = event.contexts.get_or_insert_with(Contexts::default);
-<a href=#386 id=386 data-nosnippet>386</a>        contexts.add(ReplayContext {
-<a href=#387 id=387 data-nosnippet>387</a>            replay_id: Annotated::new(EventId(replay_id)),
-<a href=#388 id=388 data-nosnippet>388</a>            other: Object::default(),
-<a href=#389 id=389 data-nosnippet>389</a>        });
-<a href=#390 id=390 data-nosnippet>390</a>    }
-<a href=#391 id=391 data-nosnippet>391</a>}
-<a href=#392 id=392 data-nosnippet>392</a>
-<a href=#393 id=393 data-nosnippet>393</a><span class="doccomment">/// Backfills common security report attributes.
-<a href=#394 id=394 data-nosnippet>394</a></span><span class="kw">fn </span>normalize_security_report(
-<a href=#395 id=395 data-nosnippet>395</a>    event: <span class="kw-2">&amp;mut </span>Event,
-<a href=#396 id=396 data-nosnippet>396</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
-<a href=#397 id=397 data-nosnippet>397</a>    user_agent: <span class="kw-2">&amp;</span>RawUserAgentInfo&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#398 id=398 data-nosnippet>398</a>) {
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">if </span>!is_security_report(event) {
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="comment">// This event is not a security report, exit here.
-<a href=#401 id=401 data-nosnippet>401</a>        </span><span class="kw">return</span>;
-<a href=#402 id=402 data-nosnippet>402</a>    }
-<a href=#403 id=403 data-nosnippet>403</a>
-<a href=#404 id=404 data-nosnippet>404</a>    event.logger.get_or_insert_with(|| <span class="string">"csp"</span>.to_owned());
-<a href=#405 id=405 data-nosnippet>405</a>
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(client_ip) = client_ip {
-<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span>user = event.user.value_mut().get_or_insert_with(User::default);
-<a href=#408 id=408 data-nosnippet>408</a>        user.ip_address = Annotated::new(client_ip.to_owned());
-<a href=#409 id=409 data-nosnippet>409</a>    }
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">if </span>!user_agent.is_empty() {
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>headers = event
-<a href=#413 id=413 data-nosnippet>413</a>            .request
-<a href=#414 id=414 data-nosnippet>414</a>            .value_mut()
-<a href=#415 id=415 data-nosnippet>415</a>            .get_or_insert_with(Request::default)
-<a href=#416 id=416 data-nosnippet>416</a>            .headers
+<a href=#363 id=363 data-nosnippet>363</a>    <span class="comment">// Some contexts need to be normalized before metrics extraction takes place.
+<a href=#364 id=364 data-nosnippet>364</a>    </span>normalize_contexts(<span class="kw-2">&amp;mut </span>event.contexts);
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">if </span>config.normalize_spans &amp;&amp; event.ty.value() == <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>EventType::Transaction) {
+<a href=#367 id=367 data-nosnippet>367</a>        span::normalize_dsc_for_event_spans(event, config);
+<a href=#368 id=368 data-nosnippet>368</a>        span::normalize_app_start_spans(event);
+<a href=#369 id=369 data-nosnippet>369</a>        span::exclusive_time::compute_span_exclusive_time(event);
+<a href=#370 id=370 data-nosnippet>370</a>    }
+<a href=#371 id=371 data-nosnippet>371</a>
+<a href=#372 id=372 data-nosnippet>372</a>    <span class="kw">if </span>config.enrich_spans {
+<a href=#373 id=373 data-nosnippet>373</a>        extract_span_tags_from_event(
+<a href=#374 id=374 data-nosnippet>374</a>            event,
+<a href=#375 id=375 data-nosnippet>375</a>            config.max_tag_value_length,
+<a href=#376 id=376 data-nosnippet>376</a>            config.span_allowed_hosts,
+<a href=#377 id=377 data-nosnippet>377</a>        );
+<a href=#378 id=378 data-nosnippet>378</a>        extract_segment_name_from_event(event, config.max_tag_value_length);
+<a href=#379 id=379 data-nosnippet>379</a>    }
+<a href=#380 id=380 data-nosnippet>380</a>
+<a href=#381 id=381 data-nosnippet>381</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(context) = event.context_mut::&lt;TraceContext&gt;() {
+<a href=#382 id=382 data-nosnippet>382</a>        context.client_sample_rate = Annotated::from(config.client_sample_rate);
+<a href=#383 id=383 data-nosnippet>383</a>    }
+<a href=#384 id=384 data-nosnippet>384</a>}
+<a href=#385 id=385 data-nosnippet>385</a>
+<a href=#386 id=386 data-nosnippet>386</a><span class="kw">fn </span>normalize_replay_context(event: <span class="kw-2">&amp;mut </span>Event, replay_id: <span class="prelude-ty">Option</span>&lt;Uuid&gt;) {
+<a href=#387 id=387 data-nosnippet>387</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(replay_id) = replay_id {
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span>contexts = event.contexts.get_or_insert_with(Contexts::default);
+<a href=#389 id=389 data-nosnippet>389</a>        contexts.add(ReplayContext {
+<a href=#390 id=390 data-nosnippet>390</a>            replay_id: Annotated::new(EventId(replay_id)),
+<a href=#391 id=391 data-nosnippet>391</a>            other: Object::default(),
+<a href=#392 id=392 data-nosnippet>392</a>        });
+<a href=#393 id=393 data-nosnippet>393</a>    }
+<a href=#394 id=394 data-nosnippet>394</a>}
+<a href=#395 id=395 data-nosnippet>395</a>
+<a href=#396 id=396 data-nosnippet>396</a><span class="doccomment">/// Backfills common security report attributes.
+<a href=#397 id=397 data-nosnippet>397</a></span><span class="kw">fn </span>normalize_security_report(
+<a href=#398 id=398 data-nosnippet>398</a>    event: <span class="kw-2">&amp;mut </span>Event,
+<a href=#399 id=399 data-nosnippet>399</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
+<a href=#400 id=400 data-nosnippet>400</a>    user_agent: <span class="kw-2">&amp;</span>RawUserAgentInfo&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#401 id=401 data-nosnippet>401</a>) {
+<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">if </span>!is_security_report(event) {
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="comment">// This event is not a security report, exit here.
+<a href=#404 id=404 data-nosnippet>404</a>        </span><span class="kw">return</span>;
+<a href=#405 id=405 data-nosnippet>405</a>    }
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a>    event.logger.get_or_insert_with(|| <span class="string">"csp"</span>.to_owned());
+<a href=#408 id=408 data-nosnippet>408</a>
+<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(client_ip) = client_ip {
+<a href=#410 id=410 data-nosnippet>410</a>        <span class="kw">let </span>user = event.user.value_mut().get_or_insert_with(User::default);
+<a href=#411 id=411 data-nosnippet>411</a>        user.ip_address = Annotated::new(client_ip.to_owned());
+<a href=#412 id=412 data-nosnippet>412</a>    }
+<a href=#413 id=413 data-nosnippet>413</a>
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="kw">if </span>!user_agent.is_empty() {
+<a href=#415 id=415 data-nosnippet>415</a>        <span class="kw">let </span>headers = event
+<a href=#416 id=416 data-nosnippet>416</a>            .request
 <a href=#417 id=417 data-nosnippet>417</a>            .value_mut()
-<a href=#418 id=418 data-nosnippet>418</a>            .get_or_insert_with(Headers::default);
-<a href=#419 id=419 data-nosnippet>419</a>
-<a href=#420 id=420 data-nosnippet>420</a>        user_agent.populate_event_headers(headers);
-<a href=#421 id=421 data-nosnippet>421</a>    }
-<a href=#422 id=422 data-nosnippet>422</a>}
-<a href=#423 id=423 data-nosnippet>423</a>
-<a href=#424 id=424 data-nosnippet>424</a><span class="kw">fn </span>is_security_report(event: <span class="kw-2">&amp;</span>Event) -&gt; bool {
-<a href=#425 id=425 data-nosnippet>425</a>    event.csp.value().is_some()
-<a href=#426 id=426 data-nosnippet>426</a>}
-<a href=#427 id=427 data-nosnippet>427</a>
-<a href=#428 id=428 data-nosnippet>428</a><span class="doccomment">/// Backfills IP addresses in various places.
-<a href=#429 id=429 data-nosnippet>429</a></span><span class="kw">pub fn </span>normalize_ip_addresses(
-<a href=#430 id=430 data-nosnippet>430</a>    request: <span class="kw-2">&amp;mut </span>Annotated&lt;Request&gt;,
-<a href=#431 id=431 data-nosnippet>431</a>    user: <span class="kw-2">&amp;mut </span>Annotated&lt;User&gt;,
-<a href=#432 id=432 data-nosnippet>432</a>    platform: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#433 id=433 data-nosnippet>433</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
-<a href=#434 id=434 data-nosnippet>434</a>    client_sdk_settings: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ClientSdkInfo&gt;,
-<a href=#435 id=435 data-nosnippet>435</a>) {
-<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">let </span>infer_ip = client_sdk_settings
-<a href=#437 id=437 data-nosnippet>437</a>        .and_then(|c| c.settings.<span class="number">0</span>.as_ref())
-<a href=#438 id=438 data-nosnippet>438</a>        .map(|s| s.infer_ip())
-<a href=#439 id=439 data-nosnippet>439</a>        .unwrap_or_default();
+<a href=#418 id=418 data-nosnippet>418</a>            .get_or_insert_with(Request::default)
+<a href=#419 id=419 data-nosnippet>419</a>            .headers
+<a href=#420 id=420 data-nosnippet>420</a>            .value_mut()
+<a href=#421 id=421 data-nosnippet>421</a>            .get_or_insert_with(Headers::default);
+<a href=#422 id=422 data-nosnippet>422</a>
+<a href=#423 id=423 data-nosnippet>423</a>        user_agent.populate_event_headers(headers);
+<a href=#424 id=424 data-nosnippet>424</a>    }
+<a href=#425 id=425 data-nosnippet>425</a>}
+<a href=#426 id=426 data-nosnippet>426</a>
+<a href=#427 id=427 data-nosnippet>427</a><span class="kw">fn </span>is_security_report(event: <span class="kw-2">&amp;</span>Event) -&gt; bool {
+<a href=#428 id=428 data-nosnippet>428</a>    event.csp.value().is_some()
+<a href=#429 id=429 data-nosnippet>429</a>}
+<a href=#430 id=430 data-nosnippet>430</a>
+<a href=#431 id=431 data-nosnippet>431</a><span class="doccomment">/// Backfills IP addresses in various places.
+<a href=#432 id=432 data-nosnippet>432</a></span><span class="kw">pub fn </span>normalize_ip_addresses(
+<a href=#433 id=433 data-nosnippet>433</a>    request: <span class="kw-2">&amp;mut </span>Annotated&lt;Request&gt;,
+<a href=#434 id=434 data-nosnippet>434</a>    user: <span class="kw-2">&amp;mut </span>Annotated&lt;User&gt;,
+<a href=#435 id=435 data-nosnippet>435</a>    platform: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#436 id=436 data-nosnippet>436</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
+<a href=#437 id=437 data-nosnippet>437</a>    client_sdk_settings: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>ClientSdkInfo&gt;,
+<a href=#438 id=438 data-nosnippet>438</a>) {
+<a href=#439 id=439 data-nosnippet>439</a>    <span class="kw">use </span>AutoInferSetting::{Auto, Legacy, Never};
 <a href=#440 id=440 data-nosnippet>440</a>
-<a href=#441 id=441 data-nosnippet>441</a>    <span class="kw">let </span>client_ip = client_ip
-<a href=#442 id=442 data-nosnippet>442</a>        .filter(|ip| infer_ip != AutoInferSetting::Never &amp;&amp; !ip.is_auto() &amp;&amp; ip.is_valid());
-<a href=#443 id=443 data-nosnippet>443</a>    <span class="kw">let </span>remote_addr_ip = normalize_remote_addr(request, client_ip);
-<a href=#444 id=444 data-nosnippet>444</a>
-<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">if </span>infer_ip == AutoInferSetting::Never {
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(user) = user.value_mut()
-<a href=#447 id=447 data-nosnippet>447</a>            &amp;&amp; user.ip_address.value().is_some_and(IpAddr::is_auto)
-<a href=#448 id=448 data-nosnippet>448</a>        {
-<a href=#449 id=449 data-nosnippet>449</a>            user.ip_address.set_value(<span class="prelude-val">None</span>);
-<a href=#450 id=450 data-nosnippet>450</a>        }
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">return</span>;
-<a href=#452 id=452 data-nosnippet>452</a>    }
-<a href=#453 id=453 data-nosnippet>453</a>
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="comment">// IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
-<a href=#455 id=455 data-nosnippet>455</a>    // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
-<a href=#456 id=456 data-nosnippet>456</a>    </span><span class="kw">let </span>inferred_ip = remote_addr_ip.as_ref().or(client_ip);
-<a href=#457 id=457 data-nosnippet>457</a>
-<a href=#458 id=458 data-nosnippet>458</a>    <span class="comment">// Only assume that empty means {{auto}} if there is no remark that the IP address has been removed.
-<a href=#459 id=459 data-nosnippet>459</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(user) = user.value()
-<a href=#460 id=460 data-nosnippet>460</a>        &amp;&amp; user.ip_address.value().is_none()
-<a href=#461 id=461 data-nosnippet>461</a>        &amp;&amp; user
-<a href=#462 id=462 data-nosnippet>462</a>            .ip_address
-<a href=#463 id=463 data-nosnippet>463</a>            .meta()
-<a href=#464 id=464 data-nosnippet>464</a>            .iter_remarks()
-<a href=#465 id=465 data-nosnippet>465</a>            .any(|r| r.ty == RemarkType::Removed)
-<a href=#466 id=466 data-nosnippet>466</a>    {
-<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">return</span>;
-<a href=#468 id=468 data-nosnippet>468</a>    }
-<a href=#469 id=469 data-nosnippet>469</a>
-<a href=#470 id=470 data-nosnippet>470</a>    <span class="comment">// We will infer IP addresses if:
-<a href=#471 id=471 data-nosnippet>471</a>    // * The IP address is {{auto}}
-<a href=#472 id=472 data-nosnippet>472</a>    // * the infer_ip setting is set to "auto"
-<a href=#473 id=473 data-nosnippet>473</a>    </span><span class="kw">let </span>should_be_inferred = <span class="kw">match </span>user.value() {
-<a href=#474 id=474 data-nosnippet>474</a>        <span class="prelude-val">Some</span>(user) =&gt; <span class="kw">match </span>user.ip_address.value() {
-<a href=#475 id=475 data-nosnippet>475</a>            <span class="prelude-val">Some</span>(ip) =&gt; ip.is_auto(),
-<a href=#476 id=476 data-nosnippet>476</a>            <span class="prelude-val">None </span>=&gt; <span class="macro">matches!</span>(infer_ip, AutoInferSetting::Auto),
-<a href=#477 id=477 data-nosnippet>477</a>        },
-<a href=#478 id=478 data-nosnippet>478</a>        <span class="prelude-val">None </span>=&gt; <span class="macro">matches!</span>(infer_ip, AutoInferSetting::Auto),
-<a href=#479 id=479 data-nosnippet>479</a>    };
-<a href=#480 id=480 data-nosnippet>480</a>
-<a href=#481 id=481 data-nosnippet>481</a>    <span class="kw">if </span>should_be_inferred {
-<a href=#482 id=482 data-nosnippet>482</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(ip) = inferred_ip {
-<a href=#483 id=483 data-nosnippet>483</a>            <span class="kw">let </span>user = user.get_or_insert_with(User::default);
-<a href=#484 id=484 data-nosnippet>484</a>            user.ip_address.set_value(<span class="prelude-val">Some</span>(ip.to_owned()));
-<a href=#485 id=485 data-nosnippet>485</a>        } <span class="kw">else if let </span><span class="prelude-val">Some</span>(user) = user.value_mut() {
-<a href=#486 id=486 data-nosnippet>486</a>            user.ip_address.set_value(<span class="prelude-val">None</span>);
-<a href=#487 id=487 data-nosnippet>487</a>        }
-<a href=#488 id=488 data-nosnippet>488</a>    }
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a>    <span class="comment">// Legacy behaviour:
-<a href=#491 id=491 data-nosnippet>491</a>    // * Backfill if there is a REMOTE_ADDR and the user.ip_address was not backfilled until now
-<a href=#492 id=492 data-nosnippet>492</a>    // * Empty means {{auto}} for some SDKs
-<a href=#493 id=493 data-nosnippet>493</a>    </span><span class="kw">if </span>infer_ip == AutoInferSetting::Legacy {
-<a href=#494 id=494 data-nosnippet>494</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(http_ip) = remote_addr_ip {
-<a href=#495 id=495 data-nosnippet>495</a>            <span class="kw">let </span>user = user.get_or_insert_with(User::default);
-<a href=#496 id=496 data-nosnippet>496</a>            user.ip_address.value_mut().get_or_insert(http_ip);
-<a href=#497 id=497 data-nosnippet>497</a>        } <span class="kw">else if let </span><span class="prelude-val">Some</span>(client_ip) = inferred_ip {
-<a href=#498 id=498 data-nosnippet>498</a>            <span class="kw">let </span>user = user.get_or_insert_with(User::default);
-<a href=#499 id=499 data-nosnippet>499</a>            <span class="comment">// auto is already handled above
-<a href=#500 id=500 data-nosnippet>500</a>            // In an ideal world all SDKs would set {{auto}} explicitly.
-<a href=#501 id=501 data-nosnippet>501</a>            </span><span class="kw">if </span>user.ip_address.value().is_none()
-<a href=#502 id=502 data-nosnippet>502</a>                &amp;&amp; <span class="macro">matches!</span>(platform, <span class="prelude-val">Some</span>(<span class="string">"javascript" </span>| <span class="string">"cocoa" </span>| <span class="string">"objc"</span>))
-<a href=#503 id=503 data-nosnippet>503</a>            {
-<a href=#504 id=504 data-nosnippet>504</a>                user.ip_address = Annotated::new(client_ip.to_owned());
-<a href=#505 id=505 data-nosnippet>505</a>            }
-<a href=#506 id=506 data-nosnippet>506</a>        }
-<a href=#507 id=507 data-nosnippet>507</a>    }
-<a href=#508 id=508 data-nosnippet>508</a>}
-<a href=#509 id=509 data-nosnippet>509</a>
-<a href=#510 id=510 data-nosnippet>510</a><span class="doccomment">/// Resolves an explicit REMOTE_ADDR marker in place, or removes it if inference is unavailable.
-<a href=#511 id=511 data-nosnippet>511</a></span><span class="kw">fn </span>normalize_remote_addr(
-<a href=#512 id=512 data-nosnippet>512</a>    request: <span class="kw-2">&amp;mut </span>Annotated&lt;Request&gt;,
-<a href=#513 id=513 data-nosnippet>513</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
-<a href=#514 id=514 data-nosnippet>514</a>) -&gt; <span class="prelude-ty">Option</span>&lt;IpAddr&gt; {
-<a href=#515 id=515 data-nosnippet>515</a>    <span class="kw">let </span>env = request.value_mut().as_mut()<span class="question-mark">?</span>.env.value_mut().as_mut()<span class="question-mark">?</span>;
-<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">let </span>remote_addr = env.get_mut(<span class="string">"REMOTE_ADDR"</span>)<span class="question-mark">?</span>;
-<a href=#517 id=517 data-nosnippet>517</a>    <span class="kw">let </span>ip = IpAddr::parse(remote_addr.as_str()<span class="question-mark">?</span>).ok()<span class="question-mark">?</span>;
-<a href=#518 id=518 data-nosnippet>518</a>    <span class="kw">if </span>!ip.is_auto() {
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(ip);
+<a href=#441 id=441 data-nosnippet>441</a>    <span class="kw">let </span>infer_ip = client_sdk_settings
+<a href=#442 id=442 data-nosnippet>442</a>        .and_then(|c| c.settings.<span class="number">0</span>.as_ref())
+<a href=#443 id=443 data-nosnippet>443</a>        .map(|s| s.infer_ip())
+<a href=#444 id=444 data-nosnippet>444</a>        .unwrap_or_default();
+<a href=#445 id=445 data-nosnippet>445</a>
+<a href=#446 id=446 data-nosnippet>446</a>    <span class="kw">let </span>client_ip = client_ip.filter(|ip| <span class="kw">match </span>(infer_ip, ip.parsed()) {
+<a href=#447 id=447 data-nosnippet>447</a>        (Never, <span class="kw">_</span>) =&gt; <span class="bool-val">false</span>,
+<a href=#448 id=448 data-nosnippet>448</a>        (Auto | Legacy, ParsedIp::Address(<span class="kw">_</span>)) =&gt; <span class="bool-val">true</span>,
+<a href=#449 id=449 data-nosnippet>449</a>        (Auto | Legacy, ParsedIp::Auto | ParsedIp::Replacement) =&gt; <span class="bool-val">false</span>,
+<a href=#450 id=450 data-nosnippet>450</a>    });
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span>remote_addr_ip = normalize_remote_addr(request, client_ip);
+<a href=#452 id=452 data-nosnippet>452</a>
+<a href=#453 id=453 data-nosnippet>453</a>    <span class="comment">// IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
+<a href=#454 id=454 data-nosnippet>454</a>    // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
+<a href=#455 id=455 data-nosnippet>455</a>    </span><span class="kw">let </span>inferred_ip = remote_addr_ip.as_ref().or(client_ip);
+<a href=#456 id=456 data-nosnippet>456</a>
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="comment">// Only assume that empty means {{auto}} if there is no remark that the IP address has been removed.
+<a href=#458 id=458 data-nosnippet>458</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(user) = user.value()
+<a href=#459 id=459 data-nosnippet>459</a>        &amp;&amp; user.ip_address.value().is_none()
+<a href=#460 id=460 data-nosnippet>460</a>        &amp;&amp; user
+<a href=#461 id=461 data-nosnippet>461</a>            .ip_address
+<a href=#462 id=462 data-nosnippet>462</a>            .meta()
+<a href=#463 id=463 data-nosnippet>463</a>            .iter_remarks()
+<a href=#464 id=464 data-nosnippet>464</a>            .any(|r| r.ty == RemarkType::Removed)
+<a href=#465 id=465 data-nosnippet>465</a>    {
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="kw">return</span>;
+<a href=#467 id=467 data-nosnippet>467</a>    }
+<a href=#468 id=468 data-nosnippet>468</a>
+<a href=#469 id=469 data-nosnippet>469</a>    <span class="kw">let </span>supplied = user
+<a href=#470 id=470 data-nosnippet>470</a>        .value()
+<a href=#471 id=471 data-nosnippet>471</a>        .and_then(|u| u.ip_address.value())
+<a href=#472 id=472 data-nosnippet>472</a>        .map(IpAddr::parsed);
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">match </span>(infer_ip, supplied) {
+<a href=#474 id=474 data-nosnippet>474</a>        (<span class="kw">_</span>, <span class="prelude-val">Some</span>(ParsedIp::Address(<span class="kw">_</span>) | ParsedIp::Replacement)) | (Never, <span class="prelude-val">None</span>) =&gt; {}
+<a href=#475 id=475 data-nosnippet>475</a>        (Never, <span class="prelude-val">Some</span>(ParsedIp::Auto)) =&gt; {
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(user) = user.value_mut() {
+<a href=#477 id=477 data-nosnippet>477</a>                user.ip_address.set_value(<span class="prelude-val">None</span>);
+<a href=#478 id=478 data-nosnippet>478</a>            }
+<a href=#479 id=479 data-nosnippet>479</a>        }
+<a href=#480 id=480 data-nosnippet>480</a>        <span class="comment">// Infer the user IP for an explicit `{{auto}}` marker or when the IP is missing
+<a href=#481 id=481 data-nosnippet>481</a>        // and the SDK sets `infer_ip` to `"auto"`.
+<a href=#482 id=482 data-nosnippet>482</a>        </span>(Auto | Legacy, <span class="prelude-val">Some</span>(ParsedIp::Auto)) | (Auto, <span class="prelude-val">None</span>) =&gt; {
+<a href=#483 id=483 data-nosnippet>483</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(ip) = inferred_ip {
+<a href=#484 id=484 data-nosnippet>484</a>                user.get_or_insert_with(User::default)
+<a href=#485 id=485 data-nosnippet>485</a>                    .ip_address
+<a href=#486 id=486 data-nosnippet>486</a>                    .set_value(<span class="prelude-val">Some</span>(ip.clone()));
+<a href=#487 id=487 data-nosnippet>487</a>            } <span class="kw">else if let </span><span class="prelude-val">Some</span>(user) = user.value_mut() {
+<a href=#488 id=488 data-nosnippet>488</a>                user.ip_address.set_value(<span class="prelude-val">None</span>);
+<a href=#489 id=489 data-nosnippet>489</a>            }
+<a href=#490 id=490 data-nosnippet>490</a>        }
+<a href=#491 id=491 data-nosnippet>491</a>        <span class="comment">// Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
+<a href=#492 id=492 data-nosnippet>492</a>        // also treat a missing user IP as `{{auto}}`.
+<a href=#493 id=493 data-nosnippet>493</a>        </span>(Legacy, <span class="prelude-val">None</span>) =&gt; {
+<a href=#494 id=494 data-nosnippet>494</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(ip) = remote_addr_ip {
+<a href=#495 id=495 data-nosnippet>495</a>                user.get_or_insert_with(User::default)
+<a href=#496 id=496 data-nosnippet>496</a>                    .ip_address
+<a href=#497 id=497 data-nosnippet>497</a>                    .set_value(<span class="prelude-val">Some</span>(ip));
+<a href=#498 id=498 data-nosnippet>498</a>            } <span class="kw">else if let </span><span class="prelude-val">Some</span>(ip) = client_ip {
+<a href=#499 id=499 data-nosnippet>499</a>                <span class="kw">let </span>user = user.get_or_insert_with(User::default);
+<a href=#500 id=500 data-nosnippet>500</a>                <span class="kw">if </span><span class="macro">matches!</span>(platform, <span class="prelude-val">Some</span>(<span class="string">"javascript" </span>| <span class="string">"cocoa" </span>| <span class="string">"objc"</span>)) {
+<a href=#501 id=501 data-nosnippet>501</a>                    user.ip_address = Annotated::new(ip.clone());
+<a href=#502 id=502 data-nosnippet>502</a>                }
+<a href=#503 id=503 data-nosnippet>503</a>            }
+<a href=#504 id=504 data-nosnippet>504</a>        }
+<a href=#505 id=505 data-nosnippet>505</a>    }
+<a href=#506 id=506 data-nosnippet>506</a>}
+<a href=#507 id=507 data-nosnippet>507</a>
+<a href=#508 id=508 data-nosnippet>508</a><span class="doccomment">/// Resolves an explicit REMOTE_ADDR marker in place, or removes it if inference is unavailable.
+<a href=#509 id=509 data-nosnippet>509</a></span><span class="kw">fn </span>normalize_remote_addr(
+<a href=#510 id=510 data-nosnippet>510</a>    request: <span class="kw-2">&amp;mut </span>Annotated&lt;Request&gt;,
+<a href=#511 id=511 data-nosnippet>511</a>    client_ip: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
+<a href=#512 id=512 data-nosnippet>512</a>) -&gt; <span class="prelude-ty">Option</span>&lt;IpAddr&gt; {
+<a href=#513 id=513 data-nosnippet>513</a>    <span class="kw">let </span>env = request.value_mut().as_mut()<span class="question-mark">?</span>.env.value_mut().as_mut()<span class="question-mark">?</span>;
+<a href=#514 id=514 data-nosnippet>514</a>    <span class="kw">let </span>remote_addr = env.get_mut(<span class="string">"REMOTE_ADDR"</span>)<span class="question-mark">?</span>;
+<a href=#515 id=515 data-nosnippet>515</a>    <span class="kw">let </span>ip = IpAddr::parse(remote_addr.as_str()<span class="question-mark">?</span>).ok()<span class="question-mark">?</span>;
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">match </span>ip.parsed() {
+<a href=#517 id=517 data-nosnippet>517</a>        ParsedIp::Address(<span class="kw">_</span>) =&gt; <span class="kw">return </span><span class="prelude-val">Some</span>(ip),
+<a href=#518 id=518 data-nosnippet>518</a>        ParsedIp::Replacement =&gt; <span class="kw">return </span><span class="prelude-val">None</span>,
+<a href=#519 id=519 data-nosnippet>519</a>        ParsedIp::Auto =&gt; {}
 <a href=#520 id=520 data-nosnippet>520</a>    }
 <a href=#521 id=521 data-nosnippet>521</a>
 <a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ip) = client_ip {
@@ -531,19 +531,19 @@
 <a href=#531 id=531 data-nosnippet>531</a></span><span class="kw">pub fn </span>normalize_user_geoinfo(
 <a href=#532 id=532 data-nosnippet>532</a>    city_lookup: <span class="kw-2">&amp;</span>CityLookup,
 <a href=#533 id=533 data-nosnippet>533</a>    user: <span class="kw-2">&amp;mut </span>Annotated&lt;User&gt;,
-<a href=#534 id=534 data-nosnippet>534</a>    ip_addr: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>IpAddr&gt;,
+<a href=#534 id=534 data-nosnippet>534</a>    client_ip: <span class="prelude-ty">Option</span>&lt;std::net::IpAddr&gt;,
 <a href=#535 id=535 data-nosnippet>535</a>) {
 <a href=#536 id=536 data-nosnippet>536</a>    <span class="kw">let </span>user = user.value_mut().get_or_insert_with(User::default);
 <a href=#537 id=537 data-nosnippet>537</a>    <span class="comment">// The event was already populated with geo information so we don't have to do anything.
 <a href=#538 id=538 data-nosnippet>538</a>    </span><span class="kw">if </span>user.geo.value().is_some() {
 <a href=#539 id=539 data-nosnippet>539</a>        <span class="kw">return</span>;
 <a href=#540 id=540 data-nosnippet>540</a>    }
-<a href=#541 id=541 data-nosnippet>541</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ip_address) = user
-<a href=#542 id=542 data-nosnippet>542</a>        .ip_address
-<a href=#543 id=543 data-nosnippet>543</a>        .value()
-<a href=#544 id=544 data-nosnippet>544</a>        .filter(|ip| !ip.is_auto())
-<a href=#545 id=545 data-nosnippet>545</a>        .or(ip_addr)
-<a href=#546 id=546 data-nosnippet>546</a>        .and_then(|ip| ip.as_str().parse().ok())
+<a href=#541 id=541 data-nosnippet>541</a>    <span class="kw">let </span>address = <span class="kw">match </span>user.ip_address.value().map(IpAddr::parsed) {
+<a href=#542 id=542 data-nosnippet>542</a>        <span class="prelude-val">Some</span>(ParsedIp::Address(ip)) =&gt; <span class="prelude-val">Some</span>(ip),
+<a href=#543 id=543 data-nosnippet>543</a>        <span class="prelude-val">Some</span>(ParsedIp::Auto) | <span class="prelude-val">None </span>=&gt; client_ip,
+<a href=#544 id=544 data-nosnippet>544</a>        <span class="prelude-val">Some</span>(ParsedIp::Replacement) =&gt; <span class="prelude-val">None</span>,
+<a href=#545 id=545 data-nosnippet>545</a>    };
+<a href=#546 id=546 data-nosnippet>546</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(ip_address) = address
 <a href=#547 id=547 data-nosnippet>547</a>        &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(geo) = city_lookup.lookup(ip_address)
 <a href=#548 id=548 data-nosnippet>548</a>    {
 <a href=#549 id=549 data-nosnippet>549</a>        user.geo.set_value(<span class="prelude-val">Some</span>(geo));
@@ -2161,7 +2161,7 @@
 <a href=#2161 id=2161 data-nosnippet>2161</a>            csp: Annotated::from(Csp::default()),
 <a href=#2162 id=2162 data-nosnippet>2162</a>            ..Default::default()
 <a href=#2163 id=2163 data-nosnippet>2163</a>        };
-<a href=#2164 id=2164 data-nosnippet>2164</a>        <span class="kw">let </span>ipaddr = IpAddr(<span class="string">"213.164.1.114"</span>.to_owned());
+<a href=#2164 id=2164 data-nosnippet>2164</a>        <span class="kw">let </span>ipaddr = IpAddr::parse(<span class="string">"213.164.1.114"</span>).unwrap();
 <a href=#2165 id=2165 data-nosnippet>2165</a>
 <a href=#2166 id=2166 data-nosnippet>2166</a>        <span class="kw">let </span>client_ip = <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>ipaddr);
 <a href=#2167 id=2167 data-nosnippet>2167</a>
