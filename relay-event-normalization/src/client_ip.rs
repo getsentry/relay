@@ -87,7 +87,6 @@ use relay_event_schema::protocol::{
     IpAddr as ProtocolIp, ParsedIp, Request, SpanData, Tags, User,
 };
 use relay_pii::ProjectPiiProcessor;
-use relay_pii::UserIpRetention::{ApplyRules, HashOnly};
 use relay_protocol::{Annotated, RemarkType, Value};
 
 use self::Unavailable::{MarkedModified, Missing};
@@ -118,7 +117,7 @@ pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
 pub struct ResolvedClientIp {
     enrichment_ip: Option<IpAddr>,
     // A transport IP admitted only for hashing must never become a filterable user field.
-    hash_only_ip: Option<ProtocolIp>,
+    hash_only_ip: Option<IpAddr>,
 }
 
 impl ResolvedClientIp {
@@ -135,10 +134,13 @@ impl ResolvedClientIp {
     ) -> ProcessingResult {
         if let Some(ip) = self.hash_only_ip {
             let user = user.get_or_insert_with(User::default);
-            user.ip_address.set_value(Some(ip));
-            rules.scrub_event_user(user, HashOnly)?;
-        } else if let Some(user) = user.value_mut() {
-            rules.scrub_event_user(user, ApplyRules)?;
+            user.ip_address.set_value(Some(ip.into()));
+            let result = rules.scrub_event_user(user);
+            user.ip_address.set_value(None);
+            return result;
+        }
+        if let Some(user) = user.value_mut() {
+            rules.scrub_event_user(user)?;
         }
         Ok(())
     }
@@ -280,21 +282,23 @@ pub fn process_user_ip_and_geo(
     let remote = normalize_request_ip(request, transport, use_request);
     rules.scrub_request_env(request)?;
 
-    let connection_retention = if config.infer_ip_address {
-        ApplyRules
-    } else {
-        HashOnly
+    let from_connection = |ip: IpAddr| {
+        if config.infer_ip_address {
+            (Some(ip), Some(ProtocolIp::from(ip)), None)
+        } else {
+            (Some(ip), None, Some(ip))
+        }
     };
-    let (enrichment_ip, backfill, ip_retention) = match (supplied, remote) {
+    let (enrichment_ip, backfill, hash_only_ip) = match (supplied, remote) {
         // Keep a concrete event IP, including one filled by an upstream Relay.
-        (Ok(ParsedIp::Address(ip)), _) => (Some(ip), None, ApplyRules),
+        (Ok(ParsedIp::Address(ip)), _) => (Some(ip), None, None),
         // A replacement value or a modifying remark blocks lookup and fallback.
-        (Ok(ParsedIp::Replacement) | Err(MarkedModified), _) => (None, None, ApplyRules),
+        (Ok(ParsedIp::Replacement) | Err(MarkedModified), _) => (None, None, None),
 
         // A browser report without a user IP uses the connection for backfill.
-        (_, _) if let Some(ip) = csp_connection => (Some(ip), Some(ip.into()), ApplyRules),
+        (_, _) if let Some(ip) = csp_connection => from_connection(ip),
         // A modifying remark on the request, environment, or address blocks connection fallback.
-        (_, Err(MarkedModified)) => (None, None, ApplyRules),
+        (_, Err(MarkedModified)) => (None, None, None),
         // Look up the original request IP. Copy it to the user only if it survives request PII.
         (_, Ok(ip)) => match ip.parsed() {
             ParsedIp::Address(address) => {
@@ -304,15 +308,13 @@ pub fn process_user_ip_and_geo(
                     .and_then(value_without_modifying_remark)
                     .and_then(Value::as_str)
                     .is_some();
-                (Some(address), survives.then_some(ip), ApplyRules)
+                (Some(address), survives.then_some(ip), None)
             }
-            ParsedIp::Auto | ParsedIp::Replacement => (None, None, ApplyRules),
+            ParsedIp::Auto | ParsedIp::Replacement => (None, None, None),
         },
 
         // With inference enabled, an explicit `{{auto}}` requests the connection IP on any platform.
-        (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => {
-            (Some(ip), Some(ip.into()), connection_retention)
-        }
+        (Ok(ParsedIp::Auto), Err(Missing)) if let Some(ip) = transport => from_connection(ip),
         // A missing user IP uses the connection when the SDK sets `infer_ip` to `"auto"`.
         // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
         // also treat a missing user IP as `{{auto}}`.
@@ -320,14 +322,10 @@ pub fn process_user_ip_and_geo(
             if let Some(ip) = transport
                 && infer.allows_missing_user_ip_from_connection(config.platform) =>
         {
-            (Some(ip), Some(ip.into()), connection_retention)
+            from_connection(ip)
         }
         // The envelope IP can still supply a lookup when it cannot backfill the user.
-        (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, ApplyRules),
-    };
-    let (backfill, hash_only_ip) = match ip_retention {
-        ApplyRules => (backfill, None),
-        HashOnly => (None, backfill),
+        (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, None),
     };
     let lookup_city = || config.city_lookup?.lookup(enrichment_ip?);
     match user.value_mut() {
@@ -626,6 +624,39 @@ mod tests {
             let mut field = field.clone();
             field.meta_mut().add_remark(Remark::new(ty, "rule"));
             assert!(has_modifying_remark(&field), "{ty:?}");
+        }
+    }
+
+    #[test]
+    fn test_hash_only_ip_is_hidden_before_and_after_scrubbing() {
+        let config = NormalizationConfig {
+            client_ip: Some("192.0.2.1".parse().unwrap()),
+            infer_ip_address: false,
+            ..Default::default()
+        };
+        // Isolate the retention policy from the legacy rule that also removes IPs.
+        for (field, rule, expect_id) in [
+            ("$user.ip_address", "@ip:hash", true),
+            ("$user.email", "@email", false),
+        ] {
+            let advanced = serde_json::from_value(json!({
+                "applications": {(field): [rule]}
+            }))
+            .unwrap();
+            let rules = ProjectPiiProcessor::new(Some(&advanced), None);
+            let mut event = Event {
+                platform: Annotated::new("javascript".into()),
+                ..Default::default()
+            };
+
+            let resolved = process_event_ip(&mut event, &config, rules).unwrap();
+            assert_eq!(resolved.enrichment_ip(), config.client_ip);
+            assert!(event.user.value().is_none());
+
+            resolved.scrub_user(&mut event.user, rules).unwrap();
+            let user = event.user.value().unwrap();
+            assert!(user.ip_address.value().is_none());
+            assert_eq!(user.id.value().is_some(), expect_id);
         }
     }
 

@@ -5,12 +5,12 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use relay_event_schema::processor::{
-    self, Chunk, FieldAttrs, Pii, ProcessValue, ProcessingAction, ProcessingResult,
-    ProcessingState, Processor, ValueType, enum_set, process_value,
+    self, Chunk, EnumSet, FieldAttrs, Pii, ProcessFields, ProcessValue, ProcessingAction,
+    ProcessingResult, ProcessingState, Processor, ValueType, enum_set, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, Request, ResponseContext,
-    Span, User,
+    AsPair, Event, EventField, NativeImagePath, PairList, Replay, ReplayField, Request,
+    RequestField, ResponseContext, Span, User,
 };
 use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
@@ -19,7 +19,7 @@ use crate::config::{PiiConfig, RuleType};
 use crate::redactions::Redaction;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
-use crate::utils;
+use crate::{user, utils};
 
 /// Controls how scrubbing rules are applied to attributes.
 #[derive(Debug, Clone, Copy)]
@@ -30,15 +30,6 @@ pub enum AttributeMode {
     /// Identify the attribute with its value and apply all
     /// rules there directly.
     ValueOnly,
-}
-
-/// How an event user IP may be retained after project scrubbing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UserIpRetention {
-    /// Retain the user IP or its replacement as permitted by the project rules.
-    ApplyRules,
-    /// Only a pseudonymized replacement may supply a fallback ID. Clear the IP field.
-    HashOnly,
 }
 
 /// Advanced project rules and the rules generated from legacy data scrubbing settings.
@@ -55,22 +46,11 @@ impl<'a> ProjectPiiProcessor<'a> {
     }
 
     /// Scrubs the user at the event path before deriving span tags.
-    pub fn scrub_event_user(
-        self,
-        user: &mut User,
-        ip_retention: UserIpRetention,
-    ) -> ProcessingResult {
-        let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
-        let legacy = self
-            .legacy
-            .map(|config| PiiProcessor::new(config.compiled()));
-        if let Some(advanced) = self.advanced {
-            PiiProcessor::new(advanced.compiled()).scrub_user(user, &state, legacy)?;
-        } else if let Some(mut legacy) = legacy {
-            legacy.scrub_user(user, &state, None)?;
-        }
-        if ip_retention == UserIpRetention::HashOnly {
-            user.ip_address.set_value(None);
+    pub fn scrub_event_user(self, user: &mut User) -> ProcessingResult {
+        let mut processors = self.processors();
+        if let Some(mut first) = processors.next() {
+            let state = ProcessingState::root().enter_borrowed("user", None, user.value_type());
+            user::scrub(user, &state, &mut first, processors.next())?;
         }
         Ok(())
     }
@@ -86,63 +66,69 @@ impl<'a> ProjectPiiProcessor<'a> {
         self.advanced.is_none() && self.legacy.is_none()
     }
 
-    /// Scrubs the environment using its schema path, including rules on its ancestors.
+    /// Scrub the environment before resolving the request IP.
     pub fn scrub_request_env(self, request: &mut Annotated<Request>) -> ProcessingResult {
-        let Some(value) = request.value_mut() else {
-            return Ok(());
-        };
-        if self.is_empty() || value.env.is_empty() {
-            return Ok(());
-        }
-        let mut scrubbed = Annotated::new(Request {
-            env: mem::take(&mut value.env),
-            ..Default::default()
-        });
-        let state = ProcessingState::root().enter_borrowed("request", None, value.value_type());
-        self.scrub_at(&mut scrubbed, &state, ScrubScope::All)?;
-        if let Some(r) = scrubbed.0 {
-            value.env = r.env;
-        } else {
-            *request = scrubbed;
+        if request.value().is_some_and(|r| !r.env.is_empty()) {
+            self.scrub_request(request, RequestField::Env.into())?;
         }
         Ok(())
     }
 
     /// The IP pipeline has already scrubbed the user and request environment.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
-        self.scrub_at(event, ProcessingState::root(), ScrubScope::Remaining)
-    }
-
-    /// Scrubs the accepted replay user and remaining metadata. Request IP rules ran before backfill.
-    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
-        if let Some(replay) = replay.value_mut()
-            && let Some(user) = replay.user.value_mut()
-        {
-            self.scrub_event_user(user, UserIpRetention::ApplyRules)?;
+        if let Some(event) = event.value_mut() {
+            self.scrub_request(&mut event.request, !RequestField::Env)?;
         }
-        self.scrub_at(replay, ProcessingState::root(), ScrubScope::Remaining)
+        self.scrub_fields(
+            event,
+            ProcessingState::root(),
+            !(EventField::User | EventField::Request),
+        )
     }
 
-    fn scrub_at<T: ProcessValue>(
+    /// Scrub the accepted replay after filtering. The environment was scrubbed before IP backfill.
+    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+        if let Some(replay) = replay.value_mut() {
+            if let Some(user) = replay.user.value_mut() {
+                self.scrub_event_user(user)?;
+            }
+            self.scrub_request(&mut replay.request, !RequestField::Env)?;
+        }
+        self.scrub_fields(
+            replay,
+            ProcessingState::root(),
+            !(ReplayField::User | ReplayField::Request),
+        )
+    }
+
+    fn scrub_request(
         self,
-        value: &mut Annotated<T>,
-        state: &ProcessingState<'_>,
-        scope: ScrubScope,
+        request: &mut Annotated<Request>,
+        fields: EnumSet<RequestField>,
     ) -> ProcessingResult {
-        for config in [self.advanced, self.legacy].into_iter().flatten() {
-            let mut processor = PiiProcessor::new(config.compiled());
-            processor.scope = scope;
-            process_value(value, &mut processor, state)?;
+        let state =
+            ProcessingState::root().enter_borrowed("request", None, ValueType::for_field(request));
+        self.scrub_fields(request, &state, fields)
+    }
+
+    fn scrub_fields<T: ProcessFields>(
+        self,
+        payload: &mut Annotated<T>,
+        state: &ProcessingState<'_>,
+        fields: EnumSet<T::Field>,
+    ) -> ProcessingResult {
+        for mut processor in self.processors() {
+            processor::process_fields(payload, &mut processor, state, fields)?;
         }
         Ok(())
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScrubScope {
-    All,
-    /// The user and request environment have already been processed.
-    Remaining,
+    fn processors(self) -> impl Iterator<Item = PiiProcessor<'a>> {
+        [self.advanced, self.legacy]
+            .into_iter()
+            .flatten()
+            .map(|config| PiiProcessor::new(config.compiled()))
+    }
 }
 
 /// A processor that performs PII stripping.
@@ -150,7 +136,6 @@ pub struct PiiProcessor<'a> {
     /// Controls how rules are applied to attributes.
     attribute_mode: AttributeMode,
     compiled_config: &'a CompiledPiiConfig,
-    scope: ScrubScope,
 }
 
 impl<'a> PiiProcessor<'a> {
@@ -161,7 +146,6 @@ impl<'a> PiiProcessor<'a> {
         PiiProcessor {
             compiled_config,
             attribute_mode: AttributeMode::Object,
-            scope: ScrubScope::All,
         }
     }
 
@@ -169,88 +153,6 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
-    }
-
-    fn scrub_user(
-        &mut self,
-        user: &mut User,
-        state: &ProcessingState<'_>,
-        mut legacy: Option<Self>,
-    ) -> ProcessingResult {
-        let mut hashed = self.scrub_user_fields(user, state)?;
-        let mut deferred = None;
-        if let Some(legacy) = &mut legacy {
-            if hashed && user_needs_id(user) {
-                // Legacy rules can scrub the new ID as part of their normal user pass.
-                self.promote_ip_hash(user, state, None)?;
-                return user.process_child_values(legacy, state);
-            }
-            // Legacy rules can remove both the IP and the identifier blocking its promotion.
-            deferred = hashed.then(|| user.ip_address.clone());
-            hashed = legacy.scrub_user_fields(user, state)?;
-        }
-
-        if (hashed || deferred.is_some()) && user_needs_id(user) {
-            self.promote_ip_hash(user, state, deferred)?;
-            if let Some(mut legacy) = legacy {
-                legacy.scrub_user_id(user, state)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn promote_ip_hash(
-        &mut self,
-        user: &mut User,
-        state: &ProcessingState<'_>,
-        deferred: Option<Annotated<IpAddr>>,
-    ) -> ProcessingResult {
-        let hash = deferred.unwrap_or_else(|| mem::take(&mut user.ip_address));
-        user.id = hash.map_value(|ip| ip.into_inner().into());
-        remove_replaced_ip(user);
-        self.scrub_user_id(user, state)
-    }
-
-    fn scrub_user_id(&mut self, user: &mut User, state: &ProcessingState<'_>) -> ProcessingResult {
-        // Match the PII annotation on User::id when visiting just this field.
-        const ID_ATTRS: FieldAttrs = FieldAttrs::new().pii(Pii::True);
-        let id_state = state.enter_borrowed(
-            "id",
-            Some(Cow::Borrowed(&ID_ATTRS)),
-            ValueType::for_field(&user.id),
-        );
-        process_value(&mut user.id, self, &id_state)
-    }
-
-    /// Scrubs the user and reports whether this pass hashed a concrete IP for a fallback ID.
-    ///
-    /// Downstream IP validation drops hashes. To preserve affected-user counts, use a
-    /// whole-IP hash as `user.id` only when no other identifier survives scrubbing.
-    /// See <https://github.com/getsentry/relay/pull/692>.
-    fn scrub_user_fields(
-        &mut self,
-        user: &mut User,
-        state: &ProcessingState<'_>,
-    ) -> Result<bool, ProcessingAction> {
-        let id_was_empty = user.id.is_empty();
-        let before = user.ip_address.value().map(IpAddr::parsed);
-        user.process_child_values(self, state)?;
-        let (true, Some(before), Some(ip)) = (id_was_empty, before, user.ip_address.value()) else {
-            return Ok(false);
-        };
-        match (before, ip.parsed()) {
-            (ParsedIp::Address(_), ParsedIp::Replacement) => {
-                if user.ip_address.meta().is_fully_pseudonymized(ip.as_str()) {
-                    return Ok(true);
-                }
-                if user_needs_id(user) {
-                    remove_replaced_ip(user);
-                }
-            }
-            (ParsedIp::Auto | ParsedIp::Replacement, _)
-            | (_, ParsedIp::Address(_) | ParsedIp::Auto) => {}
-        }
-        Ok(false)
     }
 
     fn apply_all_rules(
@@ -482,59 +384,14 @@ impl Processor for PiiProcessor<'_> {
         Ok(())
     }
 
-    fn process_request(
-        &mut self,
-        request: &mut Request,
-        _meta: &mut Meta,
-        state: &ProcessingState<'_>,
-    ) -> ProcessingResult {
-        if self.scope == ScrubScope::All {
-            return request.process_child_values(self, state);
-        }
-
-        // The environment is an untyped map. Only the rest of the request needs scrubbing.
-        let env = mem::take(&mut request.env);
-        let result = request.process_child_values(self, state);
-        request.env = env;
-        result
-    }
-
     fn process_user(
         &mut self,
         user: &mut User,
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        if self.scope == ScrubScope::Remaining {
-            return Ok(());
-        }
-        self.scrub_user(user, state, None)
+        user::scrub(user, state, self, None)
     }
-
-    // Replay PII processor entry point.
-    fn process_replay(
-        &mut self,
-        replay: &mut Replay,
-        _meta: &mut Meta,
-        state: &ProcessingState<'_>,
-    ) -> ProcessingResult {
-        replay.process_child_values(self, state)?;
-        Ok(())
-    }
-}
-
-/// An empty ID with metadata (for example, a removal remark) must stay untouched.
-fn user_needs_id(user: &User) -> bool {
-    user.id.is_empty()
-        && user.email.as_user_identifier().is_none()
-        && user.username.as_user_identifier().is_none()
-}
-
-fn remove_replaced_ip(user: &mut User) {
-    user.ip_address = Annotated::empty();
-    user.ip_address
-        .meta_mut()
-        .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
 }
 
 #[derive(Default)]
@@ -885,6 +742,46 @@ mod tests {
             assert_eq!(&roundtrip, config);
         }
         rv
+    }
+
+    #[test]
+    fn test_scrub_event_in_stages() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {
+                "$request.env": ["@anything:remove"],
+                "$request.data": ["@anything:remove"],
+                "$user.email": ["@email"],
+                "extra.user": ["@anything:remove"],
+            }
+        }))
+        .unwrap();
+        let rules = ProjectPiiProcessor::new(Some(&config), None);
+        let mut event = Event::from_value(
+            json!({
+                "request": {"env": {"REMOTE_ADDR": "1.0.0.1"}, "data": "private"},
+                "user": {"email": "alice@example.org"},
+                "extra": {"user": "private"},
+            })
+            .into(),
+        );
+        let mut expected = event.clone();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut expected, &mut processor, ProcessingState::root()).unwrap();
+
+        let inner = event.value_mut().as_mut().unwrap();
+        rules.scrub_request_env(&mut inner.request).unwrap();
+        let request = inner.request.value().unwrap();
+        assert!(request.env.value().is_none());
+        assert_eq!(request.data.as_str(), Some("private"));
+
+        rules
+            .scrub_event_user(inner.user.value_mut().as_mut().unwrap())
+            .unwrap();
+        rules.scrub_remaining_event(&mut event).unwrap();
+        assert!(get_value!(event.request.data).is_none());
+        assert!(get_value!(event.extra["user"]).is_none());
+        assert_eq!(get_value!(event.user.email!).as_str(), "[email]");
+        assert_eq!(event, expected);
     }
 
     #[test]
