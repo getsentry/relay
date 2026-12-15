@@ -203,6 +203,15 @@ impl SelectorSpec {
             return false;
         }
 
+        self.matches_path_with_pii(path, pii)
+    }
+
+    /// Checks if a path matches given selector using an already-computed [`Pii`] mode.
+    ///
+    /// Caller must ensure `pii != Pii::False`.
+    pub(crate) fn matches_path_with_pii(&self, path: &Path, pii: Pii) -> bool {
+        debug_assert_ne!(pii, Pii::False);
+
         match *self {
             SelectorSpec::Path(ref path_items) => {
                 // fastest path: the selector is deeper than the current structure.
@@ -255,9 +264,9 @@ impl SelectorSpec {
                     .all(|(state, (i, selector_path))| selector_path.matches_state(pii, i, state))
                     && selector_iter.next().is_none()
             }
-            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path(path)),
-            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path(path)),
-            SelectorSpec::Not(ref x) => !x.matches_path(path),
+            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path_with_pii(path, pii)),
+            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path_with_pii(path, pii)),
+            SelectorSpec::Not(ref x) => !x.matches_path_with_pii(path, pii),
         }
     }
 }
@@ -672,5 +681,32 @@ mod tests {
         assert_matches_pii_maybe!(log_state, "$log",);
         assert_matches_pii_true!(body_state, "$log.body",);
         assert_matches_pii_true!(attributes_state, "$log.attributes",);
+    }
+
+    #[test]
+    fn test_matches_path_computes_pii_once() {
+        use std::borrow::Cow;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use relay_event_schema::processor::FieldAttrs;
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn counting_pii(_: &ProcessingState) -> Pii {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Pii::True
+        }
+
+        let attrs = FieldAttrs::new().pii_dynamic(counting_pii);
+        let root = ProcessingState::root();
+        let state = root.enter_borrowed(
+            "db.system",
+            Some(Cow::Borrowed(&attrs)),
+            Some(ValueType::String),
+        );
+        let selector: SelectorSpec = "(a | b | c | d | e | (f & !g) | $string)".parse().unwrap();
+
+        CALLS.store(0, Ordering::Relaxed);
+        assert!(selector.matches_path(&state.path()));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
 }
