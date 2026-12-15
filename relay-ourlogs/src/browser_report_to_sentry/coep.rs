@@ -23,6 +23,7 @@ fn create_message(body: &Body) -> String {
         Disposition::Reporting => format!(
             "COEP would have blocked {resource} from '{blocked_url}', but did not due to report-only configuration"
         ),
+        // Branch only reached if browser doesn't follow spec.
         Disposition::Unknown(_) => format!("COEP violation for {resource} from '{blocked_url}'"),
     }
 }
