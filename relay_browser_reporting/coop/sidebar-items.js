@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Disposition"],"struct":["Body"]};
+window.SIDEBAR_ITEMS = {"enum":["ReportType"],"struct":["Body"]};

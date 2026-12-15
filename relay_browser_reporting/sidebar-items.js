@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["BrowserReportBody"],"mod":["coop","csp","integrity","nel"],"struct":["BrowserReport","SourceFile"]};
+window.SIDEBAR_ITEMS = {"enum":["BrowserReportBody","Disposition"],"mod":["coep","coop","csp","integrity","nel"],"struct":["BrowserReport","SourceFile"]};
