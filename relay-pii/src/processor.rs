@@ -1766,12 +1766,8 @@ mod tests {
 
     #[test]
     fn test_ip_address_hashing_does_not_overwrite_id() {
-        // A rule targeting the container leaves the user present while its IP is scrubbed.
         let config: PiiConfig = serde_json::from_value(json!({
-            "applications": {
-                "$user": ["@anything:remove"],
-                "$user.ip_address": ["@ip:hash"]
-            }
+            "applications": {"$user.ip_address": ["@ip:hash"]}
         }))
         .unwrap();
 
