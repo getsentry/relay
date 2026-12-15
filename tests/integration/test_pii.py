@@ -248,12 +248,20 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
         "$user.email": ["@anything:hash"],
     }
     config.setdefault("datascrubbingSettings", {}).update(
-        {"scrubData": True, "scrubDefaults": False, "sensitiveFields": ["username"]}
+        {
+            "scrubData": True,
+            "scrubDefaults": False,
+            "scrubIpAddresses": True,
+            "sensitiveFields": ["username"],
+        }
     )
+    # Both immediate and deferred promotion must survive legacy IP removal.
+    expected_id = hmac.digest(b"", ip.encode(), "sha1").hex().upper()
+    assert send(46, ip)["id"] == expected_id
     user = send(46, ip, username="original")
     assert user["username"] == "[Filtered]"
     assert user.get("ip_address") is None
-    assert user["id"] == hmac.digest(b"", ip.encode(), "sha1").hex().upper()
+    assert user["id"] == expected_id
 
     # A hashed email still identifies the user and takes priority over the IP.
     email = "alice@example.org"
