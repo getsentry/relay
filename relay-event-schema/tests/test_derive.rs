@@ -47,7 +47,27 @@ impl Processor for RecordingProcessor {
 
 #[cfg(test)]
 mod tests {
+    use relay_event_schema::processor::process_fields;
+    use relay_event_schema::protocol::{Event, EventField};
+
     use super::*;
+
+    #[test]
+    fn test_process_fields_visits_only_selected_fields() {
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"transaction":"checkout","user":{"email":"alice@example.com"}}"#,
+        )
+        .unwrap();
+
+        for (fields, expected) in [
+            (EventField::User.into(), "process_string(user.email)"),
+            (!EventField::User, "process_string(transaction)"),
+        ] {
+            let mut processor = RecordingProcessor(vec![]);
+            process_fields(&mut event, &mut processor, ProcessingState::root(), fields).unwrap();
+            assert_eq!(processor.0, [expected]);
+        }
+    }
 
     #[test]
     fn test_enums_processor_calls() {
