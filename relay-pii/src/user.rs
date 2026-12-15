@@ -25,9 +25,13 @@ pub fn scrub<'a>(
             return Ok(());
         };
 
-        // An empty ID with metadata (for example, a removal remark) must stay untouched.
-        let source = user.ip_address.value().map(IpAddr::parsed);
-        if !user.id.is_empty() || !matches!(source, Some(ParsedIp::Address(_))) {
+        // Using the hash of `{{auto}}` or `[ip]` as an ID would group unrelated users.
+        let can_promote = match user.ip_address.value().map(IpAddr::parsed) {
+            // `is_empty` checks metadata too, so a removed ID stays removed.
+            Some(ParsedIp::Address(_)) => user.id.is_empty(),
+            Some(ParsedIp::Auto | ParsedIp::Replacement) | None => false,
+        };
+        if !can_promote {
             user.process_child_values(processor, state)?;
             continue;
         }
@@ -49,14 +53,15 @@ pub fn scrub<'a>(
         }
     }
 
-    // Legacy rules can remove both the IP and the identifier blocking promotion.
-    // Keep the hash in place until we know which destination's rules to apply.
+    // Legacy IP scrubbing removes `user.ip_address` even when it holds a hash.
+    // Scrub email and username first to see if we need the hash as `user.id`.
     let mut remaining = processors.next();
     if let Some(processor) = remaining.as_deref_mut() {
         user.process_fields(processor, state, !(UserField::Id | UserField::IpAddress))?;
     }
     if user_needs_id(user) {
         user.id = take_replaced_ip(user).map_value(|ip| ip.into_inner().into());
+        // Neither ruleset has seen the new ID yet.
         for processor in std::iter::once(first).chain(legacy.as_mut()) {
             user.process_fields(processor, state, UserField::Id.into())?;
         }
