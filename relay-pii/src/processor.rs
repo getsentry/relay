@@ -1733,6 +1733,21 @@ mod tests {
         assert_eq!(user.id.as_str(), None);
     }
 
+    const LOOPBACK_HASH: &str = "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741";
+
+    fn scrub_loopback_user(config: &PiiConfig, input: serde_json::Value) -> User {
+        let mut user = User::from_value(input.into());
+        user.get_or_insert_with(User::default).ip_address =
+            Annotated::new(IpAddr::parse("127.0.0.1").unwrap());
+        let mut event = Annotated::new(Event {
+            user,
+            ..Default::default()
+        });
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        event.into_value().unwrap().user.into_value().unwrap()
+    }
+
     #[test]
     fn test_ip_address_hashing_respects_user_id_removal() {
         let config: PiiConfig = serde_json::from_value(json!({
@@ -1742,20 +1757,23 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut event =
-            Annotated::<Event>::from_json(r#"{"user":{"ip_address":"1.0.0.1"}}"#).unwrap();
-        let mut processor = PiiProcessor::new(config.compiled());
-        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
 
-        let user = event.value().unwrap().user.value().unwrap();
-        assert_eq!(user.ip_address.as_str(), None);
-        assert_eq!(user.id.as_str(), None);
-        assert!(
-            user.id
-                .meta()
-                .iter_remarks()
-                .any(|r| r.ty == RemarkType::Removed)
-        );
+        // A nonempty SDK ID prevents promotion even when the rule removes it.
+        for (input, expected_ip) in [
+            (json!({}), None),
+            (json!({"id": ""}), None),
+            (json!({"id": "sdk-id"}), Some(LOOPBACK_HASH)),
+        ] {
+            let user = scrub_loopback_user(&config, input);
+            assert_eq!(user.ip_address.as_str(), expected_ip);
+            assert_eq!(user.id.as_str(), None);
+            assert!(
+                user.id
+                    .meta()
+                    .iter_remarks()
+                    .any(|r| r.ty == RemarkType::Removed)
+            );
+        }
     }
 
     #[test]
@@ -1782,74 +1800,38 @@ mod tests {
 
     #[test]
     fn test_ip_address_hashing() {
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user.ip_address": ["@ip:hash"]
-                }
-            }
-            "#,
-        )
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"$user.ip_address": ["@ip:hash"]}
+        }))
         .unwrap();
 
-        let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
-
-        let mut processor = PiiProcessor::new(config.compiled());
-        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
-
-        let user = event.value().unwrap().user.value().unwrap();
-
-        assert!(user.ip_address.value().is_none());
-
-        assert_eq!(
-            user.id.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
-        );
+        // Empty identifiers allow the same fallback as absent ones.
+        for input in [
+            json!({}),
+            json!({"email": ""}),
+            json!({"username": ""}),
+            json!({"id": ""}),
+        ] {
+            let user = scrub_loopback_user(&config, input);
+            assert!(user.ip_address.value().is_none());
+            assert_eq!(user.id.as_str(), Some(LOOPBACK_HASH));
+        }
     }
 
     #[test]
     fn test_ip_address_hashing_does_not_overwrite_id() {
         // A rule targeting the container leaves the user present while its IP is scrubbed.
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user": ["@anything:remove"],
-                    "$user.ip_address": ["@ip:hash"]
-                }
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {
+                "$user": ["@anything:remove"],
+                "$user.ip_address": ["@ip:hash"]
             }
-            "#,
-        )
+        }))
         .unwrap();
 
-        let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                id: Annotated::new("123".to_owned().into()),
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
-
-        let mut processor = PiiProcessor::new(config.compiled());
-        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
-
-        let user = event.value().unwrap().user.value().unwrap();
-
-        // This will get wiped out in renormalization though
-        assert_eq!(
-            user.ip_address.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
-        );
-
-        assert_eq!(user.id.value().unwrap().as_str(), "123");
+        let user = scrub_loopback_user(&config, json!({"id": "123"}));
+        assert_eq!(user.ip_address.as_str(), Some(LOOPBACK_HASH));
+        assert_eq!(user.id.as_str(), Some("123"));
     }
 
     #[test]
