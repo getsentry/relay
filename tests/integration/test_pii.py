@@ -1,3 +1,5 @@
+import hmac
+
 import pytest
 
 
@@ -239,15 +241,24 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
         assert user.get("ip_address") is None, (rule, scrub_ip)
         assert user.get("id") is None, (rule, scrub_ip)
 
-    # A username scrubbed by legacy rules still blocks the IP hash fallback.
+    # Legacy rules can replace the last usable identifier after the IP was hashed.
     config = mini_sentry.add_basic_project_config(46)["config"]
-    config["piiConfig"]["applications"]["$user.ip_address"] = ["@ip:hash"]
+    config["piiConfig"]["applications"] = {
+        "$user.ip_address": ["@ip:hash"],
+        "$user.email": ["@anything:hash"],
+    }
     config.setdefault("datascrubbingSettings", {}).update(
         {"scrubData": True, "scrubDefaults": False, "sensitiveFields": ["username"]}
     )
     user = send(46, ip, username="original")
     assert user["username"] == "[Filtered]"
-    assert user.get("ip_address") != ip
+    assert user.get("ip_address") is None
+    assert user["id"] == hmac.digest(b"", ip.encode(), "sha1").hex().upper()
+
+    # A hashed email still identifies the user and takes priority over the IP.
+    email = "alice@example.org"
+    user = send(46, ip, username="original", email=email)
+    assert user["email"] == hmac.digest(b"", email.encode(), "sha1").hex().upper()
     assert user.get("id") is None
 
     # Removing user.id must suppress both a fallback hash and an SDK ID.
