@@ -135,12 +135,12 @@ def test_store_rate_limit(mini_sentry, relay):
     rate_limit_sent = False
 
     @mini_sentry.app.endpoint("store_event")
-    def store_event():
+    def store_event(project_id):
         # Only send a rate limit header for the first request. If relay sends a
         # second request to mini_sentry, we want to see it so we can log an error.
         nonlocal rate_limit_sent
         if rate_limit_sent:
-            return store_event_original()
+            return store_event_original(project_id)
         else:
             rate_limit_sent = True
             return "", 429, {"retry-after": "2"}
@@ -225,13 +225,13 @@ def test_store_max_concurrent_requests(mini_sentry, relay):
     from time import sleep
 
     processing_store = False
-    store_count = Semaphore()
+    store_count = Semaphore(0)
 
     project_id = 42
     mini_sentry.add_basic_project_config(project_id)
 
     @mini_sentry.app.endpoint("store_event")
-    def store_event():
+    def store_event(project_id):
         nonlocal processing_store
         assert not processing_store
 
@@ -252,8 +252,8 @@ def test_store_max_concurrent_requests(mini_sentry, relay):
     relay.send_event(project_id)
     relay.send_event(project_id)
 
-    store_count.acquire(timeout=2)
-    store_count.acquire(timeout=2)
+    assert store_count.acquire(timeout=2)
+    assert store_count.acquire(timeout=2)
 
 
 def make_transaction(event):

@@ -240,8 +240,8 @@ def test_proxy_rate_limit_passthrough(relay, mini_sentry, behavior: RateLimitBeh
     store_event_original = mini_sentry.app.view_functions["store_event"]
 
     @mini_sentry.app.endpoint("store_event")
-    def store_event():
-        store_event_original()
+    def store_event(project_id):
+        store_event_original(project_id)
         return "", 429, {"retry-after": "5"}
 
     config = {
