@@ -1,84 +1,10 @@
-use std::borrow::Cow;
-
 use relay_browser_reporting::SourceFile;
 use relay_browser_reporting::csp::{BlockedUrl, Body, CspDirective, Disposition};
 use relay_conventions::{attributes::*, interpolate};
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
-use url::Url;
 
 use crate::browser_report_to_sentry::attributes::*;
-
-fn scheme_uses_host(scheme: &str) -> bool {
-    // List of schemes with host (netloc) from Python's urlunsplit:
-    // see <https://github.com/python/cpython/blob/1eac437e8da106a626efffe9fce1cb47dbf5be35/Lib/urllib/parse.py#L51>
-    //
-    // Only modification: "" is set to false, since there is a separate check in the urlunsplit
-    // implementation that omits the leading "//" in that case.
-    matches!(
-        scheme,
-        "ftp"
-            | "http"
-            | "gopher"
-            | "nntp"
-            | "telnet"
-            | "imap"
-            | "wais"
-            | "file"
-            | "mms"
-            | "https"
-            | "shttp"
-            | "snews"
-            | "prospero"
-            | "rtsp"
-            | "rtspu"
-            | "rsync"
-            | "svn"
-            | "svn+ssh"
-            | "sftp"
-            | "nfs"
-            | "git"
-            | "git+ssh"
-            | "ws"
-            | "wss"
-    )
-}
-
-/// Mimicks Python's urlunsplit with all its quirks.
-fn unsplit_url(scheme: &str, host: &str) -> String {
-    if !host.is_empty() || scheme_uses_host(scheme) {
-        format!("{scheme}://{host}")
-    } else if !scheme.is_empty() {
-        format!("{scheme}:{host}")
-    } else {
-        String::new()
-    }
-}
-
-fn normalize_url(value: &str) -> Cow<'_, str> {
-    // A lot of these values get reported as literally just the scheme (see
-    // <https://w3c.github.io/webappsec-csp/#strip-url-for-use-in-reports>). So a value like 'data'
-    // or 'blob', which are valid schemes, just not a uri. So we want to normalize it into a
-    // URL.
-
-    if !value.contains(':') {
-        return Cow::Owned(unsplit_url(value, ""));
-    }
-
-    let url = match Url::parse(value) {
-        Ok(url) => url,
-        Err(_) => return Cow::Borrowed(value),
-    };
-
-    let normalized = match url.scheme() {
-        "http" | "https" => Cow::Borrowed(url.host_str().unwrap_or_default()),
-        scheme => Cow::Owned(unsplit_url(scheme, url.host_str().unwrap_or_default())),
-    };
-
-    Cow::Owned(match url.port() {
-        Some(port) => format!("{normalized}:{port}"),
-        None => normalized.into_owned(),
-    })
-}
+use crate::browser_report_to_sentry::url_for_message;
 
 fn get_message(blocked_url: &BlockedUrl, directive: &CspDirective) -> String {
     match blocked_url {
@@ -88,7 +14,7 @@ fn get_message(blocked_url: &BlockedUrl, directive: &CspDirective) -> String {
         BlockedUrl::TrustedTypesPolicy => "Blocked creation of trusted types policy".to_owned(),
         BlockedUrl::TrustedTypesSink => "Blocked sending of unsanitized data to sink".to_owned(),
         BlockedUrl::Url(url) => {
-            let url = normalize_url(url);
+            let url = url_for_message(url);
 
             match directive {
                 CspDirective::ChildSrc => format!("Blocked 'child' from '{url}'"),

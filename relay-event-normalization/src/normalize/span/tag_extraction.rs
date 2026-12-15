@@ -21,7 +21,7 @@ use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Value};
 use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
-use crate::GeoIpLookup;
+use crate::CityLookup;
 use crate::span::TABLE_NAME_REGEX;
 use crate::span::country_subregion::Subregion;
 use crate::span::description::{
@@ -152,7 +152,7 @@ pub fn extract_span_tags(
             is_mobile,
             start_type,
             span_allowed_hosts,
-            &GeoIpLookup::empty(),
+            None,
         );
 
         shared_tags.copy_into(&mut tags);
@@ -825,7 +825,7 @@ pub fn extract_tags(
     is_mobile: bool,
     start_type: Option<&str>,
     span_allowed_hosts: &[String],
-    geoip_lookup: &crate::GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
 ) -> SentryTags {
     let mut span_tags = SentryTags::default();
 
@@ -844,12 +844,10 @@ pub fn extract_tags(
     if let Some(unsanitized_span_op) = span.op.value() {
         let span_op = unsanitized_span_op.to_lowercase();
 
-        span_tags.op = span_op.to_owned().into();
-
-        let category = category_for_span(span);
+        let category = category_for_span(span, &span_op);
 
         let (scrubbed_description, parsed_sql) = scrub_span_description(span, span_allowed_hosts);
-        let action = match (category.as_deref(), span_op.as_str(), &scrubbed_description) {
+        let action = match (category, span_op.as_str(), &scrubbed_description) {
             (Some("http"), _, _) => span
                 .data
                 .value()
@@ -881,7 +879,7 @@ pub fn extract_tags(
         };
 
         if let Some(category) = category {
-            span_tags.category = category.into_owned().into();
+            span_tags.category = category.to_owned().into();
         }
 
         if let Some(act) = action {
@@ -1089,12 +1087,13 @@ pub fn extract_tags(
             }
             // Standalone vital spans don't come from an event with geo data.
             // Derive geo data from the client address inferred on the span.
-            if let Some(client_address) = span
-                .data
-                .value()
-                .and_then(|data| data.get_str(CLIENT__ADDRESS))
-                .and_then(|ip| ip.parse().ok())
-                && let Some(geo) = geoip_lookup.lookup(client_address)
+            if let Some(city_lookup) = city_lookup
+                && let Some(client_address) = span
+                    .data
+                    .value()
+                    .and_then(|data| data.get_str(CLIENT__ADDRESS))
+                    .and_then(|ip| ip.parse().ok())
+                && let Some(geo) = city_lookup.lookup(client_address)
                 && let Some(country_code) = geo.country_code.value()
             {
                 span_tags.user_country_code = country_code.to_owned().into();
@@ -1104,6 +1103,7 @@ pub fn extract_tags(
                 }
             }
         }
+        span_tags.op = span_op.into();
     }
 
     if let Some(status_code) = http_status_code_from_span(span) {
@@ -1495,7 +1495,7 @@ fn extract_captured_substring<'a>(
     None
 }
 
-fn category_for_span(span: &Span) -> Option<Cow<'static, str>> {
+fn category_for_span<'a>(span: &'a Span, normalized_op: &'a str) -> Option<&'a str> {
     // Allow clients to explicitly set the category via attribute.
     if let Some(Value::String(category)) = span
         .data
@@ -1503,15 +1503,12 @@ fn category_for_span(span: &Span) -> Option<Cow<'static, str>> {
         .and_then(|v| v.other.get("sentry.category"))
         .and_then(|c| c.value())
     {
-        return Some(category.to_owned().into());
+        return Some(category);
     }
 
     // If we're given an op, derive the category from that.
-    if let Some(unsanitized_span_op) = span.op.value() {
-        let span_op = unsanitized_span_op.to_lowercase();
-        if let Some(category) = span_op_to_category(&span_op) {
-            return Some(category.to_owned().into());
-        }
+    if let Some(category) = span_op_to_category(normalized_op) {
+        return Some(category);
     }
 
     // Derive the category from the span's attributes.
@@ -1526,32 +1523,32 @@ fn category_for_span(span: &Span) -> Option<Cow<'static, str>> {
         .get(DB__SYSTEM__NAME)
         .is_some_and(value_is_set)
     {
-        Some("db".into())
+        Some("db")
     } else if span_data
         .other
         .get(HTTP__REQUEST__METHOD)
         .is_some_and(value_is_set)
     {
-        Some("http".into())
+        Some("http")
     } else if span_data
         .other
         .get(UI__COMPONENT_NAME)
         .is_some_and(value_is_set)
     {
-        Some("ui".into())
+        Some("ui")
     } else if span_data
         .other
         .get(RESOURCE__RENDER_BLOCKING_STATUS)
         .is_some_and(value_is_set)
     {
-        Some("resource".into())
+        Some("resource")
     } else if span_data
         .other
         .get("sentry.origin")
         .and_then(|v| v.as_str())
         .is_some_and(|v| v == "auto.ui.browser.metrics")
     {
-        Some("browser".into())
+        Some("browser")
     } else {
         None
     }
@@ -1607,7 +1604,7 @@ mod tests {
 
     use super::*;
     use crate::span::description::{Mode, scrub_queries};
-    use crate::{GeoIpLookup, NormalizationConfig, normalize_event};
+    use crate::{CityLookup, NormalizationConfig, normalize_event};
 
     #[test]
     fn test_truncate_string_no_panic() {
@@ -2511,16 +2508,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.browser_name.value(), Some(&"Chrome".to_owned()));
     }
@@ -2587,16 +2575,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(
             tags.messaging_destination_name.value(),
@@ -2902,16 +2881,7 @@ LIMIT 1
             .unwrap();
         span.description.set_value(Some(description.into()));
 
-        extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        )
+        extract_tags(&span, 200, None, None, false, None, &[], None)
     }
 
     #[test]
@@ -2966,16 +2936,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.action.value(), Some(&"FIND".to_owned()));
 
@@ -3002,16 +2963,7 @@ LIMIT 1
             .unwrap()
             .into_value()
             .unwrap();
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.domain.value(), Some(&"documents_{%s}".to_owned()));
     }
@@ -3272,18 +3224,16 @@ LIMIT 1
     #[test]
     fn span_category_from_explicit_attribute_overrides_op() {
         let span = Span {
-            op: "app.start".to_owned().into(),
             data: SpanData::from([("sentry.category".into(), Value::String("db".into()).into())])
                 .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("db".into()));
+        assert_eq!(category_for_span(&span, "app.start"), Some("db"));
     }
 
     #[test]
     fn span_category_from_op_overrides_inference() {
         let span = Span {
-            op: "app.start".to_owned().into(),
             data: SpanData::from([(
                 DB__SYSTEM__NAME.to_owned(),
                 Value::String("postgresql".into()).into(),
@@ -3291,7 +3241,7 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("app".into()));
+        assert_eq!(category_for_span(&span, "app.start"), Some("app"));
     }
 
     #[test]
@@ -3304,7 +3254,7 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("db".into()));
+        assert_eq!(category_for_span(&span, ""), Some("db"));
     }
 
     #[test]
@@ -3317,7 +3267,7 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("http".into()));
+        assert_eq!(category_for_span(&span, ""), Some("http"));
     }
 
     #[test]
@@ -3330,7 +3280,7 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("ui".into()));
+        assert_eq!(category_for_span(&span, ""), Some("ui"));
     }
 
     #[test]
@@ -3343,7 +3293,7 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("resource".into()));
+        assert_eq!(category_for_span(&span, ""), Some("resource"));
     }
 
     #[test]
@@ -3356,12 +3306,12 @@ LIMIT 1
             .into(),
             ..Default::default()
         };
-        assert_eq!(category_for_span(&span), Some("browser".into()));
+        assert_eq!(category_for_span(&span, ""), Some("browser"));
     }
 
     #[test]
     fn extract_geo_location_on_standalone_vital_span() {
-        let lookup = GeoIpLookup::open("tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let lookup = CityLookup::open("tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
         let span: Span = Annotated::<Span>::from_json(
             r#"{
             "start_timestamp": 0,
@@ -3384,7 +3334,7 @@ LIMIT 1
         .into_value()
         .unwrap();
 
-        let tags = extract_tags(&span, 200, None, None, false, None, &[], &lookup);
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], Some(&lookup));
         assert_eq!(tags.user_country_code.value(), Some(&"GB".to_owned()));
         assert_eq!(tags.user_subregion.value(), Some(&"154".to_owned()));
     }
@@ -3406,16 +3356,7 @@ LIMIT 1
         .into_value()
         .unwrap();
 
-        let tags = extract_tags(
-            &span,
-            200,
-            None,
-            None,
-            false,
-            None,
-            &[],
-            &GeoIpLookup::empty(),
-        );
+        let tags = extract_tags(&span, 200, None, None, false, None, &[], None);
 
         assert_eq!(tags.name.value(), Some(&"my name".to_owned()));
     }

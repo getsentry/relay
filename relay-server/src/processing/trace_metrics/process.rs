@@ -176,6 +176,10 @@ fn normalize_trace_metric(
             eap::normalize_inject_client_address(&mut metric_value.attributes, meta.client_addr());
         }
         user_agent.normalize(&mut metric_value.attributes);
+        eap::trace_metric::normalize_performance_score(
+            metric_value,
+            ctx.project_info.config().performance_score.as_ref(),
+        );
     };
 
     if let Annotated(None, meta) = metric {

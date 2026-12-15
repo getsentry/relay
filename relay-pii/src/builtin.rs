@@ -460,6 +460,7 @@ mod tests {
     use super::*;
     use crate::config::PiiConfig;
     use crate::processor::PiiProcessor;
+    use crate::utils::hash_value;
 
     /// Emulate the Processing state used when processing:
     ///
@@ -673,6 +674,61 @@ mod tests {
             input = "foo::1";
             output = "foo::1";
             remarks = vec![];
+        );
+    }
+
+    #[test]
+    fn test_compressed_ipv6() {
+        for address in [
+            "2001:db8::1",
+            "2001:db8:1234:abcd::1:1234",
+            "2001:db8:1:2:3:4::5",
+            "2001:db8::1:2:3:4:5",
+        ] {
+            assert_text_rule!(
+                rule = "@ip:replace";
+                input = format!("before [{address}] after");
+                output = "before [[ip]] after";
+                remarks = vec![Remark::with_range(RemarkType::Substituted, "@ip:replace", (8, 12))];
+            );
+        }
+    }
+
+    #[test]
+    fn test_ipv6_with_ipv4_tail() {
+        for address in [
+            "::ffff:192.0.2.1",
+            "::192.0.2.1",
+            "64:ff9b::192.0.2.1",
+            "2001:db8::1:2:192.0.2.1",
+            "2001:db8:0:1:2:3:192.0.2.1",
+        ] {
+            assert_text_rule!(
+                rule = "@ip:replace";
+                input = format!("https://[{address}]:443/");
+                output = "https://[[ip]]:443/";
+                remarks = vec![Remark::with_range(RemarkType::Substituted, "@ip:replace", (9, 13))];
+            );
+            assert_text_rule!(
+                rule = "@ip:hash";
+                input = address;
+                output = &hash_value(address.as_bytes());
+                remarks = vec![Remark::with_range(RemarkType::Pseudonymized, "@ip:hash", (0, 40))];
+            );
+        }
+    }
+
+    #[test]
+    fn test_ipv6_list() {
+        assert_text_rule!(
+            rule = "@ip:replace";
+            input = "2001:db8::1,::ffff:192.0.2.1,192.0.2.2";
+            output = "[ip],[ip],[ip]";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@ip:replace", (0, 4)),
+                Remark::with_range(RemarkType::Substituted, "@ip:replace", (5, 9)),
+                Remark::with_range(RemarkType::Substituted, "@ip:replace", (10, 14)),
+            ];
         );
     }
 

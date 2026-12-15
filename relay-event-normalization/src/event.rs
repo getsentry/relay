@@ -23,8 +23,8 @@ use relay_event_schema::processor::{self, ProcessingAction, ProcessingState, Pro
 use relay_event_schema::protocol::{
     AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
     EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-    PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags, Timestamp,
-    TraceContext, TraceId, User, VALID_PLATFORMS,
+    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
+    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
@@ -39,8 +39,9 @@ use crate::span::ai::enrich_ai_event_data;
 use crate::span::tag_extraction::{extract_segment_name_from_event, extract_span_tags_from_event};
 use crate::utils::{self, MAX_DURATION_MOBILE_MS};
 use crate::{
-    BorrowedSpanOpDefaults, BreakdownsConfig, CombinedMeasurementsConfig, GeoIpLookup, MaxChars,
-    ModelMetadata, PerformanceScoreConfig, RawUserAgentInfo, SpanDescriptionRule,
+    AsnLookup, BorrowedSpanOpDefaults, BreakdownsConfig, CityLookup, CombinedMeasurementsConfig,
+    MaxChars, ModelMetadata, PerformanceScoreConfig, PerformanceScoreProfile,
+    PerformanceScoreWeightedComponent, RawUserAgentInfo, SpanDescriptionRule,
     TransactionNameConfig, breakdowns, event_error, legacy, mechanism, remove_other, schema, span,
     stacktrace, transactions, trimming, user_agent,
 };
@@ -74,7 +75,7 @@ pub struct NormalizationConfig<'a> {
     ///
     /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
     /// `request` context, this IP address gets added to the `user` context.
-    pub client_ip: Option<&'a IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
 
     /// Specifies whether the client_ip should be used to determine the ip address of the user.
     pub infer_ip_address: bool,
@@ -144,8 +145,11 @@ pub struct NormalizationConfig<'a> {
     /// Metadata for AI models including costs and context size.
     pub ai_model_metadata: Option<&'a ModelMetadata>,
 
-    /// An initialized GeoIP lookup.
-    pub geoip_lookup: Option<&'a GeoIpLookup>,
+    /// Local City database for user geo enrichment.
+    pub city_lookup: Option<&'a CityLookup>,
+
+    /// Local ASN database for projects with client ASN lookup enabled.
+    pub asn_lookup: Option<&'a AsnLookup>,
 
     /// When `Some(true)`, individual parts of the event payload is trimmed to a maximum size.
     ///
@@ -207,7 +211,8 @@ impl Default for NormalizationConfig<'_> {
             max_tag_value_length: usize::MAX,
             span_description_rules: Default::default(),
             performance_score: Default::default(),
-            geoip_lookup: Default::default(),
+            city_lookup: Default::default(),
+            asn_lookup: Default::default(),
             ai_model_metadata: Default::default(),
             enable_trimming: false,
             measurements: None,
@@ -279,22 +284,25 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
     );
     let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
 
-    let client_ip = config.client_ip.filter(|_| config.infer_ip_address);
+    let client_ip = config
+        .client_ip
+        .filter(|_| config.infer_ip_address)
+        .map(IpAddr::from);
 
     // Process security reports first to ensure all props.
-    normalize_security_report(event, client_ip, &config.user_agent);
+    normalize_security_report(event, client_ip.as_ref(), &config.user_agent);
 
     // Insert IP addrs before recursing, since geo lookup depends on it.
     normalize_ip_addresses(
         &mut event.request,
         &mut event.user,
         event.platform.as_str(),
-        client_ip,
+        client_ip.as_ref(),
         event.client_sdk.value(),
     );
 
-    if let Some(geoip_lookup) = config.geoip_lookup {
-        normalize_user_geoinfo(geoip_lookup, &mut event.user, config.client_ip);
+    if let Some(city_lookup) = config.city_lookup {
+        normalize_user_geoinfo(city_lookup, &mut event.user, config.client_ip);
     }
 
     // Validate the basic attributes we extract metrics from
@@ -428,23 +436,19 @@ pub fn normalize_ip_addresses(
     client_ip: Option<&IpAddr>,
     client_sdk_settings: Option<&ClientSdkInfo>,
 ) {
+    use AutoInferSetting::{Auto, Legacy, Never};
+
     let infer_ip = client_sdk_settings
         .and_then(|c| c.settings.0.as_ref())
         .map(|s| s.infer_ip())
         .unwrap_or_default();
 
-    let client_ip = client_ip
-        .filter(|ip| infer_ip != AutoInferSetting::Never && !ip.is_auto() && ip.is_valid());
+    let client_ip = client_ip.filter(|ip| match (infer_ip, ip.parsed()) {
+        (Never, _) => false,
+        (Auto | Legacy, ParsedIp::Address(_)) => true,
+        (Auto | Legacy, ParsedIp::Auto | ParsedIp::Replacement) => false,
+    });
     let remote_addr_ip = normalize_remote_addr(request, client_ip);
-
-    if infer_ip == AutoInferSetting::Never {
-        if let Some(user) = user.value_mut()
-            && user.ip_address.value().is_some_and(IpAddr::is_auto)
-        {
-            user.ip_address.set_value(None);
-        }
-        return;
-    }
 
     // IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
     // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
@@ -462,41 +466,40 @@ pub fn normalize_ip_addresses(
         return;
     }
 
-    // We will infer IP addresses if:
-    // * The IP address is {{auto}}
-    // * the infer_ip setting is set to "auto"
-    let should_be_inferred = match user.value() {
-        Some(user) => match user.ip_address.value() {
-            Some(ip) => ip.is_auto(),
-            None => matches!(infer_ip, AutoInferSetting::Auto),
-        },
-        None => matches!(infer_ip, AutoInferSetting::Auto),
-    };
-
-    if should_be_inferred {
-        if let Some(ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.set_value(Some(ip.to_owned()));
-        } else if let Some(user) = user.value_mut() {
-            user.ip_address.set_value(None);
+    let supplied = user
+        .value()
+        .and_then(|u| u.ip_address.value())
+        .map(IpAddr::parsed);
+    match (infer_ip, supplied) {
+        (_, Some(ParsedIp::Address(_) | ParsedIp::Replacement)) | (Never, None) => {}
+        (Never, Some(ParsedIp::Auto)) => {
+            if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
         }
-    }
-
-    // Legacy behaviour:
-    // * Backfill if there is a REMOTE_ADDR and the user.ip_address was not backfilled until now
-    // * Empty means {{auto}} for some SDKs
-    if infer_ip == AutoInferSetting::Legacy {
-        if let Some(http_ip) = remote_addr_ip {
-            let user = user.get_or_insert_with(User::default);
-            user.ip_address.value_mut().get_or_insert(http_ip);
-        } else if let Some(client_ip) = inferred_ip {
-            let user = user.get_or_insert_with(User::default);
-            // auto is already handled above
-            // In an ideal world all SDKs would set {{auto}} explicitly.
-            if user.ip_address.value().is_none()
-                && matches!(platform, Some("javascript" | "cocoa" | "objc"))
-            {
-                user.ip_address = Annotated::new(client_ip.to_owned());
+        // Infer the user IP for an explicit `{{auto}}` marker or when the IP is missing
+        // and the SDK sets `infer_ip` to `"auto"`.
+        (Auto | Legacy, Some(ParsedIp::Auto)) | (Auto, None) => {
+            if let Some(ip) = inferred_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip.clone()));
+            } else if let Some(user) = user.value_mut() {
+                user.ip_address.set_value(None);
+            }
+        }
+        // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
+        // also treat a missing user IP as `{{auto}}`.
+        (Legacy, None) => {
+            if let Some(ip) = remote_addr_ip {
+                user.get_or_insert_with(User::default)
+                    .ip_address
+                    .set_value(Some(ip));
+            } else if let Some(ip) = client_ip {
+                let user = user.get_or_insert_with(User::default);
+                if matches!(platform, Some("javascript" | "cocoa" | "objc")) {
+                    user.ip_address = Annotated::new(ip.clone());
+                }
             }
         }
     }
@@ -510,8 +513,10 @@ fn normalize_remote_addr(
     let env = request.value_mut().as_mut()?.env.value_mut().as_mut()?;
     let remote_addr = env.get_mut("REMOTE_ADDR")?;
     let ip = IpAddr::parse(remote_addr.as_str()?).ok()?;
-    if !ip.is_auto() {
-        return Some(ip);
+    match ip.parsed() {
+        ParsedIp::Address(_) => return Some(ip),
+        ParsedIp::Replacement => return None,
+        ParsedIp::Auto => {}
     }
 
     if let Some(ip) = client_ip {
@@ -524,22 +529,22 @@ fn normalize_remote_addr(
 
 /// Sets the user's GeoIp info based on user's IP address.
 pub fn normalize_user_geoinfo(
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: &CityLookup,
     user: &mut Annotated<User>,
-    ip_addr: Option<&IpAddr>,
+    client_ip: Option<std::net::IpAddr>,
 ) {
     let user = user.value_mut().get_or_insert_with(User::default);
     // The event was already populated with geo information so we don't have to do anything.
     if user.geo.value().is_some() {
         return;
     }
-    if let Some(ip_address) = user
-        .ip_address
-        .value()
-        .filter(|ip| !ip.is_auto())
-        .or(ip_addr)
-        .and_then(|ip| ip.as_str().parse().ok())
-        && let Some(geo) = geoip_lookup.lookup(ip_address)
+    let address = match user.ip_address.value().map(IpAddr::parsed) {
+        Some(ParsedIp::Address(ip)) => Some(ip),
+        Some(ParsedIp::Auto) | None => client_ip,
+        Some(ParsedIp::Replacement) => None,
+    };
+    if let Some(ip_address) = address
+        && let Some(geo) = city_lookup.lookup(ip_address)
     {
         user.geo.set_value(Some(geo));
     }
@@ -967,6 +972,132 @@ impl MutMeasurements for SpanV2 {
     }
 }
 
+/// Scores computed for a single component of a [`PerformanceScoreProfile`].
+pub(crate) struct ComponentScore<'a> {
+    /// Name of the measurement this component scores.
+    pub measurement: &'a str,
+    /// Weight of the component, normalized over all components that apply.
+    pub weight: FiniteF64,
+    /// The `0..=1` ratio and the weighted score, if the measurement has a value.
+    pub scores: Option<(Annotated<FiniteF64>, Annotated<FiniteF64>)>,
+}
+
+/// Scores computed by applying a [`PerformanceScoreProfile`].
+pub(crate) struct ProfileScores<'a> {
+    /// Scores of all components of the profile.
+    pub components: Vec<ComponentScore<'a>>,
+    /// Sum of all weighted component scores, if at least one could be computed.
+    pub total: Option<FiniteF64>,
+}
+
+/// Computes the scores of a profile from the measurement values handed in through `value_of`.
+///
+/// `value_of` returns `None` for a measurement that is absent and `Some(None)` for one that is
+/// present without a usable value. Returns `None` if the profile cannot be applied.
+pub(crate) fn compute_scores<'a>(
+    profile: &'a PerformanceScoreProfile,
+    value_of: impl Fn(&str) -> Option<Option<FiniteF64>>,
+) -> Option<ProfileScores<'a>> {
+    let is_present =
+        |c: &PerformanceScoreWeightedComponent| value_of(c.measurement.as_str()).is_some();
+
+    if profile
+        .score_components
+        .iter()
+        .any(|c| !is_present(c) && c.weight.abs() >= f64::EPSILON && !c.optional)
+    {
+        // All non-optional measurements with a profile weight greater than 0 are
+        // required to exist. Skip this profile if a measurement with weight is missing.
+        return None;
+    }
+
+    let mut weight_total = FiniteF64::ZERO;
+    for component in &profile.score_components {
+        // Skip optional components if they are not present.
+        if component.optional && !is_present(component) {
+            continue;
+        }
+        weight_total += component.weight;
+    }
+    if weight_total.abs() < FiniteF64::EPSILON {
+        // All components are optional or have a weight of `0`. We cannot compute
+        // component weights, so we bail.
+        return None;
+    }
+
+    let mut total = None;
+    let mut components = Vec::with_capacity(profile.score_components.len());
+    for component in &profile.score_components {
+        let measurement = component.measurement.as_str();
+
+        let Some(value) = value_of(measurement).flatten() else {
+            // Optional measurements that are not present are given a weight of 0.
+            components.push(ComponentScore {
+                measurement,
+                weight: FiniteF64::ZERO,
+                scores: None,
+            });
+            continue;
+        };
+
+        let weight = component.weight.saturating_div(weight_total);
+        let ratio = Annotated::try_from(utils::calculate_cdf_score(
+            value.to_f64().max(0.0), // Webvitals can't be negative, but we need to clamp in case of bad data.
+            component.p10.to_f64(),
+            component.p50.to_f64(),
+        ));
+        let score = ratio.clone().and_then(|ratio| match ratio * weight {
+            Some(v) => Annotated::new(v),
+            None => Annotated::from_error(TryFromFloatError, None),
+        });
+
+        if let Some(score) = score.value() {
+            *total.get_or_insert(FiniteF64::ZERO) += *score;
+        }
+
+        components.push(ComponentScore {
+            measurement,
+            weight,
+            scores: Some((ratio, score)),
+        });
+    }
+
+    Some(ProfileScores { components, total })
+}
+
+/// Writes the `score.*` measurements of a single component.
+pub(crate) fn insert_component_score(
+    measurements: &mut impl MeasurementsLike,
+    component: ComponentScore<'_>,
+) {
+    let ratio_unit = MetricUnit::Fraction(FractionUnit::Ratio);
+
+    if let Some((ratio, score)) = component.scores {
+        measurements.insert_measurement(
+            interpolate::score__ratio__key(component.measurement),
+            Measurement {
+                value: ratio,
+                unit: ratio_unit.into(),
+            },
+        );
+        measurements.insert_measurement(
+            interpolate::score__key(component.measurement),
+            Measurement {
+                value: score,
+                unit: ratio_unit.into(),
+            },
+        );
+    }
+
+    measurements.insert_measurement(
+        interpolate::score__weight__key(component.measurement),
+        Measurement {
+            value: component.weight.into(),
+            unit: ratio_unit.into(),
+        },
+    );
+}
+
 /// Computes performance score measurements for an event.
 ///
 /// This computes score from vital measurements, using config options to define how it is
@@ -985,91 +1116,24 @@ pub fn normalize_performance_score(
                 continue;
             }
             if let Some(measurements) = event.measurements().value_mut() {
-                let mut should_add_total = false;
-                if profile.score_components.iter().any(|c| {
-                    !measurements.contains_measurement(c.measurement.as_str())
-                        && c.weight.abs() >= f64::EPSILON
-                        && !c.optional
-                }) {
-                    // All non-optional measurements with a profile weight greater than 0 are
-                    // required to exist on the event. Skip this profile if
-                    // a measurement with weight is missing.
+                let scores = compute_scores(profile, |key| {
+                    measurements
+                        .contains_measurement(key)
+                        .then(|| measurements.get_measurement_value(key))
+                });
+                let Some(scores) = scores else {
                     continue;
+                };
+
+                for component in scores.components {
+                    insert_component_score(measurements, component);
                 }
-                let mut score_total = FiniteF64::ZERO;
-                let mut weight_total = FiniteF64::ZERO;
-                for component in &profile.score_components {
-                    // Skip optional components if they are not present on the event.
-                    if component.optional
-                        && !measurements.contains_measurement(component.measurement.as_str())
-                    {
-                        continue;
-                    }
-                    weight_total += component.weight;
-                }
-                if weight_total.abs() < FiniteF64::EPSILON {
-                    // All components are optional or have a weight of `0`. We cannot compute
-                    // component weights, so we bail.
-                    continue;
-                }
-                for component in &profile.score_components {
-                    // Optional measurements that are not present are given a weight of 0.
-                    let mut normalized_component_weight = FiniteF64::ZERO;
-
-                    if let Some(value) =
-                        measurements.get_measurement_value(component.measurement.as_str())
-                    {
-                        normalized_component_weight = component.weight.saturating_div(weight_total);
-                        let cdf = utils::calculate_cdf_score(
-                            value.to_f64().max(0.0), // Webvitals can't be negative, but we need to clamp in case of bad data.
-                            component.p10.to_f64(),
-                            component.p50.to_f64(),
-                        );
-
-                        let cdf = Annotated::try_from(cdf);
-
-                        measurements.insert_measurement(
-                            interpolate::score__ratio__key(&component.measurement),
-                            Measurement {
-                                value: cdf.clone(),
-                                unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                            },
-                        );
-
-                        let component_score =
-                            cdf.and_then(|cdf| match cdf * normalized_component_weight {
-                                Some(v) => Annotated::new(v),
-                                None => Annotated::from_error(TryFromFloatError, None),
-                            });
-
-                        if let Some(component_score) = component_score.value() {
-                            score_total += *component_score;
-                            should_add_total = true;
-                        }
-
-                        measurements.insert_measurement(
-                            interpolate::score__key(&component.measurement),
-                            Measurement {
-                                value: component_score,
-                                unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                            },
-                        );
-                    }
-
-                    measurements.insert_measurement(
-                        interpolate::score__weight__key(&component.measurement),
-                        Measurement {
-                            value: normalized_component_weight.into(),
-                            unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
-                        },
-                    );
-                }
-                if should_add_total {
+                if let Some(total) = scores.total {
                     version.clone_from(&profile.version);
                     measurements.insert_measurement(
                         SCORE__TOTAL.to_owned(),
                         Measurement {
-                            value: score_total.into(),
+                            value: total.into(),
                             unit: (MetricUnit::Fraction(FractionUnit::Ratio)).into(),
                         },
                     );
@@ -2097,7 +2161,7 @@ mod tests {
             csp: Annotated::from(Csp::default()),
             ..Default::default()
         };
-        let ipaddr = IpAddr("213.164.1.114".to_owned());
+        let ipaddr = IpAddr::parse("213.164.1.114").unwrap();
 
         let client_ip = Some(&ipaddr);
 

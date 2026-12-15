@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use chrono::{DateTime, Duration, Utc};
 
 use relay_browser_reporting::{BrowserReport, BrowserReportBody};
@@ -141,6 +143,78 @@ fn create_log_with_trace_id(
         timestamp: Annotated::new(Timestamp::from(timestamp)),
         trace_id: Annotated::new(trace_id.unwrap_or_else(TraceId::random)),
         ..log
+    })
+}
+
+fn scheme_uses_host(scheme: &str) -> bool {
+    // List of schemes with host (netloc) from Python's urlunsplit:
+    // see <https://github.com/python/cpython/blob/1eac437e8da106a626efffe9fce1cb47dbf5be35/Lib/urllib/parse.py#L51>
+    //
+    // Only modification: "" is set to false, since there is a separate check in the urlunsplit
+    // implementation that omits the leading "//" in that case.
+    matches!(
+        scheme,
+        "ftp"
+            | "http"
+            | "gopher"
+            | "nntp"
+            | "telnet"
+            | "imap"
+            | "wais"
+            | "file"
+            | "mms"
+            | "https"
+            | "shttp"
+            | "snews"
+            | "prospero"
+            | "rtsp"
+            | "rtspu"
+            | "rsync"
+            | "svn"
+            | "svn+ssh"
+            | "sftp"
+            | "nfs"
+            | "git"
+            | "git+ssh"
+            | "ws"
+            | "wss"
+    )
+}
+
+/// Mimicks Python's urlunsplit with all its quirks.
+fn unsplit_url(scheme: &str, host: &str) -> String {
+    if !host.is_empty() || scheme_uses_host(scheme) {
+        format!("{scheme}://{host}")
+    } else if !scheme.is_empty() {
+        format!("{scheme}:{host}")
+    } else {
+        String::new()
+    }
+}
+
+fn url_for_message(value: &str) -> Cow<'_, str> {
+    // A lot of these values get reported as literally just the scheme (see
+    // <https://w3c.github.io/webappsec-csp/#strip-url-for-use-in-reports>). So a value like 'data'
+    // or 'blob', which are valid schemes, just not a uri. So we want to normalize it into a
+    // URL.
+
+    if !value.contains(':') {
+        return Cow::Owned(unsplit_url(value, ""));
+    }
+
+    let url = match Url::parse(value) {
+        Ok(url) => url,
+        Err(_) => return Cow::Borrowed(value),
+    };
+
+    let normalized = match url.scheme() {
+        "http" | "https" => Cow::Borrowed(url.host_str().unwrap_or_default()),
+        scheme => Cow::Owned(unsplit_url(scheme, url.host_str().unwrap_or_default())),
+    };
+
+    Cow::Owned(match url.port() {
+        Some(port) => format!("{normalized}:{port}"),
+        None => normalized.into_owned(),
     })
 }
 
@@ -363,7 +437,7 @@ mod tests {
                 "user_agent": "Mozilla/5.0",
                 "body": {
                     "documentURL": "https://example.com/index.html",
-                    "blockedURL": "https://cdn.example.com/app.js",
+                    "blockedURL": "https://cdn.example/app.js?access_token=8f3a2b1c9d",
                     "destination": "script",
                     "reportOnly": false
                 }
@@ -380,7 +454,7 @@ mod tests {
           "timestamp": 1791288000.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "Integrity policy blocked script from 'https://cdn.example.com/app.js'",
+          "body": "Integrity policy blocked script from 'cdn.example'",
           "attributes": {
             "browser.report.type": {
               "type": "string",
@@ -388,7 +462,7 @@ mod tests {
             },
             "integrity.blocked_url": {
               "type": "string",
-              "value": "https://cdn.example.com/app.js"
+              "value": "https://cdn.example/app.js?access_token=8f3a2b1c9d"
             },
             "integrity.destination": {
               "type": "string",
@@ -437,7 +511,7 @@ mod tests {
                 "user_agent": "Mozilla/5.0",
                 "body": {
                     "documentURL": "https://example.com/index.html",
-                    "blockedURL": "https://cdn.example.com/app.js",
+                    "blockedURL": "https://cdn.example/app.js?access_token=8f3a2b1c9d",
                     "destination": "script",
                     "reportOnly": true
                 }
@@ -454,7 +528,7 @@ mod tests {
           "timestamp": 1791288000.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "Integrity policy would have blocked script from 'https://cdn.example.com/app.js', but did not due to report-only configuration",
+          "body": "Integrity policy would have blocked script from 'cdn.example', but did not due to report-only configuration",
           "attributes": {
             "browser.report.type": {
               "type": "string",
@@ -462,7 +536,7 @@ mod tests {
             },
             "integrity.blocked_url": {
               "type": "string",
-              "value": "https://cdn.example.com/app.js"
+              "value": "https://cdn.example/app.js?access_token=8f3a2b1c9d"
             },
             "integrity.destination": {
               "type": "string",
