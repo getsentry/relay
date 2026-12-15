@@ -149,7 +149,9 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
     options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
     upstream = relay(mini_sentry, options=options)
 
-    def check_project(project_id, *, rules, cases: tuple[UserCase, ...]):
+    def check_project(
+        project_id, *, rules, cases: tuple[UserCase, ...], entry=upstream
+    ):
         project = mini_sentry.add_basic_project_config(project_id)
         # Replace the fixture's blanket email substitution so each project controls redaction.
         project["config"]["piiConfig"]["applications"] = rules
@@ -157,7 +159,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
         for case in cases:
             tx = transaction(IP, {})
             tx["user"].update(case.supplied)
-            upstream.send_event(project_id, tx)
+            entry.send_event(project_id, tx)
             event = mini_sentry.get_captured_envelope().get_transaction_event()
             user = event.get("user") or {}
             for key in ("id", "username", "email"):
@@ -192,7 +194,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
                 supplied={"username": "alice"},
                 expected_user={"username": "*****"},
                 expected_tag=None,
-            ),  # Keep the mask on the event but omit it from the span.
+            ),  # A masked username cannot supply the span's user identity.
             UserCase(
                 id="replaced-email",
                 supplied={"email": "alice@example.org"},
@@ -238,9 +240,9 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             UserCase(
                 id="masked-email",
                 supplied={"email": "alice@example.org"},
-                expected_user={"email": "*" * len("alice@example.org")},
-                expected_tag=None,
-            ),  # A masked email blocks IP backfill but cannot supply a span tag.
+                expected_user={"email": "*" * len("alice@example.org"), "id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),  # The mask cannot identify the user, so the IP hash supplies the ID.
         ),
     )
     check_project(
@@ -258,6 +260,26 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
     )
 
     ingress = relay(upstream, options=options)
+    # The second Relay would discard a hash left in user.ip_address as an invalid IP.
+    check_project(
+        47,
+        entry=ingress,
+        rules={**HASH_USER_IP, "$user.email": ["@email"]},
+        cases=(
+            UserCase(
+                id="replaced-email-two-hops",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "[email]", "id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),
+            UserCase(
+                id="username-with-replaced-email",
+                supplied={"email": "alice@example.org", "username": "alice"},
+                expected_user={"email": "[email]", "username": "alice"},
+                expected_tag="username:alice",
+            ),  # A usable username still takes precedence over the IP hash.
+        ),
+    )
     for project_id, rules, expected_city in (
         (45, {}, "Linköping"),
         (46, {"$user.geo.city": ["@anything:remove"]}, None),
