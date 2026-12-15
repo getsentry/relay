@@ -565,7 +565,7 @@ impl Meta {
     }
 
     /// Whether the scrubbing history permits using this value to identify a user.
-    pub fn preserves_user_identity(&self) -> bool {
+    pub(crate) fn preserves_user_identity(&self) -> bool {
         self.iter_remarks().all(|remark| match remark.ty {
             RemarkType::Annotated | RemarkType::Pseudonymized => true,
             // Trimming preserves the prefix. An ellipsis alone cannot identify a user.

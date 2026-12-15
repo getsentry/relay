@@ -110,9 +110,9 @@ pub fn extract_http_status_code(event: &Event) -> Option<String> {
 pub fn get_event_user_tag(user: &User) -> Option<String> {
     let ip = value_without_modifying_remark(&user.ip_address);
     format_user_tag(
-        user.id.as_user_identifier(),
-        user.username.as_user_identifier(),
-        user.email.as_user_identifier(),
+        user.id.as_user_identifier().map(AsRef::as_ref),
+        user.username.as_user_identifier().map(AsRef::as_ref),
+        user.email.as_user_identifier().map(String::as_str),
         ip.and_then(|ip| match ip.parsed() {
             ParsedIp::Address(_) => Some(ip.as_str()),
             ParsedIp::Auto | ParsedIp::Replacement => None,
@@ -254,6 +254,8 @@ mod tests {
         assert_eq!(get_event_user_tag(&user).unwrap(), "username:username");
 
         let user = User {
+            id: Annotated::new("".to_owned().into()),
+            username: Annotated::new("".to_owned().into()),
             email: Annotated::new("email".to_owned()),
             ip_address: Annotated::new("127.0.0.1".parse().unwrap()),
             ..User::default()
