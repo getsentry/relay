@@ -4,14 +4,20 @@ use chrono::{DateTime, Utc};
 use prost_types::Timestamp;
 use relay_base_schema::metrics::MetricUnit;
 use relay_event_schema::protocol::trace_metric;
-use relay_event_schema::protocol::{Attributes, MetricType, SpanId, SpanV2, TraceMetric};
-use relay_protocol::{Annotated, Value};
+use relay_event_schema::protocol::{
+    Attributes, HistogramValue, MetricType, SpanId, SpanV2, TraceMetric,
+};
+use relay_protocol::{Annotated, Array, FromValue, Value};
 use relay_quotas::Scoping;
 use sentry_protos::snuba::v1::{AnyValue, TraceItem, TraceItemType, any_value};
 use uuid::Uuid;
 
 use crate::envelope::WithHeader;
 use crate::managed::Managed;
+use crate::processing::trace_metrics::utils::{
+    BUCKET_COUNTS, BUCKET_LOWERS, BUCKET_UPPERS, HISTOGRAM_COUNT, HISTOGRAM_KIND, HISTOGRAM_MAX,
+    HISTOGRAM_MERGE_SHIFT, HISTOGRAM_MIN, HISTOGRAM_SCALE,
+};
 use crate::processing::trace_metrics::{Error, Result};
 use crate::processing::trace_metrics::{store, utils};
 use crate::processing::utils::store::{
@@ -80,12 +86,17 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
     let timestamp = required!(metric.timestamp);
 
     let meta = extract_meta_attributes(&metric, &metric.attributes);
-    let attrs = metric.attributes.0.unwrap_or_default();
+    let mut attrs = metric.attributes.0.unwrap_or_default();
+    let metric_type = required!(metric.ty);
+    let value = match (&metric_type, required!(metric.value)) {
+        (MetricType::Histogram, value @ Value::Object(_)) => explode_histogram(value, &mut attrs)?,
+        (_, value) => extract_numeric_value(value)?,
+    };
     let fields = FieldAttributes {
         metric_name: required!(metric.name),
-        metric_type: required!(metric.ty),
+        metric_type,
         metric_unit: metric.unit.into_value(),
-        value: extract_numeric_value(required!(metric.value))?,
+        value,
         timestamp,
         span_id: metric.span_id.into_value(),
         payload_size_bytes,
@@ -143,6 +154,73 @@ fn extract_numeric_value(value: Value) -> Result<f64> {
         Value::U64(v) => Ok(v as f64),
         _ => Err(Error::Invalid(DiscardReason::InvalidTraceMetric)),
     }
+}
+
+/// Moves a [`HistogramValue`] into internal attributes and returns its sum.
+///
+/// Invalid without a sum or with an invalid bucket element.
+fn explode_histogram(value: Value, attributes: &mut Attributes) -> Result<f64> {
+    let histogram = HistogramValue::from_value(Annotated::new(value));
+    let HistogramValue {
+        sum,
+        count,
+        min,
+        max,
+        kind,
+        scale,
+        merge_shift,
+        bucket_lowers,
+        bucket_uppers,
+        bucket_counts,
+        other: _,
+    } = required!(histogram);
+    let sum = required!(sum);
+
+    let saturating = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+    if let Some(count) = count.into_value() {
+        attributes.insert(HISTOGRAM_COUNT, saturating(count));
+    }
+    if let Some(min) = min.into_value() {
+        attributes.insert(HISTOGRAM_MIN, min);
+    }
+    if let Some(max) = max.into_value() {
+        attributes.insert(HISTOGRAM_MAX, max);
+    }
+    if let Some(kind) = kind.into_value() {
+        attributes.insert(HISTOGRAM_KIND, kind);
+    }
+    if let Some(scale) = scale.into_value() {
+        attributes.insert(HISTOGRAM_SCALE, scale);
+    }
+    if let Some(shift) = merge_shift.into_value() {
+        attributes.insert(HISTOGRAM_MERGE_SHIFT, saturating(shift));
+    }
+    if let Some(lowers) = bucket_array(bucket_lowers)? {
+        attributes.insert(BUCKET_LOWERS, lowers);
+    }
+    if let Some(uppers) = bucket_array(bucket_uppers)? {
+        attributes.insert(BUCKET_UPPERS, uppers);
+    }
+    if let Some(counts) = bucket_array(bucket_counts)? {
+        let counts: Vec<_> = counts.into_iter().map(saturating).collect();
+        attributes.insert(BUCKET_COUNTS, counts);
+    }
+
+    Ok(sum)
+}
+
+/// Errors if any element is invalid.
+fn bucket_array<T>(array: Annotated<Array<T>>) -> Result<Option<Vec<T>>> {
+    let Some(array) = array.into_value() else {
+        return Ok(None);
+    };
+
+    array
+        .into_iter()
+        .map(Annotated::into_value)
+        .collect::<Option<_>>()
+        .map(Some)
+        .ok_or(Error::Invalid(DiscardReason::InvalidTraceMetric))
 }
 
 fn attributes(
@@ -362,6 +440,221 @@ mod tests {
         assert!(attributes.contains_key("sentry.value"));
         assert!(attributes.contains_key("http.method"));
         assert!(attributes.contains_key("http.status_code"));
+    }
+
+    #[test]
+    fn test_histogram_conversion() {
+        let metric = trace_metric!({
+            "timestamp": 946684800.0,
+            "trace_id": "5B8EFFF798038103D269B633813FC60C",
+            "name": "http.server.duration",
+            "type": "histogram",
+            "value": {
+                "sum": 30.0,
+                "count": 3,
+                "min": 5.0,
+                "max": 15.0,
+                "kind": "exponential",
+                "scale": 2,
+                "merge_shift": 1,
+                "bucket_lowers": [5.0],
+                "bucket_uppers": [15.0],
+                "bucket_counts": [3]
+            }
+        });
+
+        let result = convert(metric, &test_context()).unwrap();
+        let attributes = result
+            .trace_item
+            .attributes
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+
+        insta::assert_debug_snapshot!(attributes, @r#"
+        {
+            "sentry._internal.bucket_counts": AnyValue {
+                value: Some(
+                    ArrayValue(
+                        ArrayValue {
+                            values: [
+                                AnyValue {
+                                    value: Some(
+                                        IntValue(
+                                            3,
+                                        ),
+                                    ),
+                                },
+                            ],
+                        },
+                    ),
+                ),
+            },
+            "sentry._internal.bucket_lowers": AnyValue {
+                value: Some(
+                    ArrayValue(
+                        ArrayValue {
+                            values: [
+                                AnyValue {
+                                    value: Some(
+                                        DoubleValue(
+                                            5.0,
+                                        ),
+                                    ),
+                                },
+                            ],
+                        },
+                    ),
+                ),
+            },
+            "sentry._internal.bucket_uppers": AnyValue {
+                value: Some(
+                    ArrayValue(
+                        ArrayValue {
+                            values: [
+                                AnyValue {
+                                    value: Some(
+                                        DoubleValue(
+                                            15.0,
+                                        ),
+                                    ),
+                                },
+                            ],
+                        },
+                    ),
+                ),
+            },
+            "sentry._internal.cooccuring.name.http.server.duration": AnyValue {
+                value: Some(
+                    BoolValue(
+                        true,
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_count": AnyValue {
+                value: Some(
+                    IntValue(
+                        3,
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_kind": AnyValue {
+                value: Some(
+                    StringValue(
+                        "exponential",
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_max": AnyValue {
+                value: Some(
+                    DoubleValue(
+                        15.0,
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_merge_shift": AnyValue {
+                value: Some(
+                    IntValue(
+                        1,
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_min": AnyValue {
+                value: Some(
+                    DoubleValue(
+                        5.0,
+                    ),
+                ),
+            },
+            "sentry._internal.histogram_scale": AnyValue {
+                value: Some(
+                    IntValue(
+                        2,
+                    ),
+                ),
+            },
+            "sentry.metric_name": AnyValue {
+                value: Some(
+                    StringValue(
+                        "http.server.duration",
+                    ),
+                ),
+            },
+            "sentry.metric_type": AnyValue {
+                value: Some(
+                    StringValue(
+                        "histogram",
+                    ),
+                ),
+            },
+            "sentry.payload_size_bytes": AnyValue {
+                value: Some(
+                    IntValue(
+                        420,
+                    ),
+                ),
+            },
+            "sentry.timestamp_precise": AnyValue {
+                value: Some(
+                    IntValue(
+                        946684800000000000,
+                    ),
+                ),
+            },
+            "sentry.value": AnyValue {
+                value: Some(
+                    DoubleValue(
+                        30.0,
+                    ),
+                ),
+            },
+        }
+        "#);
+    }
+
+    #[test]
+    fn test_histogram_conversion_invalid() {
+        let cases = [
+            ("missing sum", serde_json::json!({"count": 3})),
+            (
+                "invalid bucket",
+                serde_json::json!({"sum": 1.0, "bucket_counts": [1, "a"]}),
+            ),
+        ];
+
+        for (case, value) in cases {
+            let metric = trace_metric!({
+                "timestamp": 946684800.0,
+                "trace_id": "5B8EFFF798038103D269B633813FC60C",
+                "name": "http.server.duration",
+                "type": "histogram",
+                "value": value
+            });
+
+            assert!(
+                matches!(
+                    convert(metric, &test_context()),
+                    Err(Error::Invalid(DiscardReason::InvalidTraceMetric))
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_histogram_conversion_numeric_value() {
+        let metric = trace_metric!({
+            "timestamp": 946684800.0,
+            "trace_id": "5B8EFFF798038103D269B633813FC60C",
+            "name": "http.server.duration",
+            "type": "histogram",
+            "value": 12.5
+        });
+
+        let result = convert(metric, &test_context()).unwrap();
+        assert_eq!(
+            result.trace_item.attributes["sentry.value"].value,
+            Some(any_value::Value::DoubleValue(12.5))
+        );
     }
 
     #[test]
