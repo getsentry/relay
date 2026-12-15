@@ -68,7 +68,7 @@ impl RelayProcessor {
     pub fn new(
         cogs: Cogs,
         quota_limiter: &Arc<QuotaRateLimiter>,
-        geoip_lookup: &CityLookup,
+        city_lookup: &CityLookup,
         asn_lookup: AsnLookup,
         outcome_aggregator: Addr<TrackOutcome>,
     ) -> Self {
@@ -82,7 +82,7 @@ impl RelayProcessor {
             check_ins: CheckInsProcessor::new(ql()),
             client_reports: ClientReportsProcessor::new(outcome_aggregator),
             errors_unreal_integration: UnrealErrorIntegrationProcessor,
-            errors: ErrorsProcessor::new(ql(), geoip_lookup.clone(), asn_lookup.clone()),
+            errors: ErrorsProcessor::new(ql(), city_lookup.clone(), asn_lookup.clone()),
             forward_unknown: ForwardUnknownProcessor::new(),
             invalid: InvalidUnhandledProcessor::new(),
             logs: LogsProcessor::new(ql()),
@@ -93,13 +93,13 @@ impl RelayProcessor {
             logs_integration_vercel: VercelLogsIntegrationProcessor,
             profile_chunks: ProfileChunksProcessor::new(ql()),
             profiles: ProfilesProcessor::new(ql()),
-            replays: ReplaysProcessor::new(ql(), geoip_lookup.clone()),
+            replays: ReplaysProcessor::new(ql(), city_lookup.clone()),
             sessions: SessionsProcessor::new(ql()),
-            spans: SpansProcessor::new(ql(), geoip_lookup.clone(), asn_lookup.clone()),
+            spans: SpansProcessor::new(ql(), city_lookup.clone(), asn_lookup.clone()),
             trace_attachments: TraceAttachmentsProcessor::new(ql()),
             trace_metrics: TraceMetricsProcessor::new(ql()),
             trace_metrics_integration_otel: OtelTraceMetricsIntegrationProcessor,
-            transactions: TransactionProcessor::new(ql(), geoip_lookup.clone(), asn_lookup),
+            transactions: TransactionProcessor::new(ql(), city_lookup.clone(), asn_lookup),
             user_reports: UserReportsProcessor::new(ql()),
         }
     }

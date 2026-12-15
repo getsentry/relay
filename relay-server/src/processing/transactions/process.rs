@@ -156,7 +156,7 @@ pub fn prepare_data(
 pub fn normalize(
     work: Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
-    geoip_lookup: &CityLookup,
+    city_lookup: &CityLookup,
 ) -> Result<Managed<Box<ExpandedTransaction>>, Rejected<Error>> {
     let project_id = work.scoping().project_id;
     work.try_map(|mut work, r| {
@@ -168,7 +168,7 @@ pub fn normalize(
             EventFullyNormalized(work.flags.fully_normalized),
             project_id,
             ctx,
-            geoip_lookup,
+            city_lookup,
         )?
         .0;
 

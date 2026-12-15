@@ -163,7 +163,7 @@ pub fn finalize(
 
 pub fn normalize(
     error: &mut Managed<ExpandedError>,
-    geoip_lookup: &CityLookup,
+    city_lookup: &CityLookup,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let scoping = error.scoping();
@@ -175,7 +175,7 @@ pub fn normalize(
             error.fully_normalized,
             scoping.project_id,
             ctx,
-            geoip_lookup,
+            city_lookup,
         )?;
 
         Ok::<_, Error>(())

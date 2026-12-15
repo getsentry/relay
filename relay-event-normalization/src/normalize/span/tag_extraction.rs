@@ -825,7 +825,7 @@ pub fn extract_tags(
     is_mobile: bool,
     start_type: Option<&str>,
     span_allowed_hosts: &[String],
-    geoip_lookup: &crate::CityLookup,
+    city_lookup: &crate::CityLookup,
 ) -> SentryTags {
     let mut span_tags = SentryTags::default();
 
@@ -1092,7 +1092,7 @@ pub fn extract_tags(
                 .value()
                 .and_then(|data| data.get_str(CLIENT__ADDRESS))
                 .and_then(|ip| ip.parse().ok())
-                && let Some(geo) = geoip_lookup.lookup(client_address)
+                && let Some(geo) = city_lookup.lookup(client_address)
                 && let Some(country_code) = geo.country_code.value()
             {
                 span_tags.user_country_code = country_code.to_owned().into();
