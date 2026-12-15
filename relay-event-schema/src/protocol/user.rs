@@ -43,6 +43,7 @@ pub struct Geo {
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue, ProcessValue)]
 #[metastructure(process_func = "process_user", value_type = "User")]
+#[metastructure(process_fields = "UserField")]
 pub struct User {
     /// Unique identifier of the user.
     #[metastructure(pii = "true", max_chars = 128, skip_serialization = "empty")]

@@ -417,6 +417,7 @@ impl FromValue for Query {
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue, ProcessValue)]
 #[metastructure(process_func = "process_request", value_type = "Request")]
+#[metastructure(process_fields = "RequestField")]
 pub struct Request {
     /// The URL of the request if available.
     ///
