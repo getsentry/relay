@@ -41,6 +41,11 @@ fn has_modifying_remark<T>(field: &Annotated<T>) -> bool {
     })
 }
 
+/// Returns a present value when its remarks permit using it as a source.
+pub fn value_without_modifying_remark<T>(field: &Annotated<T>) -> Option<&T> {
+    field.value().filter(|_| !has_modifying_remark(field))
+}
+
 /// Normalizes the user's geographical information into [`Attributes`].
 ///
 /// Does not modify the attributes if there is already user geo information present,
