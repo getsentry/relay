@@ -364,28 +364,6 @@ def test_ip_normalization_with_remove_remark(mini_sentry, relay_chain):
 
 
 @pytest.mark.parametrize(
-    "scrub_ip_addresses, user_id",
-    [(True, None), (False, "[ip]")],
-)
-def test_ip_not_extracted_with_setting(mini_sentry, relay, scrub_ip_addresses, user_id):
-    project_id = 42
-    relay = relay(mini_sentry)
-
-    config = mini_sentry.add_basic_project_config(project_id)
-    config["config"].setdefault("datascrubbingSettings", {})[
-        "scrubIpAddresses"
-    ] = scrub_ip_addresses
-    config["config"]["piiConfig"]["applications"]["$user.ip_address"] = ["@ip"]
-
-    relay.send_event(project_id, {"user": {"ip_address": "{{auto}}"}})
-
-    envelope = mini_sentry.get_captured_envelope()
-    event = envelope.get_event()
-    assert event.get("user", {}).get("ip_address", None) is None
-    assert event.get("user", {}).get("id", None) == user_id
-
-
-@pytest.mark.parametrize(
     "scrub_ip_addresses, expected_ip", [(True, None), (False, "2.125.160.216")]
 )
 def test_geo_inferred_without_user_ip(

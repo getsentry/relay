@@ -23,7 +23,7 @@ use relay_event_schema::processor::{self, ProcessingState};
 use relay_event_schema::protocol::{Event, Metrics, OtelContext, RelayInfo};
 use relay_filter::FilterStatKey;
 use relay_metrics::MetricNamespace;
-use relay_pii::PiiProcessor;
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::Annotated;
 use relay_protocol::Empty;
 use relay_quotas::DataCategory;
@@ -182,6 +182,13 @@ pub fn finalize<'a>(
     }
 
     Ok(())
+}
+
+fn project_pii(info: &ProjectInfo) -> ProjectPiiProcessor<'_> {
+    ProjectPiiProcessor::new(
+        info.config.pii_config.as_ref(),
+        info.config.datascrubbing_settings.pii_config().as_ref(),
+    )
 }
 
 /// Performs event normalization and surrounding bookkeeping.
@@ -418,17 +425,14 @@ pub fn scrub(
     }
 
     metric!(timer(RelayTimers::EventProcessingPii), {
-        if let Some(ref config) = config.pii_config {
-            let mut processor = PiiProcessor::new(config.compiled());
-            processor::process_value(event, &mut processor, ProcessingState::root())?;
+        let rules = project_pii(project_info);
+        if let Some(event) = event.value_mut()
+            && let Some(user) = event.user.value_mut()
+        {
+            rules.scrub_event_user(user)?;
         }
-        let pii_config = config.datascrubbing_settings.pii_config();
-        if let Some(config) = pii_config {
-            let mut processor = PiiProcessor::new(config.compiled());
-            processor::process_value(event, &mut processor, ProcessingState::root())?;
-        }
-    });
-
+        rules.scrub_remaining_event(event)
+    })?;
     Ok(())
 }
 
