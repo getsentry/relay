@@ -454,7 +454,7 @@ mod tests {
           "timestamp": 1791288000.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "Integrity policy would block script from 'https://cdn.example.com/app.js', but does not due to report only configuration",
+          "body": "Integrity policy would block script from 'https://cdn.example.com/app.js', but does not due to report-only configuration",
           "attributes": {
             "browser.report.type": {
               "type": "string",
@@ -633,7 +633,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COOP 'same-origin' would move the page to a new browsing context group when navigating to it, but does not due to report only configuration",
+          "body": "COOP 'same-origin' would move the page to a new browsing context group when navigating to it, but does not due to report-only configuration",
           "attributes": {
             "browser.report.coop.effective_policy": {
               "type": "string",
@@ -804,7 +804,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP would block image from 'https://example.org/img.png', but does not due to report only configuration",
+          "body": "COEP would block image from 'https://example.org/img.png', but does not due to report-only configuration",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",
@@ -877,7 +877,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP would block a frame from 'https://example.org/frame', but does not due to report only configuration",
+          "body": "COEP would block a frame from 'https://example.org/frame', but does not due to report-only configuration",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",

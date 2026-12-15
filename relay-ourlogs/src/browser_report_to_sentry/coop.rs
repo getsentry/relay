@@ -7,34 +7,32 @@ use crate::browser_report_to_sentry::attributes::*;
 
 fn create_message(body: &Body) -> String {
     let policy = &body.effective_policy;
-    let enforced = match &body.disposition {
-        Disposition::Enforce => true,
-        Disposition::Reporting => false,
-        Disposition::Unknown(disposition) => {
-            let ty = &body.ty;
-            return format!("COOP '{policy}' violation ({ty}, disposition: {disposition})");
-        }
-    };
+    let disposition = &body.disposition;
 
     match body.ty.as_str() {
-        "navigation-to-response" if enforced => format!(
+        "navigation-to-response" if matches!(disposition, Disposition::Enforce) => format!(
             "COOP '{policy}' moved the page to a new browsing context group when navigating to it"
         ),
-        "navigation-to-response" => format!(
-            "COOP '{policy}' would move the page to a new browsing context group when navigating to it, but does not due to report only configuration"
+        "navigation-to-response" if matches!(disposition, Disposition::Reporting) => format!(
+            "COOP '{policy}' would move the page to a new browsing context group when navigating to it, but does not due to report-only configuration"
         ),
-        "navigation-from-response" if enforced => format!(
+        "navigation-from-response" if matches!(disposition, Disposition::Enforce) => format!(
             "COOP '{policy}' moved the next page to a new browsing context group when navigating away"
         ),
-        "navigation-from-response" => format!(
-            "COOP '{policy}' would move the next page to a new browsing context group when navigating away, but does not due to report only configuration"
+        "navigation-from-response" if matches!(disposition, Disposition::Reporting) => format!(
+            "COOP '{policy}' would move the next page to a new browsing context group when navigating away, but does not due to report-only configuration"
         ),
-        ty => match &body.property {
-            Some(property) if enforced => {
+        ty => match (&body.property, disposition) {
+            (Some(property), Disposition::Enforce) => {
                 format!("COOP '{policy}' blocked access to '{property}' ({ty})")
             }
-            Some(property) => format!("COOP '{policy}' would block access to '{property}' ({ty})"),
-            None => format!("COOP '{policy}' violation ({ty})"),
+            (Some(property), Disposition::Reporting) => {
+                format!("COOP '{policy}' would block access to '{property}' ({ty})")
+            }
+            (_, Disposition::Unknown(disposition)) => {
+                format!("COOP '{policy}' violation ({ty}, disposition: {disposition})")
+            }
+            (None, _) => format!("COOP '{policy}' violation ({ty})"),
         },
     }
 }

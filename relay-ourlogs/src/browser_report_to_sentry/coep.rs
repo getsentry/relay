@@ -21,7 +21,7 @@ fn create_message(body: &Body) -> String {
     match disposition {
         Disposition::Enforce => format!("COEP blocked {resource} from '{blocked_url}'"),
         Disposition::Reporting => format!(
-            "COEP would block {resource} from '{blocked_url}', but does not due to report only configuration"
+            "COEP would block {resource} from '{blocked_url}', but does not due to report-only configuration"
         ),
         Disposition::Unknown(disposition) => format!(
             "COEP violation for {resource} from '{blocked_url}' (disposition: {disposition})"

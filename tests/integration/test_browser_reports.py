@@ -173,7 +173,7 @@ def test_integrity_browser_report_converted_to_logs(mini_sentry, relay):
                 "timestamp": time_within_delta(expected_ts),
                 "trace_id": matches_any(),
                 "level": "warn",
-                "body": "Integrity policy would block script from 'https://cdn.example.com/app.js', but does not due to report only configuration",
+                "body": "Integrity policy would block script from 'https://cdn.example.com/app.js', but does not due to report-only configuration",
                 "attributes": {
                     "browser.name": {
                         "type": "string",
@@ -258,7 +258,7 @@ def test_coop_browser_report_converted_to_logs(mini_sentry, relay):
                 "timestamp": time_within_delta(expected_ts),
                 "trace_id": matches_any(),
                 "level": "warn",
-                "body": "COOP 'same-origin' would move the next page to a new browsing context group when navigating away, but does not due to report only configuration",
+                "body": "COOP 'same-origin' would move the next page to a new browsing context group when navigating away, but does not due to report-only configuration",
                 "attributes": {
                     "browser.name": {"type": "string", "value": "Chrome"},
                     "browser.report.coop.effective_policy": {
@@ -340,7 +340,7 @@ def test_coep_browser_report_converted_to_logs(mini_sentry, relay):
                 "timestamp": time_within_delta(expected_ts),
                 "trace_id": matches_any(),
                 "level": "warn",
-                "body": "COEP would block image from 'https://example.org/img.png', but does not due to report only configuration",
+                "body": "COEP would block image from 'https://example.org/img.png', but does not due to report-only configuration",
                 "attributes": {
                     "browser.name": {"type": "string", "value": "Chrome"},
                     "browser.report.blocked_url": {
