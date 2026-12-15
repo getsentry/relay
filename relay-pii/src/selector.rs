@@ -203,6 +203,10 @@ impl SelectorSpec {
             return false;
         }
 
+        self.matches_path_with_pii(path, pii)
+    }
+
+    pub(crate) fn matches_path_with_pii(&self, path: &Path, pii: Pii) -> bool {
         match *self {
             SelectorSpec::Path(ref path_items) => {
                 // fastest path: the selector is deeper than the current structure.
@@ -255,9 +259,9 @@ impl SelectorSpec {
                     .all(|(state, (i, selector_path))| selector_path.matches_state(pii, i, state))
                     && selector_iter.next().is_none()
             }
-            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path(path)),
-            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path(path)),
-            SelectorSpec::Not(ref x) => !x.matches_path(path),
+            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path_with_pii(path, pii)),
+            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path_with_pii(path, pii)),
+            SelectorSpec::Not(ref x) => !x.matches_path_with_pii(path, pii),
         }
     }
 }

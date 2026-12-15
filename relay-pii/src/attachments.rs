@@ -399,9 +399,9 @@ impl<'a> PiiAttachmentsProcessor<'a> {
 
         let mut changed = false;
 
-        for (selector, rules) in &self.compiled_config.applications {
-            if selector.matches_path(&state.path()) {
-                for rule in rules {
+        for app in &self.compiled_config.applications {
+            if app.selector.spec.matches_path(&state.path()) {
+                for rule in &app.rules {
                     // Note:
                     //
                     // - We ignore pattern_type and just treat every regex like a value regex (i.e.
