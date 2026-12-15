@@ -66,6 +66,16 @@ pub enum AttachmentType {
 
     /// A compiled shader object (`.cso`) accompanying an [`Self::NvGpuDump`].
     CompiledShader,
+
+    /// An NVIDIA CUDA GPU core dump (`.nvcudmp`).
+    NvCudaDump,
+}
+
+impl AttachmentType {
+    /// Whether this is a GPU crash dump.
+    pub fn is_gpu_dump(self) -> bool {
+        matches!(self, Self::NvGpuDump | Self::NvCudaDump)
+    }
 }
 
 impl fmt::Display for AttachmentType {
@@ -85,6 +95,7 @@ impl fmt::Display for AttachmentType {
             AttachmentType::NvGpuDump => write!(f, "event.nv_gpudmp"),
             AttachmentType::NvShaderDebug => write!(f, "event.nv_shader_debug"),
             AttachmentType::CompiledShader => write!(f, "event.compiled_shader"),
+            AttachmentType::NvCudaDump => write!(f, "event.nv_cudmp"),
         }
     }
 }
@@ -121,6 +132,7 @@ impl std::str::FromStr for AttachmentType {
             "event.nv_gpudmp" => AttachmentType::NvGpuDump,
             "event.nv_shader_debug" => AttachmentType::NvShaderDebug,
             "event.compiled_shader" => AttachmentType::CompiledShader,
+            "event.nv_cudmp" => AttachmentType::NvCudaDump,
             _ => return Err(UnknownAttachmentType),
         })
     }
