@@ -185,7 +185,7 @@ pub fn finalize<'a>(
     Ok(())
 }
 
-/// Scrub the user before deriving span tags and extracting metrics.
+/// Scrubs the user before deriving span tags and extracting metrics.
 pub fn after_filtering(
     pending: PendingEventNormalization,
     event: &mut Annotated<Event>,
@@ -202,7 +202,7 @@ pub fn after_filtering(
     Ok(())
 }
 
-/// Build the processor shared by events and replay metadata.
+/// Builds the processor shared by events and replay metadata.
 pub fn project_pii(info: &ProjectInfo) -> ProjectPiiProcessor<'_> {
     ProjectPiiProcessor::new(
         info.config.pii_config.as_ref(),
