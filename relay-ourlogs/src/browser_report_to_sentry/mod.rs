@@ -860,7 +860,7 @@ mod tests {
                 "url": "https://example.com/",
                 "user_agent": "Mozilla/5.0",
                 "body": {
-                    "blockedURL": "https://example.org/img.png",
+                    "blockedURL": "https://example.org/img.png?token=8f3a2b1c9d",
                     "destination": "image",
                     "disposition": "reporting",
                     "type": "corp"
@@ -878,11 +878,11 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP would have blocked image from 'https://example.org/img.png', but did not due to report-only configuration",
+          "body": "COEP would have blocked image from 'example.org', but did not due to report-only configuration",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",
-              "value": "https://example.org/img.png"
+              "value": "https://example.org/img.png?token=8f3a2b1c9d"
             },
             "browser.report.coep.type": {
               "type": "string",
@@ -951,7 +951,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP would have blocked a frame from 'https://example.org/frame', but did not due to report-only configuration",
+          "body": "COEP would have blocked a frame from 'example.org', but did not due to report-only configuration",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",
@@ -1020,7 +1020,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP blocked a worker from 'https://example.com/worker.js'",
+          "body": "COEP blocked a worker from 'example.com'",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",
@@ -1090,7 +1090,7 @@ mod tests {
           "timestamp": 1791288005.0,
           "trace_id": "de4e189601a342c6bee991645300852e",
           "level": "warn",
-          "body": "COEP violation for image from 'https://example.org/img.png'",
+          "body": "COEP violation for image from 'example.org'",
           "attributes": {
             "browser.report.blocked_url": {
               "type": "string",

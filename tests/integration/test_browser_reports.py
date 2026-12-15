@@ -340,7 +340,7 @@ def test_coep_browser_report_converted_to_logs(mini_sentry, relay):
                 "timestamp": time_within_delta(expected_ts),
                 "trace_id": matches_any(),
                 "level": "warn",
-                "body": "COEP would have blocked image from 'https://example.org/img.png', but did not due to report-only configuration",
+                "body": "COEP would have blocked image from 'example.org', but did not due to report-only configuration",
                 "attributes": {
                     "browser.name": {"type": "string", "value": "Chrome"},
                     "browser.report.blocked_url": {

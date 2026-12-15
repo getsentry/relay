@@ -3,6 +3,7 @@ use relay_browser_reporting::coep::{Body, ReportType};
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
 
 use crate::browser_report_to_sentry::attributes::*;
+use crate::browser_report_to_sentry::url_for_message;
 
 fn create_message(body: &Body) -> String {
     let Body {
@@ -18,13 +19,15 @@ fn create_message(body: &Body) -> String {
         _ => destination.as_deref().unwrap_or("a resource"),
     };
 
+    let url = url_for_message(blocked_url);
+
     match disposition {
-        Disposition::Enforce => format!("COEP blocked {resource} from '{blocked_url}'"),
+        Disposition::Enforce => format!("COEP blocked {resource} from '{url}'"),
         Disposition::Reporting => format!(
-            "COEP would have blocked {resource} from '{blocked_url}', but did not due to report-only configuration"
+            "COEP would have blocked {resource} from '{url}', but did not due to report-only configuration"
         ),
         // Branch only reached if browser doesn't follow spec.
-        Disposition::Unknown(_) => format!("COEP violation for {resource} from '{blocked_url}'"),
+        Disposition::Unknown(_) => format!("COEP violation for {resource} from '{url}'"),
     }
 }
 
