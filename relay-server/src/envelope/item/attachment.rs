@@ -162,6 +162,7 @@ impl AttachmentItem {
             | AttachmentType::Prosperodump
             | AttachmentType::Breadcrumbs
             | AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::ItemBundle => true,
             AttachmentType::Attachment
             | AttachmentType::UnrealContext
@@ -199,6 +200,7 @@ impl Counted for AttachmentItem {
             | AttachmentType::ViewHierarchy
             | AttachmentType::Flamegraph
             | AttachmentType::NvGpuDump
+            | AttachmentType::NvCudaDump
             | AttachmentType::NvShaderDebug
             | AttachmentType::CompiledShader => {}
         }
