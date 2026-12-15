@@ -246,6 +246,7 @@ def test_scrub_remote_addr_user_ip(mini_sentry, relay, fields, expected_ip):
 def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     @dataclass(kw_only=True)
     class Case:
+        id: str
         user: dict[str, str]
         expected: dict[str, str]
         rules: dict[str, list[str]]
@@ -267,18 +268,21 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     cases = [
         # Neither replacement nor masking of an inferred IP should supply an ID.
         Case(
+            id="replaced-inferred-ip",
             user={"ip_address": "{{auto}}"},
             expected={},
             rules={"$user.ip_address": ["@ip"]},
             legacy={"scrubIpAddresses": False},
         ),
         Case(
+            id="replaced-inferred-ip-with-legacy-removal",
             user={"ip_address": "{{auto}}"},
             expected={},
             rules={"$user.ip_address": ["@ip"]},
             legacy={"scrubIpAddresses": True},
         ),
         Case(
+            id="masked-inferred-ip",
             user={"ip_address": "{{auto}}"},
             expected={},
             rules={"$user.ip_address": ["@ip:mask"]},
@@ -286,19 +290,21 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
         ),
         # The hash survives legacy IP removal, even if the username is scrubbed last.
         Case(
+            id="ip-hash-survives-legacy-removal",
             user={"ip_address": ip},
             expected={"id": hashed(ip)},
             rules=hash_both,
             legacy=scrub_username,
         ),
         Case(
+            id="ip-hash-after-username-filtering",
             user={"ip_address": ip, "username": "original"},
             expected={"id": hashed(ip), "username": "[Filtered]"},
             rules=hash_both,
             legacy=scrub_username,
         ),
-        # A hashed email still takes precedence over the IP.
         Case(
+            id="hashed-email-wins-over-ip-hash",
             user={"ip_address": ip, "username": "original", "email": email},
             expected={"email": hashed(email), "username": "[Filtered]"},
             rules=hash_both,
@@ -315,4 +321,5 @@ def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
         ingress.send_event(project_id, {"user": case.user})
         user = mini_sentry.get_captured_envelope().get_event().get("user") or {}
         # Scrubbed fields can be absent or serialized as null.
-        assert {k: v for k, v in user.items() if v is not None} == case.expected, case
+        actual = {k: v for k, v in user.items() if v is not None}
+        assert actual == case.expected, case.id
