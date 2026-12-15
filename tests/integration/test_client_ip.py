@@ -24,6 +24,7 @@ CITY_DB = {
 NUMBER = "client.as.number"
 ORG = "client.as.organization"
 ASN_TYPES = {NUMBER: "integer", ORG: "string"}
+STANDALONE_SPAN_ID = "eeeeeeeeeeeeeeee"
 IP = "1.0.0.1"
 IP_HASH = hmac.digest(b"", IP.encode(), "sha1").hex().upper()
 ASN_FEATURE = "projects:relay-client-asn-lookup"
@@ -70,7 +71,7 @@ def standalone_span(project, ip, supplied, *, user_ip=None, infer_ip=None):
     return envelope_with_spans(
         {
             "trace_id": trace_id,
-            "span_id": "eeeeeeeeeeeeeeee",
+            "span_id": STANDALONE_SPAN_ID,
             "is_segment": True,
             "name": "request",
             "status": "ok",
@@ -152,29 +153,81 @@ def test_client_ip_precedence_and_scrubbing(
             assert event["user"]["geo"]["city"] == city
             assert dict(event["tags"])[NUMBER] == asn
 
+    @dataclass(frozen=True, kw_only=True)
+    class SpanCase:
+        id: str
+        client_address: str | None
+        user_ip: str | None
+        infer_ip: str
+        expected_address: str | None
+        expected_city: str | None
+        expected_asn: int | None
+
+    span_cases = (
+        SpanCase(
+            id="infer-from-forwarded-ip",
+            client_address=None,
+            user_ip=None,
+            infer_ip="auto",
+            expected_address=client_ip,
+            expected_city="Linköping",
+            expected_asn=29518,
+        ),
+        SpanCase(
+            id="skip-inference",
+            client_address=None,
+            user_ip=None,
+            infer_ip="never",
+            expected_address=None,
+            expected_city=None,
+            expected_asn=None,
+        ),
+        SpanCase(
+            id="look-up-user-ip-without-backfill",
+            client_address=None,
+            user_ip=server_ip,
+            infer_ip="never",
+            expected_address=None,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+        SpanCase(
+            id="client-address-wins-over-forwarded-ip",
+            client_address=server_ip,
+            user_ip=None,
+            infer_ip="auto",
+            expected_address=server_ip,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+        SpanCase(
+            id="client-address-wins-over-user-ip",
+            client_address=server_ip,
+            user_ip=client_ip,
+            infer_ip="never",
+            expected_address=server_ip,
+            expected_city="Milton",
+            expected_asn=209,
+        ),
+    )
+
     def check_span_ip_precedence(ingress):
-        for (
-            client_address,
-            user_ip,
-            infer_ip,
-            expected_address,
-            expected_city,
-            expected_asn,
-        ) in [
-            (None, None, "auto", client_ip, "Linköping", 29518),  # Use forwarded IP.
-            (None, None, "never", None, None, None),  # Skip inference.
-            (None, server_ip, "never", None, "Milton", 209),  # Lookup only.
-            (server_ip, None, "auto", server_ip, "Milton", 209),  # Ignore XFF.
-            (server_ip, client_ip, "never", server_ip, "Milton", 209),  # Client wins.
-        ]:
+        for case in span_cases:
             envelope = standalone_span(
-                project, client_address, {}, user_ip=user_ip, infer_ip=infer_ip
+                project,
+                case.client_address,
+                {},
+                user_ip=case.user_ip,
+                infer_ip=case.infer_ip,
             )
             ingress.send_envelope(42, envelope, headers=headers)
             attrs = spans.get_span()["attributes"]
-            assert attrs.get("client.address", {}).get("value") == expected_address
-            assert attrs.get(NUMBER, {}).get("value") == expected_asn
-            assert attrs.get("user.geo.city", {}).get("value") == expected_city
+            address = attrs.get("client.address", {}).get("value")
+            assert address == case.expected_address, case.id
+            assert attrs.get(NUMBER, {}).get("value") == case.expected_asn, case.id
+            assert (
+                attrs.get("user.geo.city", {}).get("value") == case.expected_city
+            ), case.id
 
     def check_span_enrichment_skips_scrubbed_client_address():
         scrubbed = mini_sentry.add_full_project_config(43)
