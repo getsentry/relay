@@ -3,7 +3,7 @@ use std::fmt;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::meta::{Error, Meta};
+use crate::meta::{Error, Meta, Remark, RemarkType};
 use crate::traits::{Empty, FromValue, IntoValue, SkipSerialization};
 use crate::value::{Map, Value};
 
@@ -268,6 +268,17 @@ impl Annotated<Value> {
     }
 }
 
+fn preserves_user_identity(remark: &Remark) -> bool {
+    match remark.ty {
+        RemarkType::Annotated | RemarkType::Pseudonymized => true,
+        // Trimming preserves the prefix. An ellipsis alone cannot identify a user.
+        RemarkType::Substituted => {
+            remark.rule_id() == "!limit" && matches!(remark.range, Some((1.., _)))
+        }
+        RemarkType::Removed | RemarkType::Masked | RemarkType::Encrypted => false,
+    }
+}
+
 impl<T> Annotated<T>
 where
     T: Empty,
@@ -280,7 +291,7 @@ where
     /// Returns a nonempty identifier whose scrubbing history permits user attribution.
     pub fn as_user_identifier(&self) -> Option<&T> {
         self.nonempty_value()
-            .filter(|_| self.meta().preserves_user_identity())
+            .filter(|_| self.meta().iter_remarks().all(preserves_user_identity))
     }
 
     /// Returns whether this value should be skipped during serialization.
@@ -465,6 +476,7 @@ mod tests {
     fn test_user_identifier_eligibility() {
         let hash = Remark::new(Pseudonymized, "@ip:hash");
         let trim = Remark::with_range(Substituted, "!limit", (3, 6));
+        let ellipsis = Remark::with_range(Substituted, "!limit", (0, 3));
         let mask = Remark::new(Masked, "@anything:mask");
         let replace = Remark::new(Substituted, "@email");
         let remove = Remark::new(Removed, "@anything:remove");
@@ -476,6 +488,7 @@ mod tests {
             (Some("0"), None, true, false),
             (Some("hash"), Some(hash), true, false),
             (Some("abc..."), Some(trim), true, false),
+            (Some("..."), Some(ellipsis), false, false),
             (Some("***"), Some(mask), false, false),
             (Some("[email]"), Some(replace.clone()), false, false),
             (Some(""), Some(replace), false, false),
@@ -488,5 +501,14 @@ mod tests {
             assert_eq!(field.as_user_identifier().is_some(), usable, "{field:?}");
             assert_eq!(field.is_empty(), can_backfill, "{field:?}");
         }
+    }
+
+    #[test]
+    fn test_user_identifier_rejects_masked_prefix_after_trimming() {
+        let mut field = Annotated::new("***...".to_owned());
+        let meta = field.meta_mut();
+        meta.add_remark(Remark::with_range(Substituted, "!limit", (3, 6)));
+        meta.add_remark(Remark::with_range(Masked, "@anything:mask", (0, 3)));
+        assert!(field.as_user_identifier().is_none());
     }
 }
