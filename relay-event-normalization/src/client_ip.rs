@@ -145,39 +145,53 @@ impl ResolvedClientIp {
     }
 }
 
-/// Resolves the user's IP and location, then adds ASN to event tags or transaction spans.
+/// Resolves the client IP once for independent City and ASN lookups.
 pub fn process_event_ip(
     event: &mut Event,
     config: &NormalizationConfig<'_>,
     rules: ProjectPiiProcessor<'_>,
 ) -> Result<ResolvedClientIp, ProcessingAction> {
-    let resolved = process_user_ip_and_geo(
+    let resolved = process_user_ip(
         &mut event.request,
         &mut event.user,
         ClientIpConfig {
             platform: event.platform.as_str(),
             sdk: event.client_sdk.value(),
             client_ip: config.client_ip,
-            city_lookup: config.city_lookup,
             infer_ip_address: config.infer_ip_address,
             security_report: event.csp.value().is_some(),
         },
         rules,
     )?;
-    if let Some(db) = config.asn_lookup {
-        if event.ty.value() == Some(&EventType::Transaction) {
-            enrich_transaction_asn(event, resolved.enrichment_ip, db);
-        } else {
-            enrich_asn_tags(&mut event.tags, resolved.enrichment_ip, db);
-        }
+    if let Some(ip) = resolved.enrichment_ip() {
+        enrich_user_geo(&mut event.user, ip, config.city_lookup);
+        enrich_event_asn(event, ip, config.asn_lookup);
     }
     Ok(resolved)
 }
 
-/// Fills missing ASN tags from the same address used for the event's City lookup.
-pub fn enrich_asn_tags(tags: &mut Annotated<Tags>, ip: Option<IpAddr>, db: &AsnLookup) {
-    if !blocks_asn_enrichment(tags, |tags, k| tags.0.contains(k))
-        && let Some((number, org)) = ip.and_then(|ip| db.lookup(ip))
+/// Fills missing `user.geo` without creating a user on a City lookup miss.
+pub fn enrich_user_geo(user: &mut Annotated<User>, ip: IpAddr, lookup: Option<&CityLookup>) {
+    let Some(db) = lookup else {
+        return;
+    };
+    if let Some(user) = user.value()
+        && (user.geo.value().is_some() || has_modifying_remark(&user.geo))
+    {
+        return;
+    }
+    if let Some(geo) = db.lookup(ip) {
+        user.get_or_insert_with(User::default)
+            .geo
+            .set_value(Some(geo));
+    }
+}
+
+/// Fills missing ASN tags on events and replays.
+pub fn enrich_asn_tags(tags: &mut Annotated<Tags>, ip: IpAddr, lookup: Option<&AsnLookup>) {
+    if let Some(db) = lookup
+        && !blocks_asn_enrichment(tags, |tags, k| tags.0.contains(k))
+        && let Some((number, org)) = db.lookup(ip)
     {
         let tags = &mut tags.get_or_insert_with(Tags::default).0;
         tags.insert(
@@ -199,7 +213,6 @@ pub struct ClientIpConfig<'a> {
     pub platform: Option<&'a str>,
     pub sdk: Option<&'a ClientSdkInfo>,
     pub client_ip: Option<IpAddr>,
-    pub city_lookup: Option<&'a CityLookup>,
     pub infer_ip_address: bool,
     pub security_report: bool,
 }
@@ -248,10 +261,10 @@ fn infer_ip_setting(sdk: Option<&ClientSdkInfo>) -> AutoInferSetting {
         .unwrap_or_default()
 }
 
-/// Normalizes the request and user IPs and fills missing `user.geo` from the City database.
+/// Normalizes the request and user IPs.
 ///
-/// Returns the address for ASN lookup and any IP reserved for hashing after filtering.
-pub fn process_user_ip_and_geo(
+/// Returns the address for City and ASN lookups and any IP reserved for hashing after filtering.
+pub fn process_user_ip(
     request: &mut Annotated<Request>,
     user: &mut Annotated<User>,
     config: ClientIpConfig<'_>,
@@ -326,26 +339,10 @@ pub fn process_user_ip_and_geo(
         // The envelope IP can still supply a lookup when it cannot backfill the user.
         (Ok(ParsedIp::Auto) | Err(Missing), Err(Missing)) => (config.client_ip, None, None),
     };
-    let lookup_city = || config.city_lookup?.lookup(enrichment_ip?);
-    match user.value_mut() {
-        Some(user) => {
-            if let Some(ip) = backfill {
-                user.ip_address.set_value(Some(ip));
-            }
-            if user.geo.value().is_none() && !has_modifying_remark(&user.geo) {
-                user.geo.set_value(lookup_city());
-            }
-        }
-        slot @ None => {
-            let geo = lookup_city();
-            if backfill.is_some() || geo.is_some() {
-                *slot = Some(User {
-                    ip_address: backfill.into(),
-                    geo: geo.into(),
-                    ..Default::default()
-                });
-            }
-        }
+    if let Some(ip) = backfill {
+        user.get_or_insert_with(User::default)
+            .ip_address
+            .set_value(Some(ip));
     }
     Ok(ResolvedClientIp {
         enrichment_ip,
@@ -443,8 +440,12 @@ fn enrich_span_ip(
     }
 }
 
-fn enrich_transaction_asn(event: &mut Event, ip: Option<IpAddr>, db: &AsnLookup) {
-    let Some((number, organization)) = ip.and_then(|ip| db.lookup(ip)) else {
+fn enrich_event_asn(event: &mut Event, ip: IpAddr, lookup: Option<&AsnLookup>) {
+    if event.ty.value() != Some(&EventType::Transaction) {
+        return enrich_asn_tags(&mut event.tags, ip, lookup);
+    }
+
+    let Some((number, organization)) = lookup.and_then(|db| db.lookup(ip)) else {
         return;
     };
     let inherit = |data: &mut Annotated<SpanData>| {
@@ -558,6 +559,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_process_event_ip_asn_without_user() {
+        let city = CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let asn = AsnLookup::open("../tests/fixtures/GeoLite2-ASN-Test.mmdb").unwrap();
+        let config = NormalizationConfig {
+            // Only the ASN fixture has a record for this connection IP.
+            client_ip: Some("1.0.0.1".parse().unwrap()),
+            infer_ip_address: false,
+            city_lookup: Some(&city),
+            asn_lookup: Some(&asn),
+            ..Default::default()
+        };
+        let mut event = Event::default();
+        process_event_ip(&mut event, &config, Default::default()).unwrap();
+
+        assert!(event.user.value().is_none());
+        assert_eq!(
+            event.tags.value().unwrap().get(CLIENT__AS__NUMBER),
+            Some("15169")
+        );
     }
 
     #[test]
