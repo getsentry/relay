@@ -68,8 +68,8 @@ impl RelayProcessor {
     pub fn new(
         cogs: Cogs,
         quota_limiter: &Arc<QuotaRateLimiter>,
-        city_lookup: &CityLookup,
-        asn_lookup: AsnLookup,
+        city_lookup: Option<CityLookup>,
+        asn_lookup: Option<AsnLookup>,
         outcome_aggregator: Addr<TrackOutcome>,
     ) -> Self {
         // Just so everything fits in a single line.
@@ -99,7 +99,7 @@ impl RelayProcessor {
             trace_attachments: TraceAttachmentsProcessor::new(ql()),
             trace_metrics: TraceMetricsProcessor::new(ql()),
             trace_metrics_integration_otel: OtelTraceMetricsIntegrationProcessor,
-            transactions: TransactionProcessor::new(ql(), city_lookup.clone(), asn_lookup),
+            transactions: TransactionProcessor::new(ql(), city_lookup, asn_lookup),
             user_reports: UserReportsProcessor::new(ql()),
         }
     }

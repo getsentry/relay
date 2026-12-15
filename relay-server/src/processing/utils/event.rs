@@ -192,7 +192,7 @@ pub fn normalize(
     mut event_fully_normalized: EventFullyNormalized,
     project_id: ProjectId,
     ctx: Context,
-    city_lookup: &CityLookup,
+    city_lookup: Option<&CityLookup>,
 ) -> Result<EventFullyNormalized, ProcessingError> {
     if event.value().is_empty() {
         // NOTE(iker): only processing relays create events from
@@ -285,7 +285,7 @@ pub fn normalize(
             remove_other: full_normalization,
             emit_event_errors: full_normalization,
             span_description_rules: project_info.config.span_description_rules.as_ref(),
-            city_lookup: Some(city_lookup),
+            city_lookup,
             asn_lookup: None,
             ai_model_metadata,
             enable_trimming: true,
