@@ -1,4 +1,5 @@
 import hmac
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -243,69 +244,73 @@ def test_scrub_remote_addr_user_ip(mini_sentry, relay, fields, expected_ip):
 
 
 def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
-    ingress = relay(mini_sentry)
+    @dataclass
+    class Case:
+        user: dict[str, str]
+        expected: dict[str, str]
+        rules: dict[str, list[str]]
+        legacy: dict = field(default_factory=dict)
+
+    def hashed(value):
+        return hmac.digest(b"", value.encode(), "sha1").hex().upper()
+
     ip = "1.0.0.1"
-
-    def send(project_id, address, **identity):
-        ingress.send_event(project_id, {"user": {"ip_address": address, **identity}})
-        return mini_sentry.get_captured_envelope().get_event().get("user") or {}
-
-    # Replacing or masking an IP must never identify the user.
-    for project_id, rule, scrub_ip in (
-        (42, "@ip", True),
-        (43, "@ip", False),
-        (44, "@ip:mask", True),
-        (45, "@ip:mask", False),
-    ):
-        config = mini_sentry.add_basic_project_config(project_id)["config"]
-        config["piiConfig"]["applications"]["$user.ip_address"] = [rule]
-        config.setdefault("datascrubbingSettings", {})["scrubIpAddresses"] = scrub_ip
-        user = send(project_id, "{{auto}}")
-        assert user.get("ip_address") is None, (rule, scrub_ip)
-        assert user.get("id") is None, (rule, scrub_ip)
-
-    # Legacy rules can replace the last usable identifier after the IP was hashed.
-    config = mini_sentry.add_basic_project_config(46)["config"]
-    config["piiConfig"]["applications"] = {
-        "$user.ip_address": ["@ip:hash"],
-        "$user.email": ["@anything:hash"],
-    }
-    config.setdefault("datascrubbingSettings", {}).update(
-        {
-            "scrubData": True,
-            "scrubDefaults": False,
-            "scrubIpAddresses": True,
-            "sensitiveFields": ["username"],
-        }
-    )
-    # Both immediate and deferred promotion must survive legacy IP removal.
-    expected_id = hmac.digest(b"", ip.encode(), "sha1").hex().upper()
-    assert send(46, ip)["id"] == expected_id
-    user = send(46, ip, username="original")
-    assert user["username"] == "[Filtered]"
-    assert user.get("ip_address") is None
-    assert user["id"] == expected_id
-
-    # A hashed email still identifies the user and takes priority over the IP.
     email = "alice@example.org"
-    user = send(46, ip, username="original", email=email)
-    assert user["email"] == hmac.digest(b"", email.encode(), "sha1").hex().upper()
-    assert user.get("id") is None
+    hash_ip = {"$user.ip_address": ["@ip:hash"]}
+    hash_both = {**hash_ip, "$user.email": ["@anything:hash"]}
+    remove_id = {**hash_ip, "$user.id": ["@anything:remove"]}
+    scrub_username = {
+        "scrubData": True,
+        "scrubDefaults": False,
+        "scrubIpAddresses": True,
+        "sensitiveFields": ["username"],
+    }
 
-    # Removing user.id must suppress both a fallback hash and an SDK ID.
-    config = mini_sentry.add_basic_project_config(47)["config"]
-    config["piiConfig"]["applications"].update(
-        {"$user.ip_address": ["@ip:hash"], "$user.id": ["@anything:remove"]}
-    )
-    for identity in ({}, {"id": ""}, {"id": "sdk-id"}):
-        user = send(47, ip, **identity)
-        assert user.get("id") is None, identity
-        assert user.get("ip_address") != ip, identity
+    cases = [
+        # Neither a replacement nor a mask identifies the user.
+        Case(
+            {"ip_address": "{{auto}}"},
+            {},
+            {"$user.ip_address": [rule]},
+            {"scrubIpAddresses": scrub_ip},
+        )
+        for rule in ("@ip", "@ip:mask")
+        for scrub_ip in (True, False)
+    ]
+    cases += [
+        # The hash survives legacy IP removal, even if the username is scrubbed last.
+        Case({"ip_address": ip}, {"id": hashed(ip)}, hash_both, scrub_username),
+        Case(
+            {"ip_address": ip, "username": "original"},
+            {"id": hashed(ip), "username": "[Filtered]"},
+            hash_both,
+            scrub_username,
+        ),
+        # A hashed email still takes precedence over the IP.
+        Case(
+            {"ip_address": ip, "username": "original", "email": email},
+            {"email": hashed(email), "username": "[Filtered]"},
+            hash_both,
+            scrub_username,
+        ),
+        # Removing the ID applies to both fallback hashes and SDK IDs.
+        Case({"ip_address": ip}, {}, remove_id),
+        Case({"ip_address": ip, "id": ""}, {}, remove_id),
+        Case({"ip_address": ip, "id": "sdk-id"}, {"ip_address": hashed(ip)}, remove_id),
+    ]
+    cases += [
+        # Empty identifiers behave like absent ones.
+        Case({"ip_address": ip, key: ""}, {"id": hashed(ip)}, hash_ip)
+        for key in ("email", "username", "id")
+    ]
 
-    # Empty strings disappear on the wire and must behave like absent identifiers.
-    config = mini_sentry.add_basic_project_config(48)["config"]
-    config["piiConfig"]["applications"] = {"$user.ip_address": ["@ip:hash"]}
-    for field in ("email", "username", "id"):
-        user = send(48, ip, **{field: ""})
-        assert user.get("id") == expected_id, field
-        assert user.get("ip_address") is None, field
+    ingress = relay(mini_sentry)
+    for project_id, case in enumerate(cases, start=42):
+        config = mini_sentry.add_basic_project_config(project_id)["config"]
+        config["piiConfig"]["applications"] = case.rules
+        config["datascrubbingSettings"] = case.legacy
+
+        ingress.send_event(project_id, {"user": case.user})
+        user = mini_sentry.get_captured_envelope().get_event().get("user") or {}
+        # Scrubbed fields can be absent or serialized as null.
+        assert {k: v for k, v in user.items() if v is not None} == case.expected, case
