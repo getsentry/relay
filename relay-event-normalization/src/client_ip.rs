@@ -35,8 +35,9 @@
 //! - City and opt-in ASN may use an IP even when storage is disabled or scrubbing removes it.
 //!   If `REMOTE_ADDR` is the only source and is scrubbed, keep eligible enrichment
 //!   without copying the IP to the user or deriving a user ID from it.
-//! - Skip City lookup when `user.geo` is supplied or marked as modified. Skip ASN lookup
-//!   when either destination field is supplied or marked as modified. Honor destination PII rules.
+//! - Skip City lookup when `user.geo` is supplied or marked as modified.
+//! - Skip ASN enrichment at any destination where either field is supplied or marked as modified.
+//!   Honor destination PII rules.
 //! - With the default normalization level, a processing Relay skips City and ASN on events
 //!   already fully normalized by a trusted Relay.
 //!
@@ -72,7 +73,6 @@
 //!   Conversion to V2 skips a second PII pass. See <https://github.com/getsentry/relay/pull/6112>.
 //! - Standalone V1 spans convert to V2 before enrichment. V2 PII rules run afterward.
 
-use std::cell::LazyCell;
 use std::net::IpAddr;
 
 use relay_conventions::attributes::{
@@ -444,12 +444,11 @@ fn enrich_span_ip(
 }
 
 fn enrich_transaction_asn(event: &mut Event, ip: Option<IpAddr>, db: &AsnLookup) {
-    let Some(ip) = ip else { return };
-    let asn = LazyCell::new(|| db.lookup(ip));
+    let Some((number, organization)) = ip.and_then(|ip| db.lookup(ip)) else {
+        return;
+    };
     let inherit = |data: &mut Annotated<SpanData>| {
-        if !blocks_asn_enrichment(data, SpanData::contains)
-            && let Some((number, organization)) = *asn
-        {
+        if !blocks_asn_enrichment(data, SpanData::contains) {
             let data = data.get_or_insert_with(SpanData::default);
             data.insert_value(CLIENT__AS__NUMBER, i64::from(number));
             if let Some(organization) = organization {
