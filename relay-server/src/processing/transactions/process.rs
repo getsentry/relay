@@ -159,7 +159,6 @@ pub fn normalize(
     city_lookup: Option<&CityLookup>,
 ) -> Result<PendingEventNormalization, Rejected<Error>> {
     let project_id = work.scoping().project_id;
-    let mut after_filter = PendingEventNormalization::default();
     work.try_modify(|work, r| {
         let original_span_count = work.count_embedded_spans_and_self();
 
@@ -172,13 +171,11 @@ pub fn normalize(
             city_lookup,
         )?;
         work.flags.fully_normalized = fully_normalized.0;
-        after_filter = pending;
 
         record_trimmed_spans(r, original_span_count, work.count_embedded_spans_and_self());
 
-        Ok::<_, Error>(())
-    })?;
-    Ok(after_filter)
+        Ok::<_, Error>(pending)
+    })
 }
 
 pub fn after_filtering(
