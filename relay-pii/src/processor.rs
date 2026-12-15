@@ -74,7 +74,9 @@ impl<'a> ProjectPiiProcessor<'a> {
         Ok(())
     }
 
-    /// The IP pipeline has already scrubbed the user and request environment.
+    /// Scrub the remaining event fields. Earlier passes scrub `request.env` before IP
+    /// backfill and `user` before deriving span tags. Only this pass visits child spans,
+    /// once per rule set.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
         if let Some(event) = event.value_mut() {
             self.scrub_request(&mut event.request, !RequestField::Env)?;
