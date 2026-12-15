@@ -1,5 +1,5 @@
 use relay_event_schema::processor::{
-    EnumSet, ProcessFields, ProcessValue, ProcessingResult, ProcessingState, Processor,
+    EnumSet, ProcessFields, ProcessingResult, ProcessingState, Processor,
 };
 use relay_event_schema::protocol::{Breadcrumb, BreadcrumbField, Event, EventField};
 use relay_protocol::{Annotated, ErrorKind, Meta, Object, Value};
