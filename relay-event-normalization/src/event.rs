@@ -19,12 +19,14 @@ use relay_conventions::measurements::{
     APP_START_COLD, APP_START_WARM, FRAMES_FROZEN, FRAMES_FROZEN_RATE, FRAMES_SLOW,
     FRAMES_SLOW_RATE, FRAMES_TOTAL, STALL_PERCENTAGE,
 };
-use relay_event_schema::processor::{self, ProcessingAction, ProcessingState, Processor};
+use relay_event_schema::processor::{
+    self, EnumSet, ProcessFields, ProcessingAction, ProcessingState, Processor,
+};
 use relay_event_schema::protocol::{
     AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
-    EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
-    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
+    EventField, EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement,
+    Measurements, ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2,
+    Tags, Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
 use relay_pii::ProjectPiiProcessor;
 use relay_protocol::{
@@ -259,16 +261,7 @@ impl PendingEventNormalization {
             }
             if let Some(processing) = self.span_processing {
                 extract_span_tags_from_event(event, max_tag_value_length, span_allowed_hosts);
-                // Visit the spans at their schema path so the size limit includes inherited tags.
-                let mut spans = Event {
-                    spans: std::mem::take(&mut event.spans),
-                    ..Default::default()
-                };
-                processing.apply(&mut spans, &mut Meta::default());
-                event.spans = spans.spans;
-                if let Some(errors) = spans.errors.into_value() {
-                    event.errors.get_or_insert_with(Vec::new).extend(errors);
-                }
+                processing.apply(event, EventField::Spans.into());
             }
         }
         Ok(())
@@ -283,27 +276,16 @@ struct FinalProcessing {
 }
 
 impl FinalProcessing {
-    fn apply(self, event: &mut Event, meta: &mut Meta) {
+    fn apply(self, event: &mut Event, fields: EnumSet<EventField>) {
+        let state = ProcessingState::root();
         if self.trim {
-            let _ = trimming::TrimmingProcessor::new().process_event(
-                event,
-                meta,
-                ProcessingState::root(),
-            );
+            let _ = event.process_fields(&mut trimming::TrimmingProcessor::new(), state, fields);
         }
         if self.remove_other {
-            let _ = remove_other::RemoveOtherProcessor.process_event(
-                event,
-                meta,
-                ProcessingState::root(),
-            );
+            let _ = remove_other::RemoveOtherProcessor.process_event_fields(event, state, fields);
         }
         if self.emit_errors {
-            let _ = event_error::EmitEventErrors::new().process_event(
-                event,
-                meta,
-                ProcessingState::root(),
-            );
+            let _ = event_error::EmitEventErrors::new().process_event_fields(event, state, fields);
         }
     }
 }
@@ -354,13 +336,12 @@ pub fn normalize_event_before_filter(
     }
 
     // Inbound filters read event fields. Finish embedded spans once their user tags are available.
-    let spans = pending
-        .span_processing
-        .map(|_| std::mem::take(&mut event.spans));
-    final_processing.apply(event, meta);
-    if let Some(spans) = spans {
-        event.spans = spans;
-    }
+    let fields = if pending.span_processing.is_some() {
+        !EventField::Spans
+    } else {
+        EnumSet::all()
+    };
+    final_processing.apply(event, fields);
     Ok(pending)
 }
 
@@ -1877,6 +1858,7 @@ mod tests {
     use insta::assert_debug_snapshot;
     use itertools::Itertools;
     use relay_event_schema::protocol::{Breadcrumb, Csp, DebugMeta, DeviceContext, Values};
+    use relay_pii::PiiConfig;
     use relay_protocol::{SerializableAnnotated, get_value};
     use serde_json::json;
 
@@ -6228,6 +6210,46 @@ mod tests {
             ),
         }
         "###);
+    }
+
+    #[test]
+    fn test_deferred_span_errors() {
+        let json = r#"{
+            "type": "transaction", "transaction": "checkout", "unknown": true,
+            "start_timestamp": 1, "timestamp": 2,
+            "contexts": {"trace": {
+                "trace_id": "4c79f60c11214eb38604f4ae0781bfb2", "span_id": "aaaaaaaaaaaaaaaa"
+            }},
+            "spans": [{
+                "trace_id": "4c79f60c11214eb38604f4ae0781bfb2", "span_id": "bbbbbbbbbbbbbbbb",
+                "parent_span_id": "aaaaaaaaaaaaaaaa", "start_timestamp": 1, "timestamp": 2,
+                "op": "db", "status": 23
+            }]
+        }"#;
+        let mut event = Annotated::<Event>::from_json(json).unwrap();
+        let config = NormalizationConfig {
+            enrich_spans: true,
+            remove_other: true,
+            emit_event_errors: true,
+            ..Default::default()
+        };
+        let pii = PiiConfig::default();
+        let rules = ProjectPiiProcessor::new(Some(&pii), None);
+        let pending = normalize_event_before_filter(&mut event, &config, rules).unwrap();
+        assert_eq!(get_value!(event.errors).unwrap().len(), 1);
+        assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
+
+        pending
+            .finish(
+                &mut event,
+                rules,
+                config.max_tag_value_length,
+                config.span_allowed_hosts,
+            )
+            .unwrap();
+        assert_eq!(get_value!(event.errors).unwrap().len(), 2);
+        assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
+        assert_eq!(get_value!(event.errors[1].name).unwrap(), "spans.0.status");
     }
 
     #[test]
