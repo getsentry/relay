@@ -359,7 +359,7 @@
 <a href=#359 id=359 data-nosnippet>359</a>            elapsed_time: Annotated::new(<span class="number">1000</span>),
 <a href=#360 id=360 data-nosnippet>360</a>            method: Annotated::new(<span class="string">"GET"</span>.to_owned()),
 <a href=#361 id=361 data-nosnippet>361</a>            protocol: Annotated::new(<span class="string">"http/1.1"</span>.to_owned()),
-<a href=#362 id=362 data-nosnippet>362</a>            server_ip: Annotated::new(IpAddr::parse(<span class="string">"192.168.1.1"</span>).unwrap()),
+<a href=#362 id=362 data-nosnippet>362</a>            server_ip: Annotated::new(IpAddr(<span class="string">"192.168.1.1"</span>.to_owned())),
 <a href=#363 id=363 data-nosnippet>363</a>            phase: Annotated::new(NetworkReportPhases::Application),
 <a href=#364 id=364 data-nosnippet>364</a>            sampling_fraction: Annotated::new(<span class="number">1.0</span>),
 <a href=#365 id=365 data-nosnippet>365</a>            referrer: Annotated::new(<span class="string">"https://example.com/referer"</span>.to_owned()),
@@ -421,7 +421,7 @@
 <a href=#421 id=421 data-nosnippet>421</a>            elapsed_time: Annotated::new(<span class="number">2000</span>),
 <a href=#422 id=422 data-nosnippet>422</a>            method: Annotated::new(<span class="string">"POST"</span>.to_owned()),
 <a href=#423 id=423 data-nosnippet>423</a>            protocol: Annotated::new(<span class="string">"http/2"</span>.to_owned()),
-<a href=#424 id=424 data-nosnippet>424</a>            server_ip: Annotated::new(IpAddr::parse(<span class="string">"10.0.0.1"</span>).unwrap()),
+<a href=#424 id=424 data-nosnippet>424</a>            server_ip: Annotated::new(IpAddr(<span class="string">"10.0.0.1"</span>.to_owned())),
 <a href=#425 id=425 data-nosnippet>425</a>            phase: Annotated::new(NetworkReportPhases::DNS),
 <a href=#426 id=426 data-nosnippet>426</a>            sampling_fraction: Annotated::new(<span class="number">0.5</span>),
 <a href=#427 id=427 data-nosnippet>427</a>            ..Default::default()
