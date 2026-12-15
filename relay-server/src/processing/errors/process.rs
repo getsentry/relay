@@ -168,9 +168,8 @@ pub fn normalize(
 ) -> Result<PendingEventNormalization, Rejected<Error>> {
     let scoping = error.scoping();
 
-    let mut after_filter = PendingEventNormalization::default();
     error.try_modify(|error, _| {
-        (error.fully_normalized, after_filter) = processing::utils::event::normalize(
+        let (fully_normalized, pending) = processing::utils::event::normalize(
             &error.headers,
             &mut error.event,
             error.fully_normalized,
@@ -179,9 +178,9 @@ pub fn normalize(
             city_lookup,
         )?;
 
-        Ok::<_, Error>(())
-    })?;
-    Ok(after_filter)
+        error.fully_normalized = fully_normalized;
+        Ok::<_, Error>(pending)
+    })
 }
 
 pub fn scrub(error: &mut Managed<ExpandedError>, ctx: Context<'_>) -> Result<(), Rejected<Error>> {

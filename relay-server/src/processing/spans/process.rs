@@ -365,6 +365,8 @@ fn normalize_span_derived(
             eap::normalize_span_name(span);
         }
         eap::normalize_sentry_description(&mut span.attributes, &span.name);
+        // TODO: Apply destination rules to newly derived sentry.user here. Today only
+        // the next Relay sees it during PII scrubbing, so the result depends on hop count.
         eap::normalize_sentry_user(&mut span.attributes);
     }
 

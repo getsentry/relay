@@ -392,11 +392,11 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTar
 
         if let Some(geo) = user.geo.value() {
             if let Some(city) = geo.city.value() {
-                tags.user_city = truncate_string(city.clone(), max_tag_value_size);
+                tags.user_city = user_tag(Some(city), geo.city.meta());
             }
 
             if let Some(country_code) = geo.country_code.value() {
-                tags.user_country_code = truncate_string(country_code.clone(), max_tag_value_size);
+                tags.user_country_code = user_tag(Some(country_code), geo.country_code.meta());
                 if let Some(subregion) = Subregion::from_iso2(country_code.as_str()) {
                     let numerical_subregion = subregion as u8;
                     tags.user_subregion =
@@ -405,11 +405,11 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTar
             }
 
             if let Some(region) = geo.region.value() {
-                tags.user_region = truncate_string(region.clone(), max_tag_value_size);
+                tags.user_region = user_tag(Some(region), geo.region.meta());
             }
 
             if let Some(subdivision) = geo.subdivision.value() {
-                tags.user_subdivision = truncate_string(subdivision.clone(), max_tag_value_size);
+                tags.user_subdivision = user_tag(Some(subdivision), geo.subdivision.meta());
             }
         }
     }
