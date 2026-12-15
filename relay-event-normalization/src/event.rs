@@ -355,6 +355,8 @@ pub fn normalize_event_before_filter(
         pending.ip = process_event_ip(event, config, rules)?;
 
         if config.enrich_spans {
+            // TODO: Derive span tags and segment names from trimmed fields. Without a PII
+            // config, a child span can keep the full user ID after the event's ID is trimmed.
             if !rules.is_empty() && event.spans.value().is_some_and(|spans| !spans.is_empty()) {
                 pending.span_processing = Some(final_processing);
             } else {
