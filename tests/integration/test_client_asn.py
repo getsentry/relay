@@ -237,32 +237,53 @@ def test_replay_city_and_asn(mini_sentry, relay):
 
 
 def test_replay_scrubs_remote_addr_before_user_backfill(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class ReplayCase:
+        id: str
+        user: dict[str, str]
+        expected_id: str | None
+        expected_city: str
+        expected_asn: str
+
     config = mini_sentry.add_full_project_config(42)["config"]
     config["features"] = ["organizations:session-replay", ASN_FEATURE]
     config["piiConfig"]["applications"].update(HASH_AND_REMOVE_REMOTE)
     options = {"geoip": {**CITY_DB, **DB["geoip"]}}
     ingress = relay(relay(mini_sentry, options=options), options=options)
-    ip = "89.160.20.112"
-    for user, expected_id in [
-        # REMOTE_ADDR is the only IP. Removing it leaves no source for a user ID.
-        ({}, None),
-        # The SDK also supplied user.ip_address, so its hash becomes the user ID.
-        ({"ip_address": ip}, hmac.digest(b"", ip.encode(), "sha1").hex().upper()),
-    ]:
+    remote_addr = "89.160.20.112"
+    sdk_ip = "216.160.83.56"
+    cases = (
+        ReplayCase(
+            id="removed-request-ip-supplies-only-city-and-asn",
+            user={},
+            expected_id=None,
+            expected_city="Linköping",
+            expected_asn="29518",
+        ),
+        ReplayCase(
+            id="sdk-ip-supplies-hash-city-and-asn",
+            user={"ip_address": sdk_ip},
+            expected_id=hmac.digest(b"", sdk_ip.encode(), "sha1").hex().upper(),
+            expected_city="Milton",
+            expected_asn="209",
+        ),
+    )
+    for case in cases:
         replay = generate_replay_sdk_event(uuid4().hex)
-        replay["request"]["env"] = {"REMOTE_ADDR": ip}
-        replay["user"] = user
+        replay["request"]["env"] = {"REMOTE_ADDR": remote_addr}
+        replay["user"] = case.user
         ingress.send_replay_event(
             42, replay, envelope_headers={"event_id": replay["event_id"]}
         )
         envelope = mini_sentry.get_captured_envelope()
         item = next(i for i in envelope.items if i.type == "replay_event")
         payload = json.loads(item.payload.bytes)
-        assert (payload["request"].get("env") or {}).get("REMOTE_ADDR") is None
-        assert payload["user"].get("ip_address") is None
-        assert payload["user"].get("id") == expected_id
-        assert payload["user"]["geo"]["city"] == "Linköping"
-        assert dict(payload["tags"])[NUMBER] == "29518"
+        env = payload["request"].get("env") or {}
+        assert env.get("REMOTE_ADDR") is None, case.id
+        assert payload["user"].get("ip_address") is None, case.id
+        assert payload["user"].get("id") == case.expected_id, case.id
+        assert payload["user"]["geo"]["city"] == case.expected_city, case.id
+        assert dict(payload["tags"])[NUMBER] == case.expected_asn, case.id
 
 
 def test_client_asn_preserves_upstream_removal(
