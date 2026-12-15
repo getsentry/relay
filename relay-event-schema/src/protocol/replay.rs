@@ -263,11 +263,11 @@ impl Getter for Replay {
             "platform" => self.platform.as_str().unwrap_or("other").into(),
 
             // Fields in top level structures (called "interfaces" in Sentry)
-            "user.email" => or_none(&self.user.value()?.email)?.into(),
-            "user.id" => or_none(&self.user.value()?.id)?.into(),
+            "user.email" => self.user.value()?.email.nonempty_value()?.as_str().into(),
+            "user.id" => self.user.value()?.id.nonempty_value()?.as_str().into(),
             "user.ip_address" => self.user.value()?.ip_address.as_str()?.into(),
             "user.name" => self.user.value()?.name.as_str()?.into(),
-            "user.segment" => or_none(&self.user.value()?.segment)?.into(),
+            "user.segment" => self.user.value()?.segment.nonempty_value()?.as_str().into(),
             "user.geo.city" => self.user.value()?.geo.value()?.city.as_str()?.into(),
             "user.geo.country_code" => self
                 .user
@@ -388,13 +388,6 @@ impl Getter for Replay {
                 }
             }
         })
-    }
-}
-
-fn or_none(string: &Annotated<impl AsRef<str>>) -> Option<&str> {
-    match string.as_str() {
-        None | Some("") => None,
-        Some(other) => Some(other),
     }
 }
 
