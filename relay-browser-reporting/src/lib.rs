@@ -401,6 +401,77 @@ mod tests {
     }
 
     #[test]
+    fn parse_coep_unknown_type() {
+        let json = r#"{
+            "age": 0,
+            "body": {
+                "blockedURL": "https://example.org/script.js",
+                "disposition": "enforce",
+                "type": "future-violation"
+            },
+            "type": "coep",
+            "url": "https://example.com/",
+            "user_agent": "Mozilla/5.0"
+        }"#;
+
+        let report: BrowserReport = serde_json::from_str(json).unwrap();
+
+        assert_json_snapshot!(report, @r#"
+        {
+          "age": 0,
+          "url": "https://example.com/",
+          "user_agent": "Mozilla/5.0",
+          "type": "coep",
+          "body": {
+            "type": "future-violation",
+            "blockedURL": "https://example.org/script.js",
+            "destination": null,
+            "disposition": "enforce"
+          }
+        }
+        "#);
+    }
+
+    #[test]
+    fn parse_coop_unknown_type() {
+        let json = r#"{
+            "age": 0,
+            "body": {
+                "disposition": "reporting",
+                "effectivePolicy": "same-origin",
+                "type": "access-to-opener"
+            },
+            "type": "coop",
+            "url": "https://example.com/",
+            "user_agent": "Mozilla/5.0"
+        }"#;
+
+        let report: BrowserReport = serde_json::from_str(json).unwrap();
+
+        assert_json_snapshot!(report, @r#"
+        {
+          "age": 0,
+          "url": "https://example.com/",
+          "user_agent": "Mozilla/5.0",
+          "type": "coop",
+          "body": {
+            "type": "access-to-opener",
+            "disposition": "reporting",
+            "effectivePolicy": "same-origin",
+            "property": null,
+            "previousResponseURL": null,
+            "nextResponseURL": null,
+            "openerURL": null,
+            "openeeURL": null,
+            "initialPopupURL": null,
+            "otherDocumentURL": null,
+            "referrer": null
+          }
+        }
+        "#);
+    }
+
+    #[test]
     fn parse_missing_report_type() {
         let json = r#"{
                 "age": 31042,

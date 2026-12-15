@@ -1,4 +1,4 @@
-use relay_browser_reporting::coop::Body;
+use relay_browser_reporting::coop::{Body, ReportType};
 use relay_browser_reporting::{Disposition, SourceFile};
 use relay_conventions::{attributes::*, interpolate};
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
@@ -9,19 +9,25 @@ fn create_message(body: &Body) -> String {
     let policy = &body.effective_policy;
     let disposition = &body.disposition;
 
-    match body.ty.as_str() {
-        "navigation-to-response" if matches!(disposition, Disposition::Enforce) => format!(
+    match &body.ty {
+        ReportType::NavigationToResponse if matches!(disposition, Disposition::Enforce) => format!(
             "COOP '{policy}' moved the page to a new browsing context group when navigating to it"
         ),
-        "navigation-to-response" if matches!(disposition, Disposition::Reporting) => format!(
-            "COOP '{policy}' would move the page to a new browsing context group when navigating to it, but does not due to report-only configuration"
-        ),
-        "navigation-from-response" if matches!(disposition, Disposition::Enforce) => format!(
-            "COOP '{policy}' moved the next page to a new browsing context group when navigating away"
-        ),
-        "navigation-from-response" if matches!(disposition, Disposition::Reporting) => format!(
-            "COOP '{policy}' would move the next page to a new browsing context group when navigating away, but does not due to report-only configuration"
-        ),
+        ReportType::NavigationToResponse if matches!(disposition, Disposition::Reporting) => {
+            format!(
+                "COOP '{policy}' would move the page to a new browsing context group when navigating to it, but does not due to report-only configuration"
+            )
+        }
+        ReportType::NavigationFromResponse if matches!(disposition, Disposition::Enforce) => {
+            format!(
+                "COOP '{policy}' moved the next page to a new browsing context group when navigating away"
+            )
+        }
+        ReportType::NavigationFromResponse if matches!(disposition, Disposition::Reporting) => {
+            format!(
+                "COOP '{policy}' would move the next page to a new browsing context group when navigating away, but does not due to report-only configuration"
+            )
+        }
         ty => match (&body.property, disposition) {
             (Some(property), Disposition::Enforce) => {
                 format!("COOP '{policy}' blocked access to '{property}' ({ty})")

@@ -1,5 +1,5 @@
 use relay_browser_reporting::Disposition;
-use relay_browser_reporting::coep::Body;
+use relay_browser_reporting::coep::{Body, ReportType};
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
 
 use crate::browser_report_to_sentry::attributes::*;
@@ -12,9 +12,9 @@ fn create_message(body: &Body) -> String {
         disposition,
     } = body;
 
-    let resource = match ty.as_str() {
-        "navigation" => "a frame",
-        "worker initialization" => "a worker",
+    let resource = match ty {
+        ReportType::Navigation => "a frame",
+        ReportType::WorkerInitialization => "a worker",
         _ => destination.as_deref().unwrap_or("a resource"),
     };
 

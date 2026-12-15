@@ -2,9 +2,60 @@
 //!
 //! See <https://html.spec.whatwg.org/multipage/browsers.html#reporting>.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Disposition, SourceFile};
+
+/// The kind of COOP violation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReportType {
+    /// A navigation to the COOP page moved it to a new browsing context group.
+    NavigationToResponse,
+    /// A navigation away from the COOP page moved the next page to a new browsing context group.
+    NavigationFromResponse,
+    /// The COOP page accessed its opener.
+    AccessFromCoopPageToOpener,
+    /// The COOP page accessed a window it opened.
+    AccessFromCoopPageToOpenee,
+    /// The COOP page accessed another window.
+    AccessFromCoopPageToOther,
+    /// The opener accessed the COOP page.
+    AccessToCoopPageFromOpener,
+    /// A window opened by the COOP page accessed it.
+    AccessToCoopPageFromOpenee,
+    /// Another window accessed the COOP page.
+    AccessToCoopPageFromOther,
+    /// A report type unknown to Relay.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl fmt::Display for ReportType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReportType::NavigationToResponse => f.write_str("navigation-to-response"),
+            ReportType::NavigationFromResponse => f.write_str("navigation-from-response"),
+            ReportType::AccessFromCoopPageToOpener => {
+                f.write_str("access-from-coop-page-to-opener")
+            }
+            ReportType::AccessFromCoopPageToOpenee => {
+                f.write_str("access-from-coop-page-to-openee")
+            }
+            ReportType::AccessFromCoopPageToOther => f.write_str("access-from-coop-page-to-other"),
+            ReportType::AccessToCoopPageFromOpener => {
+                f.write_str("access-to-coop-page-from-opener")
+            }
+            ReportType::AccessToCoopPageFromOpenee => {
+                f.write_str("access-to-coop-page-from-openee")
+            }
+            ReportType::AccessToCoopPageFromOther => f.write_str("access-to-coop-page-from-other"),
+            ReportType::Unknown(ty) => f.write_str(ty),
+        }
+    }
+}
 
 /// The body of a COOP violation report.
 ///
@@ -15,7 +66,7 @@ pub struct Body {
     /// The kind of violation, for example `navigation-to-response` or
     /// `access-from-coop-page-to-openee`.
     #[serde(rename = "type")]
-    pub ty: String,
+    pub ty: ReportType,
     /// Whether the policy was enforced or only reported.
     pub disposition: Disposition,
     /// The policy that caused the report, for example `same-origin`.
