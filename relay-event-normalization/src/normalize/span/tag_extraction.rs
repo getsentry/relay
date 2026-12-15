@@ -379,10 +379,16 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTar
             Annotated(value, meta)
         };
         let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
-        tags.user_id = user_tag(user.id.as_str(), user.id.meta());
+        tags.user_id = user_tag(user.id.nonempty_value().map(AsRef::as_ref), user.id.meta());
         tags.user_ip = user_tag(user_ip, user.ip_address.meta());
-        tags.user_username = user_tag(user.username.as_str(), user.username.meta());
-        tags.user_email = user_tag(user.email.as_str(), user.email.meta());
+        tags.user_username = user_tag(
+            user.username.nonempty_value().map(AsRef::as_ref),
+            user.username.meta(),
+        );
+        tags.user_email = user_tag(
+            user.email.nonempty_value().map(String::as_str),
+            user.email.meta(),
+        );
 
         if let Some(geo) = user.geo.value() {
             if let Some(city) = geo.city.value() {

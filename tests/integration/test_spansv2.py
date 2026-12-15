@@ -1405,6 +1405,12 @@ def sentry_users(mini_sentry, relay, config, user_attributes):
                     "username:jane",
                 ),
                 ({"user.ip_address": "127.0.0.1"}, "ip:127.0.0.1"),
+                ({"user.id": "", "user.name": "jane"}, "username:jane"),
+                ({"user.name": "", "user.ip_address": "127.0.0.1"}, "ip:127.0.0.1"),
+                ({"user.email": "", "user.ip_address": "127.0.0.1"}, "ip:127.0.0.1"),
+                ({"user.ip_address": ""}, None),
+                ({"sentry.user": ""}, None),
+                ({"sentry.user": "", "user.id": "alice"}, "id:alice"),
                 ({"user.ip_address": "{{auto}}"}, "ip:127.0.0.1"),
                 ({"user.id": "{{auto}}"}, "id:{{auto}}"),
                 ({}, None),
@@ -1413,7 +1419,7 @@ def sentry_users(mini_sentry, relay, config, user_attributes):
         (
             SCRUB_EMAIL,
             [
-                ({"sentry.user": "email:jane@example.com"}, None),
+                ({"sentry.user": "email:jane@example.com", "user.id": "alice"}, None),
                 ({"user.email": "jane@example.com"}, None),
                 (
                     {"user.email": "jane@example.com", "user.ip_address": "127.0.0.1"},

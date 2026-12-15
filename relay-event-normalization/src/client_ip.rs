@@ -41,7 +41,7 @@
 //! - Only a hash of the entire IP qualifies. Prefer the advanced hash even if legacy
 //!   rules later remove the IP. The ID must be empty and unmarked before and after
 //!   scrubbing. A usable email or username takes precedence, including a hash.
-//!   Masks and fixed replacements do not identify a user.
+//!   Empty strings, masks and fixed replacements do not identify a user.
 //! - Apply `user.id` rules to the fallback and mark `user.ip_address` as removed.
 //!   Discard connection IPs admitted only for hashing.
 //! - A fallback ID yields `id:<hash>` on transaction spans. A hashed standalone
