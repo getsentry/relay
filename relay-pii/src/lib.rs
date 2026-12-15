@@ -22,6 +22,7 @@ mod redactions;
 mod regex;
 mod regexes;
 mod selector;
+mod user;
 mod utils;
 
 pub mod eap;
