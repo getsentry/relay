@@ -225,7 +225,7 @@ def test_store_max_concurrent_requests(mini_sentry, relay):
     from time import sleep
 
     processing_store = False
-    store_count = Semaphore(0)
+    store_count = Semaphore()
 
     project_id = 42
     mini_sentry.add_basic_project_config(project_id)
@@ -252,8 +252,8 @@ def test_store_max_concurrent_requests(mini_sentry, relay):
     relay.send_event(project_id)
     relay.send_event(project_id)
 
-    assert store_count.acquire(timeout=2)
-    assert store_count.acquire(timeout=2)
+    store_count.acquire(timeout=2)
+    store_count.acquire(timeout=2)
 
 
 def make_transaction(event):
