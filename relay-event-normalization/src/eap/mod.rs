@@ -972,6 +972,7 @@ mod tests {
     use relay_sampling::DynamicSamplingContext;
 
     use super::*;
+    use crate::CityLookup;
 
     fn mock_dsc(transaction: Option<&str>) -> DynamicSamplingContext {
         DynamicSamplingContext {
@@ -1483,6 +1484,25 @@ mod tests {
           }
         }
         "#);
+    }
+
+    #[test]
+    fn test_normalize_user_geo_with_scrubbed_email() {
+        let mut attrs = Annotated::from_json(
+            r#"{
+                "client.address": {"type": "string", "value": "89.160.20.112"},
+                "user.email": {"type": "string", "value": "[email]"},
+                "_meta": {"user.email": {"value": {"": {"rem": [["@email", "s", 0, 7]]}}}}
+            }"#,
+        )
+        .unwrap();
+        let city_lookup =
+            CityLookup::open("../tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+
+        normalize_user_geo(&mut attrs, |ip| city_lookup.lookup(ip));
+
+        let city = attrs.value().unwrap().get_value(USER__GEO__CITY).unwrap();
+        assert_eq!(city.as_str(), Some("Linköping"));
     }
 
     #[test]
