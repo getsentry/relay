@@ -534,13 +534,13 @@ impl<T: Counted> Managed<T> {
     /// Gives mutable access to the contained value to modify it.
     ///
     /// The modifying function gets access to a [`RecordKeeper`], to emit outcomes for partial
-    /// discards.
+    /// discards. On success, returns the result of the modifying function.
     ///
     /// If the modifying function returns an error, the entire (original) [`Self`] is rejected,
     /// no partial outcomes are emitted.
-    pub fn try_modify<F, E>(&mut self, f: F) -> Result<(), Rejected<E::Error>>
+    pub fn try_modify<F, E, R>(&mut self, f: F) -> Result<R, Rejected<E::Error>>
     where
-        F: FnOnce(&mut T, &mut RecordKeeper) -> Result<(), E>,
+        F: FnOnce(&mut T, &mut RecordKeeper) -> Result<R, E>,
         E: OutcomeError,
     {
         debug_assert!(!self.is_done());
@@ -549,9 +549,9 @@ impl<T: Counted> Managed<T> {
         let mut records = RecordKeeper::new(&self.meta, quantities);
 
         match f(&mut self.value, &mut records) {
-            Ok(()) => {
+            Ok(result) => {
                 records.success(self.value.quantities());
-                Ok(())
+                Ok(result)
             }
             Err(err) => {
                 let err = records.failure(err);
