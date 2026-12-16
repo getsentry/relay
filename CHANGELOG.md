@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Features**:
+
+- Look up the client ASN number and organization for errors, spans, and replay events before IP scrubbing when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6760](https://github.com/getsentry/relay/pull/6760))
+
 **Bug Fixes**:
 
 - Apply request IP scrubbing before inferring the user IP for filtering, user IDs, and span tags. City lookup can still use the original address. ([#6837](https://github.com/getsentry/relay/pull/6837))

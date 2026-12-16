@@ -1,4 +1,4 @@
-use relay_event_normalization::{CityLookup, PendingEventNormalization};
+use relay_event_normalization::{AsnLookup, CityLookup, PendingEventNormalization};
 use relay_event_schema::protocol::EventId;
 use relay_quotas::DataCategory;
 
@@ -164,6 +164,7 @@ pub fn finalize(
 pub fn normalize(
     error: &mut Managed<ExpandedError>,
     city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) -> Result<PendingEventNormalization, Rejected<Error>> {
     let scoping = error.scoping();
@@ -176,6 +177,7 @@ pub fn normalize(
             scoping.project_id,
             ctx,
             city_lookup,
+            asn_lookup,
         )?;
 
         error.fully_normalized = fully_normalized;
