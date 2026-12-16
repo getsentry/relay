@@ -7,7 +7,7 @@ use relay_event_schema::protocol::{Contexts, Replay};
 use relay_pii::ProjectPiiProcessor;
 use relay_protocol::Annotated;
 
-use crate::client_ip::{ClientIpConfig, enrich_asn_tags, process_user_ip_and_geo};
+use crate::client_ip::{ClientIpConfig, enrich_asn_tags, enrich_user_geo, process_user_ip};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
 use crate::{AsnLookup, CityLookup, trimming};
@@ -106,21 +106,21 @@ pub fn normalize_with_pii(
 ) -> ProcessingResult {
     processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
-        let resolved = process_user_ip_and_geo(
+        let resolved = process_user_ip(
             &mut replay_value.request,
             &mut replay_value.user,
             ClientIpConfig {
                 platform: replay_value.platform.as_str(),
                 sdk: replay_value.sdk.value(),
                 client_ip,
-                city_lookup,
                 infer_ip_address: true,
                 security_report: false,
             },
             rules,
         )?;
-        if let Some(db) = asn_lookup {
-            enrich_asn_tags(&mut replay_value.tags, resolved.enrichment_ip(), db);
+        if let Some(ip) = resolved.enrichment_ip() {
+            enrich_user_geo(&mut replay_value.user, ip, city_lookup);
+            enrich_asn_tags(&mut replay_value.tags, ip, asn_lookup);
         }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);
