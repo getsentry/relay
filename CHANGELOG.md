@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Bug Fixes**:
+
+- Respect upstream IP redactions when resolving the user address and looking up City information for events and replays. ([#6880](https://github.com/getsentry/relay/pull/6880))
+
 ## 26.12.0
 
 **Breaking Changes**:
