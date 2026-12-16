@@ -258,7 +258,8 @@ impl RateLimit {
 }
 
 /// A wrapper for RateLimits that can only be constructed by [`RateLimits::propagatable`], ensuring
-/// that we do not include any dimensioned rate limits in it.
+/// that we only include dimensioned rate limits if the client understands them _and_
+/// they were triggered by the client's request.
 #[derive(Debug)]
 pub struct PropagatableRateLimits(RateLimits);
 
@@ -568,18 +569,17 @@ impl RateLimits {
         })
     }
 
-    /// Returns only the set of rate limits that can be propagated upstream.  At this time,
-    /// we cannot propagate dimensioned limits, so these must be filtered out.
-    pub fn propagatable(&self) -> PropagatableRateLimits {
+    /// Returns only the set of rate limits that can be propagated upstream.
+    ///
+    /// Dimensioned rate limits are only propagated if the client supports them,
+    /// and if they were triggered by the client's current request.
+    pub fn propagatable(&self, request_dimensions: &DimensionMap) -> PropagatableRateLimits {
         let mut propagatable = RateLimits::new();
 
-        for (k, limits) in self.limits.iter() {
-            if k.dimension_hashes == DimensionMap::EMPTY_MAP_HASH {
+        for limits in self.limits.values() {
+            {
                 for limit in limits {
-                    // dimension_hashes is checked to see if this limit's dimensions _looks_ empty,
-                    // but we still should be paranoid about collisions, so one last check to be
-                    // sure.
-                    if limit.dimensions.is_empty() {
+                    if request_dimensions.is_superset_of(&limit.dimensions) {
                         propagatable.add(limit.clone());
                     }
                 }
@@ -2154,7 +2154,11 @@ mod tests {
 
     #[test]
     fn test_propagatable_is_empty_without_plain_limits() {
-        assert!(RateLimits::new().propagatable().is_empty());
+        assert!(
+            RateLimits::new()
+                .propagatable(DimensionMap::empty())
+                .is_empty()
+        );
 
         let mut limits = RateLimits::new();
         limits.add(limit_for(
@@ -2162,7 +2166,7 @@ mod tests {
             &check_in("prod", "cron1"),
         ));
 
-        let propagatable = limits.propagatable();
+        let propagatable = limits.propagatable(DimensionMap::empty());
         assert!(propagatable.is_empty());
         assert!(!propagatable.is_limited());
         assert!(propagatable.longest().is_none());

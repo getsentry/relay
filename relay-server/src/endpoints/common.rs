@@ -10,7 +10,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use relay_config::{ConfigSnapshot, RelayMode};
 use relay_event_schema::protocol::{EventId, EventType};
-use relay_quotas::{DataCategory, PropagatableRateLimits, RateLimits};
+use relay_quotas::{DataCategory, DimensionMap, PropagatableRateLimits, RateLimits};
 use relay_statsd::metric;
 use relay_system::Addr;
 use serde::Deserialize;
@@ -503,6 +503,11 @@ pub struct HandledEnvelope {
     ///
     /// See also: [`BadStoreRequest::RateLimited`].
     pub rate_limits: RateLimits,
+    /// Properties of the incoming request that are relevant for rate limiting.
+    ///
+    /// This is used to report dimensioned rate limits back to the client only if they are relevant
+    /// for the current request.
+    pub request_dimensions: Option<DimensionMap>,
 }
 
 impl HandledEnvelope {
@@ -511,7 +516,7 @@ impl HandledEnvelope {
     pub fn check_rate_limits(self) -> Result<Option<EventId>, BadStoreRequest> {
         // Only consider rate-limit verdicts that can even be propagated upstream--dimensioned
         // ones cannot (yet) be done so, so silently swallow them.
-        let propagatable = self.rate_limits.propagatable();
+        let propagatable = self.rate_limits.propagatable(self.request_dimensions);
         if propagatable.is_limited() {
             return Err(BadStoreRequest::RateLimited(propagatable));
         }

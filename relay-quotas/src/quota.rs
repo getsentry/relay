@@ -152,6 +152,30 @@ pub struct DimensionMap {
     hash: u64,
 }
 
+impl DimensionMap {
+    const EMPTY: Arc<BTreeMap<Dimension, DimensionMapValue>> = Arc::new(BTreeMap::new());
+
+    pub fn empty() -> Self {
+        Self {
+            dimensions: Self::EMPTY,
+            hash: empty,
+        }
+    }
+
+    /// Returns `true` if all keys of `other` are present in the current map, and their values match.
+    pub fn is_superset_of(&self, other: &Self) -> bool {
+        for (other_key, other_value) in other.dimensions.iter() {
+            let Some(value) = self.dimensions.get(other_key) else {
+                return false;
+            };
+            if value != other_value {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// The value stored in the DimensionMap.
 #[derive(Default, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(serde::Serialize))]
