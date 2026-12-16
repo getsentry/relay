@@ -488,7 +488,7 @@ impl Meta {
     }
 
     fn upsert(&mut self) -> &mut MetaInner {
-        Arc::make_mut(self.0.get_or_insert_with(Arc::default))
+        Arc::make_mut(self.0.get_or_insert_default())
     }
 
     /// The original length of this field, if applicable.
