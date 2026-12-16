@@ -328,18 +328,17 @@ wheels = [
 
 [[package]]
 name = "devservices"
-version = "1.5.5"
+version = "1.6.0"
 source = { registry = "https://sfw.security.sentry.io/pypi/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "sentry-devenv" },
     { name = "sentry-sdk" },
     { name = "supervisor" },
 ]
-sdist = { url = "https://sfw.security.sentry.io/pypi/packages/ab/86/107895dc3be3b716254a12d00bbcb8613830e12ec1b94c1199d0f6fe66ed/devservices-1.5.5.tar.gz", hash = "sha256:810b0064380dd19639e11b5049041bc70f9d59535e13aaebb9b7943073d3b1e0", size = 98692, upload-time = "2026-10-29T17:21:36.941Z" }
+sdist = { url = "https://sfw.security.sentry.io/pypi/packages/d1/04/e1e149f2186835a374fc30f775078b545a96f48cd809304bd8a26633b68a/devservices-1.6.0.tar.gz", hash = "sha256:ac006e99a39aee074401c51ea35dd8c3535f620414f2de8c644db685ff44fd29", size = 113294, upload-time = "2026-12-16T14:09:29.238Z" }
 wheels = [
-    { url = "https://sfw.security.sentry.io/pypi/packages/fd/fd/3eec1abd642d5241cdfdb3e11b0d4008c0dba42141c6abf2d8f567607d46/devservices-1.5.5-py3-none-any.whl", hash = "sha256:7b88327c7e55340c89c65530c069c95e3a813d15f7350afa0041fc7256b316fb", size = 127038, upload-time = "2026-10-29T17:21:35.668Z" },
+    { url = "https://sfw.security.sentry.io/pypi/packages/17/b9/0d7ef9ad36e4c917593de00fb0d3e8e84cc33bf114db9602cb69970e2f6e/devservices-1.6.0-py3-none-any.whl", hash = "sha256:fce64373cd00c859f42ff2a6b253dc0003972eb684432412ecf8aa3a90ef6852", size = 143221, upload-time = "2026-12-16T14:09:28.187Z" },
 ]
 
 [[package]]
@@ -1018,7 +1017,7 @@ dev = [
     { name = "blinker" },
     { name = "click" },
     { name = "confluent-kafka" },
-    { name = "devservices" },
+    { name = "devservices", specifier = ">=1.6.0" },
     { name = "flake8" },
     { name = "flask" },
     { name = "milksnake" },
@@ -1062,19 +1061,6 @@ dependencies = [
 sdist = { url = "https://sfw.security.sentry.io/pypi/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
     { url = "https://sfw.security.sentry.io/pypi/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl", hash = "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0", size = 73075, upload-time = "2026-05-14T19:25:26.443Z" },
-]
-
-[[package]]
-name = "sentry-devenv"
-version = "1.40.0"
-source = { registry = "https://sfw.security.sentry.io/pypi/simple" }
-dependencies = [
-    { name = "sentry-sdk" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://sfw.security.sentry.io/pypi/packages/41/37/bf2905d60a2f7b47b959a4de29660275d6fb9904c4837cc2e8cd52891d7b/sentry_devenv-1.40.0.tar.gz", hash = "sha256:a450248c333b1e8a8665c98cb0266b9aff7b3710c6cbd9a5dcda7eac91b94ad0", size = 82321, upload-time = "2026-11-10T21:19:15.721Z" }
-wheels = [
-    { url = "https://sfw.security.sentry.io/pypi/packages/17/b2/518a0876e9c344350e3b96a4c290a8ee37001753dba237ef3dd2857a0d71/sentry_devenv-1.40.0-py3-none-any.whl", hash = "sha256:abca5b8aa7afba0fc4aebbe33aba16bffd708074edf58f48b8c07071f75a9b55", size = 106187, upload-time = "2026-11-10T21:19:14.457Z" },
 ]
 
 [[package]]
