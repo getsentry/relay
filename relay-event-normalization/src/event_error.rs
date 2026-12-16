@@ -1,5 +1,7 @@
-use relay_event_schema::processor::{ProcessValue, ProcessingResult, ProcessingState, Processor};
-use relay_event_schema::protocol::{Event, EventProcessingError};
+use relay_event_schema::processor::{
+    EnumSet, ProcessFields, ProcessValue, ProcessingResult, ProcessingState, Processor,
+};
+use relay_event_schema::protocol::{Event, EventField, EventProcessingError};
 use relay_protocol::{Annotated, Meta};
 
 pub struct EmitEventErrors {
@@ -9,6 +11,23 @@ pub struct EmitEventErrors {
 impl EmitEventErrors {
     pub fn new() -> Self {
         EmitEventErrors { errors: Vec::new() }
+    }
+
+    /// Append errors from the selected fields without revisiting earlier fields.
+    pub fn process_event_fields(
+        &mut self,
+        event: &mut Event,
+        state: &ProcessingState<'_>,
+        fields: EnumSet<EventField>,
+    ) -> ProcessingResult {
+        event.process_fields(self, state, fields)?;
+        if !self.errors.is_empty() {
+            event
+                .errors
+                .get_or_insert_with(Vec::new)
+                .extend(self.errors.drain(..).map(Annotated::from));
+        }
+        Ok(())
     }
 }
 
@@ -23,7 +42,9 @@ impl Processor for EmitEventErrors {
             return Ok(());
         }
 
-        // Only append the original value to the first error if there are multiple.
+        // Only the first error gets the original value. Later PII rules on the source
+        // field scrub its _meta, leaving this diagnostic copy unchanged (PR #6856).
+        // PR #619 exempted additional error properties from default scrubbing.
         let mut original_value = meta.original_value().cloned();
 
         for error in meta.iter_errors() {
@@ -47,16 +68,7 @@ impl Processor for EmitEventErrors {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        event.process_child_values(self, state)?;
-
-        if !self.errors.is_empty() {
-            event
-                .errors
-                .get_or_insert_with(Vec::new)
-                .extend(self.errors.drain(..).map(Annotated::from));
-        }
-
-        Ok(())
+        self.process_event_fields(event, state, EnumSet::all())
     }
 }
 

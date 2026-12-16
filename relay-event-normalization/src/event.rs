@@ -19,12 +19,14 @@ use relay_conventions::measurements::{
     APP_START_COLD, APP_START_WARM, FRAMES_FROZEN, FRAMES_FROZEN_RATE, FRAMES_SLOW,
     FRAMES_SLOW_RATE, FRAMES_TOTAL, STALL_PERCENTAGE,
 };
-use relay_event_schema::processor::{self, ProcessingAction, ProcessingState, Processor};
+use relay_event_schema::processor::{
+    self, EnumSet, ProcessFields, ProcessingAction, ProcessingState, Processor,
+};
 use relay_event_schema::protocol::{
     AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
-    EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement, Measurements,
-    ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags,
-    Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
+    EventField, EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement,
+    Measurements, ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2,
+    Tags, Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
@@ -226,44 +228,53 @@ impl Default for NormalizationConfig<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FinalProcessing {
+    trim: bool,
+    remove_other: bool,
+    emit_errors: bool,
+}
+
+impl FinalProcessing {
+    fn apply(self, event: &mut Event, fields: EnumSet<EventField>) {
+        let state = ProcessingState::root();
+        if self.trim {
+            let _ = event.process_fields(&mut trimming::TrimmingProcessor::new(), state, fields);
+        }
+        if self.remove_other {
+            let _ = remove_other::RemoveOtherProcessor.process_event_fields(event, state, fields);
+        }
+        if self.emit_errors {
+            let _ = event_error::EmitEventErrors::new().process_event_fields(event, state, fields);
+        }
+    }
+}
+
 /// Normalizes an event.
 ///
 /// Normalization consists of applying a series of transformations on the event
 /// payload based on the given configuration.
 pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfig) {
+    let final_processing = FinalProcessing {
+        trim: config.enable_trimming,
+        remove_other: config.remove_other,
+        emit_errors: config.emit_event_errors,
+    };
     let Annotated(Some(event), meta) = event else {
         return;
     };
 
-    let is_renormalize = config.is_renormalize;
-
     // Convert legacy data structures to current format
     let _ = legacy::LegacyProcessor.process_event(event, meta, ProcessingState::root());
 
-    if !is_renormalize {
+    if !config.is_renormalize {
         // Check for required and non-empty values
         let _ = schema::SchemaProcessor::new().process_event(event, meta, ProcessingState::root());
 
         normalize(event, meta, config);
     }
 
-    if config.enable_trimming {
-        // Trim large strings and databags down
-        let _ =
-            trimming::TrimmingProcessor::new().process_event(event, meta, ProcessingState::root());
-    }
-
-    if config.remove_other {
-        // Remove unknown attributes at every level
-        let _ =
-            remove_other::RemoveOtherProcessor.process_event(event, meta, ProcessingState::root());
-    }
-
-    if config.emit_event_errors {
-        // Add event errors for top-level keys
-        let _ =
-            event_error::EmitEventErrors::new().process_event(event, meta, ProcessingState::root());
-    }
+    final_processing.apply(event, EnumSet::all());
 }
 
 /// Normalizes the given event based on the given config.
@@ -6143,6 +6154,39 @@ mod tests {
             ),
         }
         "###);
+    }
+
+    #[test]
+    fn test_deferred_span_errors() {
+        let json = r#"{
+            "type": "transaction", "transaction": "checkout", "unknown": true,
+            "start_timestamp": 1, "timestamp": 2,
+            "contexts": {"trace": {
+                "trace_id": "4c79f60c11214eb38604f4ae0781bfb2", "span_id": "aaaaaaaaaaaaaaaa"
+            }},
+            "spans": [{
+                "trace_id": "4c79f60c11214eb38604f4ae0781bfb2", "span_id": "bbbbbbbbbbbbbbbb",
+                "parent_span_id": "aaaaaaaaaaaaaaaa", "start_timestamp": 1, "timestamp": 2,
+                "op": "db", "status": 23
+            }]
+        }"#;
+        let mut event = Annotated::<Event>::from_json(json).unwrap();
+        let processing = FinalProcessing {
+            trim: true,
+            remove_other: true,
+            emit_errors: true,
+        };
+        processing.apply(event.value_mut().as_mut().unwrap(), !EventField::Spans);
+        assert_eq!(get_value!(event.errors).unwrap().len(), 1);
+        assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
+
+        processing.apply(
+            event.value_mut().as_mut().unwrap(),
+            EventField::Spans.into(),
+        );
+        assert_eq!(get_value!(event.errors).unwrap().len(), 2);
+        assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
+        assert_eq!(get_value!(event.errors[1].name).unwrap(), "spans.0.status");
     }
 
     #[test]
