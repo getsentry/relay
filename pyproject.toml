@@ -20,7 +20,7 @@ dev = [
     "blinker",
     "click",
     "confluent-kafka",
-    "devservices>=1.6.0",
+    "devservices>=1.6.1",
     "flake8",
     "flask",
     "msgpack",
