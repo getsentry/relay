@@ -11,7 +11,7 @@ use relay_base_schema::events::EventType;
 use relay_base_schema::project::ProjectId;
 use relay_config::ConfigSnapshot;
 use relay_config::NormalizationLevel;
-use relay_event_normalization::CityLookup;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_normalization::{
     ClockDriftProcessor, normalize_event as normalize_event_inner, validate_event,
 };
@@ -192,6 +192,7 @@ pub fn normalize(
     project_id: ProjectId,
     ctx: Context,
     city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) -> Result<EventFullyNormalized, ProcessingError> {
     if event.value().is_empty() {
         // NOTE(iker): only processing relays create events from
@@ -284,7 +285,7 @@ pub fn normalize(
             emit_event_errors: full_normalization,
             span_description_rules: project_info.config.span_description_rules.as_ref(),
             city_lookup,
-            asn_lookup: None,
+            asn_lookup: ctx.asn_lookup(asn_lookup),
             ai_model_metadata,
             enable_trimming: true,
             measurements: Some(CombinedMeasurementsConfig::new(
