@@ -1,6 +1,6 @@
 use crate::envelope::ReplayVideoItem;
 use relay_dynamic_config::Feature;
-use relay_event_normalization::{GeoIpLookup, RawUserAgentInfo, eap, replay};
+use relay_event_normalization::{CityLookup, RawUserAgentInfo, eap, replay};
 use relay_event_schema::processor::{self, ProcessingState};
 use relay_event_schema::protocol::Replay;
 use relay_pii::PiiProcessor;
@@ -101,7 +101,7 @@ pub fn expand(
 /// Normalizes a replay event.
 pub fn normalize(
     replay: &mut Managed<ExpandedReplay>,
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let meta = replay.headers.meta();
@@ -115,7 +115,7 @@ pub fn normalize(
     replay.try_modify(|replay, _| -> Result<(), Error> {
         if let Some(event) = replay.payload.event_mut() {
             eap::time::normalize(event, time_config)?;
-            replay::normalize(event, client_addr, &user_agent.as_deref(), geoip_lookup);
+            replay::normalize(event, client_addr, &user_agent.as_deref(), city_lookup);
         }
         Ok(())
     })
