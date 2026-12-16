@@ -198,17 +198,19 @@ impl processing::Processor for ReplaysProcessor {
         let mut replay = process::expand(replays)?;
 
         validate::validate(&replay).reject(&replay)?;
+        let rules = processing::utils::event::project_pii(ctx.project_info);
         process::normalize(
             &mut replay,
             self.city_lookup.as_ref(),
             self.asn_lookup.as_ref(),
+            rules,
             ctx,
         )?;
         filter::filter(&replay, ctx).reject(&replay)?;
 
         let mut replay = self.limiter.enforce_quotas(replay, ctx).await?;
 
-        process::scrub(&mut replay, ctx)?;
+        process::scrub(&mut replay, rules, ctx)?;
 
         Ok(Output::just(ReplaysOutput(replay)))
     }

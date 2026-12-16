@@ -201,7 +201,8 @@ pub fn after_filtering(
     Ok(())
 }
 
-fn project_pii(info: &ProjectInfo) -> ProjectPiiProcessor<'_> {
+/// Builds the processor shared by events and replay metadata.
+pub fn project_pii(info: &ProjectInfo) -> ProjectPiiProcessor<'_> {
     ProjectPiiProcessor::new(
         info.config.pii_config.as_ref(),
         info.config.datascrubbing_settings.pii_config().as_ref(),

@@ -9,8 +9,8 @@ use relay_event_schema::processor::{
     ProcessingResult, ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, EventField, NativeImagePath, PairList, Request, RequestField, ResponseContext,
-    Span, User,
+    AsPair, Event, EventField, NativeImagePath, PairList, Replay, ReplayField, Request,
+    RequestField, ResponseContext, Span, User,
 };
 use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
@@ -85,6 +85,21 @@ impl<'a> ProjectPiiProcessor<'a> {
             event,
             ProcessingState::root(),
             !(EventField::User | EventField::Request),
+        )
+    }
+
+    /// Scrub the accepted replay after filtering. The environment was scrubbed before IP backfill.
+    pub fn scrub_replay(self, replay: &mut Annotated<Replay>) -> ProcessingResult {
+        if let Some(replay) = replay.value_mut() {
+            if let Some(user) = replay.user.value_mut() {
+                self.scrub_event_user(user)?;
+            }
+            self.scrub_request(&mut replay.request, !RequestField::Env)?;
+        }
+        self.scrub_fields(
+            replay,
+            ProcessingState::root(),
+            !(ReplayField::User | ReplayField::Request),
         )
     }
 
