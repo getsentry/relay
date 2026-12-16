@@ -9,8 +9,8 @@ use relay_event_schema::processor::{
     ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, Span,
-    User, user_identifier,
+    AsPair, Attribute, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext,
+    Span, User, user_identifier,
 };
 use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
@@ -65,6 +65,25 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
+    }
+
+    /// Legacy rules address an attribute by its key, skipping the intermediate value field.
+    pub fn process_attribute_value(
+        &mut self,
+        key: &str,
+        attribute: &mut Attribute,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        let attrs = FieldAttrs::new()
+            .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
+        let value = &mut attribute.value.value;
+        let entered = state.enter_borrowed(
+            key,
+            Some(Cow::Borrowed(&attrs)),
+            ValueType::for_field(value),
+        );
+        process_value(value, self, &entered)?;
+        self.process_other(&mut attribute.other, state)
     }
 
     fn apply_all_rules(
@@ -250,19 +269,7 @@ impl Processor for PiiProcessor<'_> {
                         continue;
                     };
 
-                    // We need some manual state management here because we're bypassing all the
-                    // intermediate structures and pointing at the value directly. This essentially
-                    // mimics the attributes and value type that the metastructure derivation would
-                    // produce for the attribute vaue.
-                    let attrs = FieldAttrs::new()
-                        .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
-                    let inner_value = &mut attribute.value.value;
-                    let inner_value_type = ValueType::for_field(inner_value);
-                    let entered =
-                        state.enter_borrowed(key, Some(Cow::Borrowed(&attrs)), inner_value_type);
-
-                    processor::process_value(inner_value, self, &entered)?;
-                    self.process_other(&mut attribute.other, state)?;
+                    self.process_attribute_value(key, attribute, state)?;
                 }
                 Ok(())
             }
