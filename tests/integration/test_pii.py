@@ -1,3 +1,6 @@
+import hmac
+from dataclasses import dataclass
+
 import pytest
 
 
@@ -215,3 +218,85 @@ def test_logentry_formatted_data_scrubbing_settings(
 
     if non_destructive.additional_checks:
         assert non_destructive.additional_checks(formatted_value)
+
+
+def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
+    @dataclass(kw_only=True)
+    class Case:
+        id: str
+        user: dict[str, str]
+        expected: dict[str, str]
+        rules: dict[str, list[str]]
+        legacy: dict
+
+    def hashed(value):
+        return hmac.digest(b"", value.encode(), "sha1").hex().upper()
+
+    ip = "1.0.0.1"
+    email = "alice@example.org"
+    hash_both = {"$user.ip_address": ["@ip:hash"], "$user.email": ["@anything:hash"]}
+    scrub_username = {
+        "scrubData": True,
+        "scrubDefaults": False,
+        "scrubIpAddresses": True,
+        "sensitiveFields": ["username"],
+    }
+
+    cases = [
+        # Neither replacement nor masking of an inferred IP should supply an ID.
+        Case(
+            id="replaced-inferred-ip",
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": ["@ip"]},
+            legacy={"scrubIpAddresses": False},
+        ),
+        Case(
+            id="replaced-inferred-ip-with-legacy-removal",
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": ["@ip"]},
+            legacy={"scrubIpAddresses": True},
+        ),
+        Case(
+            id="masked-inferred-ip",
+            user={"ip_address": "{{auto}}"},
+            expected={},
+            rules={"$user.ip_address": ["@ip:mask"]},
+            legacy={"scrubIpAddresses": False},
+        ),
+        # The hash survives legacy IP removal, even if the username is scrubbed last.
+        Case(
+            id="ip-hash-survives-legacy-removal",
+            user={"ip_address": ip},
+            expected={"id": hashed(ip)},
+            rules=hash_both,
+            legacy=scrub_username,
+        ),
+        Case(
+            id="ip-hash-after-username-filtering",
+            user={"ip_address": ip, "username": "original"},
+            expected={"id": hashed(ip), "username": "[Filtered]"},
+            rules=hash_both,
+            legacy=scrub_username,
+        ),
+        Case(
+            id="hashed-email-wins-over-ip-hash",
+            user={"ip_address": ip, "username": "original", "email": email},
+            expected={"email": hashed(email), "username": "[Filtered]"},
+            rules=hash_both,
+            legacy=scrub_username,
+        ),
+    ]
+
+    ingress = relay(mini_sentry)
+    for project_id, case in enumerate(cases, start=42):
+        config = mini_sentry.add_basic_project_config(project_id)["config"]
+        config["piiConfig"]["applications"] = case.rules
+        config["datascrubbingSettings"] = case.legacy
+
+        ingress.send_event(project_id, {"user": case.user})
+        user = mini_sentry.get_captured_envelope().get_event().get("user") or {}
+        # Scrubbed fields can be absent or serialized as null.
+        actual = {k: v for k, v in user.items() if v is not None}
+        assert actual == case.expected, case.id

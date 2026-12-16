@@ -515,6 +515,24 @@ impl Meta {
         self.remarks().iter()
     }
 
+    /// Whether one hash covers the entire value without other redactions.
+    pub fn is_fully_pseudonymized(&self, value: &str) -> bool {
+        let mut full_hash = false;
+        for remark in self.iter_remarks() {
+            match remark.ty {
+                RemarkType::Annotated => {}
+                RemarkType::Pseudonymized => {
+                    full_hash |= remark.range == Some((0, value.len()));
+                }
+                RemarkType::Removed
+                | RemarkType::Substituted
+                | RemarkType::Masked
+                | RemarkType::Encrypted => return false,
+            }
+        }
+        full_hash
+    }
+
     /// Clears all remarks
     pub fn clear_remarks(&mut self) {
         if let Some(ref mut inner) = self.0 {
@@ -634,5 +652,26 @@ impl PartialEq for Meta {
                 _ => false,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RemarkType::{Pseudonymized, Removed};
+    use super::{Meta, Remark};
+
+    #[test]
+    fn test_is_fully_pseudonymized_after_removal() {
+        let hash = "a".repeat(40);
+        let mut meta = Meta::default();
+        meta.add_remark(Remark::with_range(
+            Pseudonymized,
+            "@ip:hash",
+            (0, hash.len()),
+        ));
+        assert!(meta.is_fully_pseudonymized(&hash));
+
+        meta.add_remark(Remark::new(Removed, "@anything:remove"));
+        assert!(!meta.is_fully_pseudonymized(&hash));
     }
 }

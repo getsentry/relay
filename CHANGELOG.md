@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Bug Fixes**:
+
+- Use only a hash of the entire IP address as a fallback `user.id` and apply user ID scrubbing rules to it. ([#6866](https://github.com/getsentry/relay/pull/6866))
+
 ## 26.12.0
 
 **Breaking Changes**:
