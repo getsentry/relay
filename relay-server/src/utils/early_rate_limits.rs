@@ -267,6 +267,9 @@ fn filter(
     // We need to keep track of dimensioned enforcement as we iterate to retain items.
     let mut dimensioned_enforcement = DimensionedEnforcement::new(cached, quotas, scoping);
 
+    // TODO: check feature flag as well.
+    let return_dimensioned = envelope.supports_dimensioned_rate_limits();
+
     envelope.retain_items(|item| {
         let event = enforcement.event.as_mut();
         match item {
@@ -307,7 +310,8 @@ fn filter(
                 let rejection = enforcement.monitors.as_mut().or_else(|| {
                     let (rejection, limits) =
                         dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())?;
-                    if !item.data().rate_limited() {
+                    // only report if not already rate limited:
+                    if return_dimensioned && !item.data().rate_limited() {
                         client_rate_limits.merge(limits);
                     }
                     Some(rejection)
