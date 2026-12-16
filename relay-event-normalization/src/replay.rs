@@ -1,6 +1,6 @@
 //! Validation and normalization of [`Replay`] events.
 
-use std::net::IpAddr;
+use std::net::IpAddr as StdIpAddr;
 
 use relay_event_schema::processor::{self, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
@@ -78,7 +78,7 @@ pub fn validate(replay: &Replay) -> Result<(), ReplayError> {
 /// Adds default fields and normalizes all values in to their standard representation.
 pub fn normalize(
     replay: &mut Annotated<Replay>,
-    client_ip: Option<IpAddr>,
+    client_ip: Option<StdIpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
     city_lookup: Option<&CityLookup>,
 ) {

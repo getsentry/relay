@@ -6,7 +6,6 @@ use std::collections::hash_map::DefaultHasher;
 
 use std::hash::{Hash, Hasher};
 use std::mem;
-use std::net::IpAddr;
 use std::sync::OnceLock;
 
 use itertools::Itertools;
@@ -77,7 +76,7 @@ pub struct NormalizationConfig<'a> {
     ///
     /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
     /// `request` context, this IP address gets added to the `user` context.
-    pub client_ip: Option<IpAddr>,
+    pub client_ip: Option<std::net::IpAddr>,
 
     /// Specifies whether the client_ip should be used to determine the ip address of the user.
     pub infer_ip_address: bool,
@@ -2014,7 +2013,7 @@ mod tests {
             csp: Annotated::from(Csp::default()),
             ..Default::default()
         };
-        let ipaddr: IpAddr = "213.164.1.114".parse().unwrap();
+        let ipaddr = "213.164.1.114".parse().unwrap();
 
         let user_agent = RawUserAgentInfo {
             user_agent: Some(
