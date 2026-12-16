@@ -1,3 +1,5 @@
+import hmac
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 
 from requests import HTTPError
@@ -1342,111 +1344,161 @@ SCRUB_IP = {
 }
 
 
-def sentry_users(mini_sentry, relay, config, user_attributes):
-    project_id = 42
-    project_config = mini_sentry.add_full_project_config(project_id)
-    project_config["config"].update(config)
+def test_spansv2_sentry_user(mini_sentry, relay):
+    @dataclass(kw_only=True)
+    class Case:
+        name: str
+        attributes: dict[str, str]
+        expected: str | None
 
-    relay = relay(mini_sentry)
-    ts = datetime.now(timezone.utc)
+    ingress = relay(mini_sentry)
 
-    envelope = envelope_with_spans(
-        *(
-            {
-                "start_timestamp": ts.timestamp(),
-                "end_timestamp": ts.timestamp() + 0.5,
-                "trace_id": "5b8efff798038103d269b633813fc60c",
-                "span_id": f"{i:016x}",
-                "name": "Test span",
-                "status": "ok",
-                "is_segment": False,
-                "attributes": {
-                    key: {"value": value, "type": "string"}
-                    for key, value in attributes.items()
-                },
-            }
-            for i, attributes in enumerate(user_attributes, 1)
-        ),
-        trace_info={
-            "trace_id": "5b8efff798038103d269b633813fc60c",
-            "public_key": project_config["publicKeys"][0]["publicKey"],
-        },
-    )
+    def check_project(project_id, *, config, cases: list[Case]):
+        project = mini_sentry.add_full_project_config(project_id)
+        project["config"].update(config)
+        trace_id = uuid.uuid4().hex
+        ts = datetime.now(timezone.utc).timestamp()
 
-    relay.send_envelope(project_id, envelope)
-
-    envelope = mini_sentry.get_captured_envelope()
-    item_payload = json.loads(envelope.items[0].payload.bytes.decode())
-    # Match by span ID so results follow the input case order even if Relay reorders the batch.
-    spans = {span["span_id"]: span for span in item_payload["items"]}
-
-    return [
-        spans[f"{i:016x}"]["attributes"].get("sentry.user", {}).get("value")
-        for i in range(1, len(user_attributes) + 1)
-    ]
-
-
-@pytest.mark.parametrize(
-    "config,cases",
-    [
-        (
-            {},
-            [
-                (
-                    {
-                        "user.id": "abc123",
-                        "user.name": "jane",
-                        "user.ip_address": "127.0.0.1",
+        # Send one batch per project and match by span ID in case Relay reorders it.
+        by_id = {f"{i:016x}": case for i, case in enumerate(cases, 1)}
+        envelope = envelope_with_spans(
+            *(
+                {
+                    "start_timestamp": ts,
+                    "end_timestamp": ts + 0.5,
+                    "trace_id": trace_id,
+                    "span_id": span_id,
+                    "name": case.name,
+                    "status": "ok",
+                    "is_segment": False,
+                    "attributes": {
+                        key: {"value": value, "type": "string"}
+                        for key, value in case.attributes.items()
                     },
-                    "id:abc123",
-                ),
-                (
-                    {"user.name": "jane", "user.email": "jane@example.com"},
-                    "username:jane",
-                ),
-                ({"user.ip_address": "127.0.0.1"}, "ip:127.0.0.1"),
-                ({"user.ip_address": "{{auto}}"}, "ip:127.0.0.1"),
-                ({"user.id": "{{auto}}"}, "id:{{auto}}"),
-                ({}, None),
-            ],
-        ),
-        (
-            SCRUB_EMAIL,
-            [
-                ({"user.email": "jane@example.com"}, None),
-                (
-                    {"user.email": "jane@example.com", "user.ip_address": "127.0.0.1"},
-                    "ip:127.0.0.1",
-                ),
-            ],
-        ),
-        (
-            SCRUB_IP,
-            [
-                ({"user.ip_address": "127.0.0.1"}, None),
-                ({"user.ip_address": "{{auto}}"}, None),
-                ({"user.id": "abc123", "user.ip_address": "127.0.0.1"}, "id:abc123"),
-            ],
-        ),
-    ],
-    ids=["default", "scrubbed_email", "scrubbed_ip_address"],
-)
-def test_spansv2_sentry_user(mini_sentry, relay, config, cases):
-    user_attributes, expected = zip(*cases)
-    assert sentry_users(mini_sentry, relay, config, user_attributes) == list(expected)
+                }
+                for span_id, case in by_id.items()
+            ),
+            trace_info={
+                "trace_id": trace_id,
+                "public_key": project["publicKeys"][0]["publicKey"],
+            },
+        )
+        ingress.send_envelope(project_id, envelope)
+        received = mini_sentry.get_captured_envelope()
+        spans = json.loads(received.items[0].payload.bytes)["items"]
+        assert len(spans) == len(cases)
+        for span in spans:
+            case = by_id.pop(span["span_id"])
+            actual = span["attributes"].get("sentry.user", {}).get("value")
+            assert actual == case.expected, case.name
 
-
-def test_spansv2_sentry_user_hashed_email(mini_sentry, relay):
-    users = sentry_users(
-        mini_sentry,
-        relay,
-        HASH_EMAIL,
-        [{"user.email": "jane@example.com"}, {"user.email": "john@example.com"}],
+    ip = "127.0.0.1"
+    email = "jane@example.com"
+    check_project(
+        42,
+        config={},
+        cases=[
+            Case(
+                name="ID before name and IP",
+                attributes={
+                    "user.id": "abc123",
+                    "user.name": "jane",
+                    "user.ip_address": ip,
+                },
+                expected="id:abc123",
+            ),
+            Case(
+                name="name before email",
+                attributes={"user.name": "jane", "user.email": email},
+                expected="username:jane",
+            ),
+            Case(
+                name="IP only", attributes={"user.ip_address": ip}, expected=f"ip:{ip}"
+            ),
+            Case(
+                name="empty ID falls back to name",
+                attributes={"user.id": "", "user.name": "jane"},
+                expected="username:jane",
+            ),
+            Case(
+                name="empty name falls back to IP",
+                attributes={"user.name": "", "user.ip_address": ip},
+                expected=f"ip:{ip}",
+            ),
+            Case(
+                name="empty email falls back to IP",
+                attributes={"user.email": "", "user.ip_address": ip},
+                expected=f"ip:{ip}",
+            ),
+            Case(name="empty IP", attributes={"user.ip_address": ""}, expected=None),
+            Case(
+                name="infer IP from connection",
+                attributes={"user.ip_address": "{{auto}}"},
+                expected=f"ip:{ip}",
+            ),
+            Case(
+                name="auto is literal in an ID",
+                attributes={"user.id": "{{auto}}"},
+                expected="id:{{auto}}",
+            ),
+            Case(name="no identifiers", attributes={}, expected=None),
+        ],
+    )
+    check_project(
+        43,
+        config=SCRUB_EMAIL,
+        cases=[
+            Case(
+                name="replaced email", attributes={"user.email": email}, expected=None
+            ),
+            Case(
+                name="replaced email falls back to IP",
+                attributes={"user.email": email, "user.ip_address": ip},
+                expected=f"ip:{ip}",
+            ),
+        ],
+    )
+    check_project(
+        44,
+        config=SCRUB_IP,
+        cases=[
+            Case(
+                name="scrub explicit IP",
+                attributes={"user.ip_address": ip},
+                expected=None,
+            ),
+            Case(
+                name="scrub inferred IP",
+                attributes={"user.ip_address": "{{auto}}"},
+                expected=None,
+            ),
+            Case(
+                name="retain ID when IP is scrubbed",
+                attributes={"user.id": "abc123", "user.ip_address": ip},
+                expected="id:abc123",
+            ),
+        ],
     )
 
-    assert all(user.startswith("email:") for user in users)
-    assert not any("@example.com" in user for user in users)
-    assert users[0] != users[1]
+    def hashed_email(value):
+        return "email:" + hmac.digest(b"", value.encode(), "sha1").hex().upper()
+
+    check_project(
+        45,
+        config=HASH_EMAIL,
+        cases=[
+            Case(
+                name="hashed email",
+                attributes={"user.email": email},
+                expected=hashed_email(email),
+            ),
+            Case(
+                name="different email has a different hash",
+                attributes={"user.email": "john@example.com"},
+                expected=hashed_email("john@example.com"),
+            ),
+        ],
+    )
 
 
 def test_spansv2_attribute_normalization(

@@ -4,6 +4,7 @@
 
 **Bug Fixes**:
 
+- Skip empty, masked or replaced identifiers when deriving span users. Keep hashes and trimmed identifiers that retain a prefix. ([#6867](https://github.com/getsentry/relay/pull/6867))
 - Use only a hash of the entire IP address as a fallback `user.id` and apply user ID scrubbing rules to it. ([#6866](https://github.com/getsentry/relay/pull/6866))
 
 ## 26.12.0
