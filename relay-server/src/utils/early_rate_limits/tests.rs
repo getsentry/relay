@@ -1677,15 +1677,18 @@ fn kept_slugs(envelope: &Envelope) -> Vec<Option<String>> {
 #[test]
 fn test_dimensioned_limit_drops_only_matching_check_ins() {
     let mut cached = RateLimits::new();
-    cached.add(slug_limit("cron1", "slug_quota"));
+    let triggered = slug_limit("cron1", "slug_quota");
+    cached.add(triggered.clone());
+    cached.add(slug_limit("cron3", "slug_quota"));
 
     let envelope = check_in_envelope([
         check_in_item(Some(("prod", "cron1"))),
         check_in_item(Some(("prod", "cron2"))),
     ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
 
     assert_eq!(kept_slugs(&envelope), vec![Some("cron2".to_owned())]);
+    assert_eq!(client_limits.iter().collect::<Vec<_>>(), [&triggered]);
     assert_eq!(
         outcomes,
         BTreeMap::from([((Some("slug_quota".to_owned()), DataCategory::Monitor), 1)])
@@ -1698,9 +1701,22 @@ fn test_dimensioned_limit_keeps_check_in_without_dimensions() {
     cached.add(slug_limit("cron1", "slug_quota"));
 
     let envelope = check_in_envelope([check_in_item(None)]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
 
     assert_eq!(envelope.len(), 1);
+    assert!(client_limits.is_empty());
+    assert!(outcomes.is_empty());
+}
+
+#[test]
+fn test_already_rate_limited_check_in_does_not_trigger_dimensioned_limit() {
+    let mut cached = RateLimits::new();
+    cached.add(slug_limit("cron1", "slug_quota"));
+    let mut item = check_in_item(Some(("prod", "cron1")));
+    item.data_mut().set_rate_limited(true);
+
+    let (_, client_limits, outcomes) = enforce_dimensioned(cached, &[], check_in_envelope([item]));
+    assert!(client_limits.is_empty());
     assert!(outcomes.is_empty());
 }
 
@@ -1713,11 +1729,24 @@ fn test_zero_dimensioned_quota_drops_check_ins_with_dimensions() {
         check_in_item(Some(("dev", "cron2"))),
         check_in_item(None),
     ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(RateLimits::new(), &quotas, envelope);
+    let (envelope, client_limits, outcomes) =
+        enforce_dimensioned(RateLimits::new(), &quotas, envelope);
 
     // A grouped zero quota rejects every check-in that carries the grouped dimension, but cannot
     // match check-ins without dimensions.
     assert_eq!(kept_slugs(&envelope), vec![None]);
+    let mut dimensions: Vec<_> = client_limits
+        .iter()
+        .map(|limit| limit.dimensions.to_raw())
+        .collect();
+    dimensions.sort();
+    assert_eq!(
+        dimensions,
+        [
+            BTreeMap::from([(Dimension::CheckInSlug, "cron1".to_owned())]),
+            BTreeMap::from([(Dimension::CheckInSlug, "cron2".to_owned())]),
+        ]
+    );
     assert_eq!(
         outcomes,
         BTreeMap::from([((Some("zero_quota".to_owned()), DataCategory::Monitor), 2)])
@@ -1737,9 +1766,10 @@ fn test_dimensioned_limits_aggregate_outcomes_per_reason() {
         check_in_item(Some(("prod", "cron1"))),
         check_in_item(Some(("prod", "cron3"))),
     ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
 
     assert_eq!(kept_slugs(&envelope), vec![Some("cron3".to_owned())]);
+    assert_eq!(client_limits.iter().count(), 2);
     assert_eq!(
         outcomes,
         BTreeMap::from([
@@ -1775,7 +1805,7 @@ fn test_expired_dimensioned_limit_is_not_applied() {
 }
 
 #[test]
-fn test_dimensioned_rejection_not_advertised_to_client() {
+fn test_dimensioned_rejection_is_returned_but_not_advertised_to_client() {
     let mut cached = RateLimits::new();
     cached.add(slug_limit("cron1", "slug_quota"));
 
@@ -1785,18 +1815,21 @@ fn test_dimensioned_rejection_not_advertised_to_client() {
     assert!(envelope.is_empty());
     assert_eq!(outcomes.len(), 1);
     // Advertising a dimensioned limit would make clients back off for every monitor.
-    assert!(client_limits.is_ok());
+    assert!(client_limits.is_limited_with_dimensions());
+    assert!(client_limits.propagatable().is_empty());
 }
 
 #[test]
 fn test_plain_limit_still_applies_to_check_ins_with_dimensions() {
-    let cached = cached_limits(&[DataCategory::Monitor]);
+    let mut cached = cached_limits(&[DataCategory::Monitor]);
+    cached.add(slug_limit("cron1", "slug_quota"));
 
     let envelope = check_in_envelope([check_in_item(Some(("prod", "cron1")))]);
     let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
 
     assert!(envelope.is_empty());
     assert!(client_limits.is_limited());
+    assert!(!client_limits.is_limited_with_dimensions());
     assert_eq!(
         outcomes,
         BTreeMap::from([((None, DataCategory::Monitor), 1)])

@@ -10,7 +10,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use relay_config::{ConfigSnapshot, RelayMode};
 use relay_event_schema::protocol::{EventId, EventType};
-use relay_quotas::{DataCategory, DimensionMap, PropagatableRateLimits, RateLimits};
+use relay_quotas::{DataCategory, PropagatableRateLimits, RateLimits};
 use relay_statsd::metric;
 use relay_system::Addr;
 use serde::Deserialize;
@@ -456,7 +456,6 @@ pub async fn handle_managed_envelope(
         return Ok(HandledEnvelope {
             event_id,
             rate_limits: Default::default(),
-            request_dimensions: None,
         });
     }
 
@@ -472,7 +471,6 @@ pub async fn handle_managed_envelope(
         return Ok(HandledEnvelope {
             event_id,
             rate_limits,
-            request_dimensions: None,
         });
     }
 
@@ -490,7 +488,6 @@ pub async fn handle_managed_envelope(
         // Even if some envelope items have been queued, there might be active rate limits on
         // other items. Communicate these rate limits to the downstream (Relay or SDK).
         rate_limits,
-        request_dimensions: None,
     })
 }
 
@@ -500,25 +497,16 @@ pub async fn handle_managed_envelope(
 pub struct HandledEnvelope {
     /// The event id of the envelope.
     pub event_id: Option<EventId>,
-    /// All active, but not necessarily enforced, rate limits.
-    ///
-    /// These rate limits should always be communicated to the client on envelope endpoints.
+    /// Rate limits relevant to this envelope, including any dimensioned limits it triggered.
     ///
     /// See also: [`BadStoreRequest::RateLimited`].
     pub rate_limits: RateLimits,
-    /// Properties of the incoming request that are relevant for rate limiting.
-    ///
-    /// This is used to report dimensioned rate limits back to the client only if they are relevant
-    /// for the current request.
-    pub request_dimensions: Option<DimensionMap>,
 }
 
 impl HandledEnvelope {
-    /// Check if any rate limits were enforced (i.e. led to one or more items being dropped) and
-    /// return an error if so.
+    /// Return an error if any active rate limits can be advertised to the client.
     pub fn check_rate_limits(self) -> Result<Option<EventId>, BadStoreRequest> {
-        let dimensions = self.request_dimensions.unwrap_or_default();
-        let propagatable = self.rate_limits.propagatable(&dimensions);
+        let propagatable = self.rate_limits.propagatable();
         if propagatable.is_limited() {
             return Err(BadStoreRequest::RateLimited(propagatable));
         }

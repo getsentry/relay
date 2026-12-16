@@ -20,7 +20,6 @@ use http::header;
 use relay_base_schema::project::ProjectKey;
 use relay_config::{ConfigSnapshot, HttpEncoding, UpstreamDescriptor};
 use relay_dynamic_config::Feature;
-use relay_quotas::DimensionMap;
 use relay_system::SendError;
 use tower_http::limit::RequestBodyLimitLayer;
 
@@ -555,7 +554,7 @@ async fn validate_and_limit(
     let rate_limits = project
         .check_envelope(&mut envelope)
         .map_err(|err| err.map(BadStoreRequest::EventRejected).into_inner())?
-        .propagatable(&DimensionMap::empty());
+        .propagatable();
 
     if envelope.is_empty() {
         if rate_limits.is_empty() {

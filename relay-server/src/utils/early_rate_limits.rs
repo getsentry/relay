@@ -17,7 +17,8 @@ use relay_quotas::{
 
 /// Applies cached limits and zero quotas before payload processing, without consuming quota.
 ///
-/// Returns the rate limits to advertise to the client.
+/// Returns limits relevant to this envelope. Dimensioned limits are included only
+/// when they reject an item. Call [`RateLimits::propagatable`] before sending a response.
 pub fn enforce_rate_limits(
     envelope: &mut Managed<Box<Envelope>>,
     cached: &RateLimits,
@@ -207,7 +208,7 @@ impl<'a> DimensionedEnforcement<'a> {
         &mut self,
         category: DataCategory,
         dims: Option<DimensionMap>,
-    ) -> Option<&mut Rejection> {
+    ) -> Option<(&mut Rejection, RateLimits)> {
         let dims = dims?;
         let limits = self.cached.check_with_quotas(
             self.quotas,
@@ -225,7 +226,7 @@ impl<'a> DimensionedEnforcement<'a> {
             self.rejections.push(Rejection::new(outcome));
             self.rejections.len() - 1
         };
-        self.rejections.get_mut(pos)
+        Some((&mut self.rejections[pos], limits))
     }
 
     fn flush(self, records: &mut RecordKeeper<'_>) {
@@ -244,7 +245,8 @@ fn filter(
 ) -> RateLimits {
     // First find any active limits from the envelope summary.
     let summary = EnvelopeSummary::compute(envelope);
-    let (mut enforcement, client_rate_limits) = resolve_limits(summary, scoping, cached, quotas);
+    let (mut enforcement, mut client_rate_limits) =
+        resolve_limits(summary, scoping, cached, quotas);
 
     // If there are active dimensioned limits, we won't find those with the summary.  Check the
     // quotas, and the cached limits for their presence.
@@ -303,7 +305,12 @@ fn filter(
             ),
             Item::CheckIn(item) => {
                 let rejection = enforcement.monitors.as_mut().or_else(|| {
-                    dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())
+                    let (rejection, limits) =
+                        dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())?;
+                    if !item.data().rate_limited() {
+                        client_rate_limits.merge(limits);
+                    }
+                    Some(rejection)
                 });
                 apply_retention(RetentionAction::drop_on_rejection(rejection), item)
             }
@@ -389,6 +396,7 @@ fn filter(
     });
     enforcement.flush(records);
     dimensioned_enforcement.flush(records);
+
     client_rate_limits
 }
 
