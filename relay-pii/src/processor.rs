@@ -9,7 +9,7 @@ use relay_event_schema::processor::{
     ProcessingResult, ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, EventField, NativeImagePath, PairList, ResponseContext, User,
+    AsPair, Event, EventField, NativeImagePath, PairList, ResponseContext, Span, User,
 };
 use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
 
@@ -308,6 +308,22 @@ impl Processor for PiiProcessor<'_> {
                 Ok(())
             }
         }
+    }
+
+    fn process_span(
+        &mut self,
+        span: &mut Span,
+        _meta: &mut Meta,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        span.process_child_values(self, state)?;
+        // Span rules can redact the user tag after Relay derives it from the event.
+        if let Some(tags) = span.sentry_tags.value_mut()
+            && tags.user.as_user_identifier().is_none()
+        {
+            tags.user.set_value(None);
+        }
+        Ok(())
     }
 
     fn process_user(
@@ -651,7 +667,7 @@ mod tests {
     use relay_event_schema::processor::process_value;
     use relay_event_schema::protocol::{
         Addr, Breadcrumb, DebugImage, DebugMeta, ExtraValue, Headers, IpAddr, LogEntry, Message,
-        NativeDebugImage, Request, Span, TagEntry, Tags, TraceContext,
+        NativeDebugImage, Request, TagEntry, Tags, TraceContext,
     };
     use relay_protocol::{FromValue, Object, assert_annotated_snapshot, get_value};
     use serde_json::json;

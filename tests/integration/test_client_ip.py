@@ -144,6 +144,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
         supplied: dict[str, str]
         expected_user: dict[str, str]
         expected_tag: str | None
+        expected_ip: str | None = None
 
     options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
     upstream = relay(mini_sentry, options=options)
@@ -169,7 +170,7 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
                     key,
                 )
             assert tags.get("user") == case.expected_tag, case.id
-            assert tags.get("user.ip") is None, case.id
+            assert tags.get("user.ip") == case.expected_ip, case.id
 
     check_project(
         42,
@@ -251,6 +252,19 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
                 expected_user={"email": "*" * len("alice@example.org"), "id": IP_HASH},
                 expected_tag=f"id:{IP_HASH}",
             ),  # The mask cannot identify the user, so the IP hash supplies the ID.
+        ),
+    )
+    check_project(
+        44,
+        rules={"$span.sentry_tags.user": ["@ip:replace"]},
+        cases=(
+            UserCase(
+                id="redacted-span-user",
+                supplied={},
+                expected_user={},
+                expected_tag=None,
+                expected_ip=IP,
+            ),  # Scrubbing the derived tag would otherwise leave "ip:[ip]".
         ),
     )
 

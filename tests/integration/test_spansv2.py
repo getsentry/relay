@@ -1432,6 +1432,14 @@ def test_spansv2_sentry_user(mini_sentry, relay):
             ),
             Case(name="empty IP", attributes={"user.ip_address": ""}, expected=None),
             Case(
+                name="empty sentry.user", attributes={"sentry.user": ""}, expected=None
+            ),
+            Case(
+                name="empty sentry.user falls back to ID",
+                attributes={"sentry.user": "", "user.id": "alice"},
+                expected="id:alice",
+            ),
+            Case(
                 name="infer IP from connection",
                 attributes={"user.ip_address": "{{auto}}"},
                 expected=f"ip:{ip}",
@@ -1449,6 +1457,11 @@ def test_spansv2_sentry_user(mini_sentry, relay):
         config=SCRUB_EMAIL,
         cases=[
             Case(
+                name="redacted sentry.user blocks fallback",
+                attributes={"sentry.user": f"email:{email}", "user.id": "alice"},
+                expected=None,
+            ),
+            Case(
                 name="replaced email", attributes={"user.email": email}, expected=None
             ),
             Case(
@@ -1462,6 +1475,11 @@ def test_spansv2_sentry_user(mini_sentry, relay):
         44,
         config=SCRUB_IP,
         cases=[
+            Case(
+                name="scrub IP in sentry.user",
+                attributes={"sentry.user": f"ip:{ip}"},
+                expected=None,
+            ),
             Case(
                 name="scrub explicit IP",
                 attributes={"user.ip_address": ip},
@@ -1496,6 +1514,11 @@ def test_spansv2_sentry_user(mini_sentry, relay):
                 name="different email has a different hash",
                 attributes={"user.email": "john@example.com"},
                 expected=hashed_email("john@example.com"),
+            ),
+            Case(
+                name="hash an existing sentry.user identically",
+                attributes={"sentry.user": f"email:{email}"},
+                expected=hashed_email(email),
             ),
         ],
     )

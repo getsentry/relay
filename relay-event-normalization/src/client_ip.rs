@@ -4,6 +4,9 @@
 //!
 //! - Inbound filters and transaction sampling read the normalized user before user PII
 //!   rules run. Embedded spans inherit the scrubbed identity and City fields.
+//! - Never use masked or replaced values as span identities, even when scrubbing
+//!   happens after derivation. Shared placeholders such as `ip:[ip]` and
+//!   `email:[email]` collapse distinct users into one. Keep hashes.
 //! - IP validation discards hashes. To keep affected-user counts accurate, move the hash
 //!   to `user.id` when no other identifier survives. See <https://github.com/getsentry/relay/pull/692>.
 //! - Only a hash of the entire IP qualifies. Prefer the advanced hash even if legacy
