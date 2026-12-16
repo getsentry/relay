@@ -6,6 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::net::IpAddr;
 use std::sync::OnceLock;
 
 use itertools::Itertools;
@@ -23,10 +24,10 @@ use relay_event_schema::processor::{
     self, EnumSet, ProcessFields, ProcessingAction, ProcessingState, Processor,
 };
 use relay_event_schema::protocol::{
-    AsPair, Attributes, AutoInferSetting, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event,
-    EventField, EventId, EventType, Exception, Headers, IpAddr, Level, LogEntry, Measurement,
-    Measurements, ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2,
-    Tags, Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
+    AsPair, Attributes, ClientSdkInfo, Contexts, DebugImage, DeviceClass, Event, EventField,
+    EventId, EventType, Exception, Headers, Level, LogEntry, Measurement, Measurements,
+    PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2, Tags, Timestamp,
+    TraceContext, TraceId, VALID_PLATFORMS,
 };
 use relay_pii::ProjectPiiProcessor;
 use relay_protocol::{
@@ -37,6 +38,7 @@ use relay_sampling::DynamicSamplingContext;
 use smallvec::SmallVec;
 use uuid::Uuid;
 
+use crate::client_ip::{ResolvedClientIp, process_event_ip};
 use crate::normalize::request;
 use crate::span::ai::enrich_ai_event_data;
 use crate::span::tag_extraction::{extract_segment_name_from_event, extract_span_tags_from_event};
@@ -78,7 +80,7 @@ pub struct NormalizationConfig<'a> {
     ///
     /// When `{{auto}}` is specified and there is no other IP address in the payload, such as in the
     /// `request` context, this IP address gets added to the `user` context.
-    pub client_ip: Option<std::net::IpAddr>,
+    pub client_ip: Option<IpAddr>,
 
     /// Specifies whether the client_ip should be used to determine the ip address of the user.
     pub infer_ip_address: bool,
@@ -243,6 +245,7 @@ pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfi
 /// scrubbed user, so their size limit must be applied after deriving the tags.
 #[derive(Debug, Default)]
 pub struct PendingEventNormalization {
+    ip: ResolvedClientIp,
     span_processing: Option<FinalProcessing>,
 }
 
@@ -256,9 +259,7 @@ impl PendingEventNormalization {
         span_allowed_hosts: &[String],
     ) -> processor::ProcessingResult {
         if let Some(event) = event.value_mut() {
-            if let Some(user) = event.user.value_mut() {
-                rules.scrub_event_user(user)?;
-            }
+            self.ip.scrub_user(&mut event.user, rules)?;
             if let Some(processing) = self.span_processing {
                 extract_span_tags_from_event(event, max_tag_value_length, span_allowed_hosts);
                 processing.apply(event, EventField::Spans.into());
@@ -290,7 +291,7 @@ impl FinalProcessing {
     }
 }
 
-/// Normalizes the event for inbound filters before scrubbing the user for span tags.
+/// Normalizes the event for inbound filters, honoring PII on the request IP backfill source.
 pub fn normalize_event_before_filter(
     event: &mut Annotated<Event>,
     config: &NormalizationConfig,
@@ -313,7 +314,27 @@ pub fn normalize_event_before_filter(
         // Check for required and non-empty values
         let _ = schema::SchemaProcessor::new().process_event(event, meta, ProcessingState::root());
 
+        // This must run first, as the following normalizations rely on the latest version of
+        // conventions.
+        if config.normalize_spans && event.ty.value() == Some(&EventType::Transaction) {
+            span::normalize_conventions(event);
+        }
+
+        // Normalize the transaction.
+        // (internally noops for non-transaction events).
+        // TODO: Parts of this processor should probably be a filter so we
+        // can revert some changes to ProcessingAction)
+        let mut transactions_processor = transactions::TransactionsProcessor::new(
+            config.transaction_name_config,
+            config.span_op_defaults,
+        );
+        let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
+
+        // Process security reports first to ensure all props.
+        normalize_security_report(event, &config.user_agent);
+
         normalize(event, meta, config);
+        pending.ip = process_event_ip(event, config, rules)?;
 
         if config.enrich_spans {
             // TODO: Derive span tags and segment names from trimmed fields. Without a PII
@@ -347,43 +368,6 @@ pub fn normalize_event_before_filter(
 
 /// Normalizes the given event based on the given config.
 fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
-    // This must run first, as the following normalizations rely on the latest version of
-    // conventions.
-    if config.normalize_spans && event.ty.value() == Some(&EventType::Transaction) {
-        span::normalize_conventions(event);
-    }
-
-    // Normalize the transaction.
-    // (internally noops for non-transaction events).
-    // TODO: Parts of this processor should probably be a filter so we
-    // can revert some changes to ProcessingAction)
-    let mut transactions_processor = transactions::TransactionsProcessor::new(
-        config.transaction_name_config,
-        config.span_op_defaults,
-    );
-    let _ = transactions_processor.process_event(event, meta, ProcessingState::root());
-
-    let client_ip = config
-        .client_ip
-        .filter(|_| config.infer_ip_address)
-        .map(IpAddr::from);
-
-    // Process security reports first to ensure all props.
-    normalize_security_report(event, client_ip.as_ref(), &config.user_agent);
-
-    // Insert IP addrs before recursing, since geo lookup depends on it.
-    normalize_ip_addresses(
-        &mut event.request,
-        &mut event.user,
-        event.platform.as_str(),
-        client_ip.as_ref(),
-        event.client_sdk.value(),
-    );
-
-    if let Some(city_lookup) = config.city_lookup {
-        normalize_user_geoinfo(city_lookup, &mut event.user, config.client_ip);
-    }
-
     // Validate the basic attributes we extract metrics from
     let _ = processor::apply(&mut event.release, |release, meta| {
         if crate::validate_release(release).is_ok() {
@@ -460,22 +444,13 @@ fn normalize_replay_context(event: &mut Event, replay_id: Option<Uuid>) {
 }
 
 /// Backfills common security report attributes.
-fn normalize_security_report(
-    event: &mut Event,
-    client_ip: Option<&IpAddr>,
-    user_agent: &RawUserAgentInfo<&str>,
-) {
+fn normalize_security_report(event: &mut Event, user_agent: &RawUserAgentInfo<&str>) {
     if !is_security_report(event) {
         // This event is not a security report, exit here.
         return;
     }
 
     event.logger.get_or_insert_with(|| "csp".to_owned());
-
-    if let Some(client_ip) = client_ip {
-        let user = event.user.value_mut().get_or_insert_with(User::default);
-        user.ip_address = Annotated::new(client_ip.to_owned());
-    }
 
     if !user_agent.is_empty() {
         let headers = event
@@ -492,128 +467,6 @@ fn normalize_security_report(
 
 fn is_security_report(event: &Event) -> bool {
     event.csp.value().is_some()
-}
-
-/// Backfills IP addresses in various places.
-pub fn normalize_ip_addresses(
-    request: &mut Annotated<Request>,
-    user: &mut Annotated<User>,
-    platform: Option<&str>,
-    client_ip: Option<&IpAddr>,
-    client_sdk_settings: Option<&ClientSdkInfo>,
-) {
-    use AutoInferSetting::{Auto, Legacy, Never};
-
-    let infer_ip = client_sdk_settings
-        .and_then(|c| c.settings.0.as_ref())
-        .map(|s| s.infer_ip())
-        .unwrap_or_default();
-
-    let client_ip = client_ip.filter(|ip| match (infer_ip, ip.parsed()) {
-        (Never, _) => false,
-        (Auto | Legacy, ParsedIp::Address(_)) => true,
-        (Auto | Legacy, ParsedIp::Auto | ParsedIp::Replacement) => false,
-    });
-    let remote_addr_ip = normalize_remote_addr(request, client_ip);
-
-    // IP address in REMOTE_ADDR will have precedence over client_ip because it's explicitly
-    // sent while client_ip is taken from X-Forwarded-For headers or the connection IP.
-    let inferred_ip = remote_addr_ip.as_ref().or(client_ip);
-
-    // Only assume that empty means {{auto}} if there is no remark that the IP address has been removed.
-    if let Some(user) = user.value()
-        && user.ip_address.value().is_none()
-        && user
-            .ip_address
-            .meta()
-            .iter_remarks()
-            .any(|r| r.ty == RemarkType::Removed)
-    {
-        return;
-    }
-
-    let supplied = user
-        .value()
-        .and_then(|u| u.ip_address.value())
-        .map(IpAddr::parsed);
-    match (infer_ip, supplied) {
-        (_, Some(ParsedIp::Address(_) | ParsedIp::Replacement)) | (Never, None) => {}
-        (Never, Some(ParsedIp::Auto)) => {
-            if let Some(user) = user.value_mut() {
-                user.ip_address.set_value(None);
-            }
-        }
-        // Infer the user IP for an explicit `{{auto}}` marker or when the IP is missing
-        // and the SDK sets `infer_ip` to `"auto"`.
-        (Auto | Legacy, Some(ParsedIp::Auto)) | (Auto, None) => {
-            if let Some(ip) = inferred_ip {
-                user.get_or_insert_with(User::default)
-                    .ip_address
-                    .set_value(Some(ip.clone()));
-            } else if let Some(user) = user.value_mut() {
-                user.ip_address.set_value(None);
-            }
-        }
-        // Legacy SDKs use REMOTE_ADDR when available. JavaScript, Cocoa and ObjC
-        // also treat a missing user IP as `{{auto}}`.
-        (Legacy, None) => {
-            if let Some(ip) = remote_addr_ip {
-                user.get_or_insert_with(User::default)
-                    .ip_address
-                    .set_value(Some(ip));
-            } else if let Some(ip) = client_ip {
-                let user = user.get_or_insert_with(User::default);
-                if matches!(platform, Some("javascript" | "cocoa" | "objc")) {
-                    user.ip_address = Annotated::new(ip.clone());
-                }
-            }
-        }
-    }
-}
-
-/// Resolves an explicit REMOTE_ADDR marker in place, or removes it if inference is unavailable.
-fn normalize_remote_addr(
-    request: &mut Annotated<Request>,
-    client_ip: Option<&IpAddr>,
-) -> Option<IpAddr> {
-    let env = request.value_mut().as_mut()?.env.value_mut().as_mut()?;
-    let remote_addr = env.get_mut("REMOTE_ADDR")?;
-    let ip = IpAddr::parse(remote_addr.as_str()?).ok()?;
-    match ip.parsed() {
-        ParsedIp::Address(_) => return Some(ip),
-        ParsedIp::Replacement => return None,
-        ParsedIp::Auto => {}
-    }
-
-    if let Some(ip) = client_ip {
-        remote_addr.set_value(Some(Value::String(ip.to_string())));
-    } else {
-        env.remove("REMOTE_ADDR");
-    }
-    client_ip.cloned()
-}
-
-/// Sets the user's GeoIp info based on user's IP address.
-pub fn normalize_user_geoinfo(
-    city_lookup: &CityLookup,
-    user: &mut Annotated<User>,
-    client_ip: Option<std::net::IpAddr>,
-) {
-    let user = user.value_mut().get_or_insert_with(User::default);
-    // The event was already populated with geo information so we don't have to do anything.
-    if user.geo.value().is_some() {
-        return;
-    }
-    let address = match user.ip_address.value().map(IpAddr::parsed) {
-        Some(ParsedIp::Address(ip)) => Some(ip),
-        Some(ParsedIp::Auto) | None => client_ip,
-        Some(ParsedIp::Replacement) => None,
-    };
-    if let Some(ip_address) = address
-        && let Some(geo) = city_lookup.lookup(ip_address)
-    {
-        user.geo.set_value(Some(geo));
-    }
 }
 
 fn normalize_user(event: &mut Event) {
@@ -2228,9 +2081,7 @@ mod tests {
             csp: Annotated::from(Csp::default()),
             ..Default::default()
         };
-        let ipaddr = IpAddr::parse("213.164.1.114").unwrap();
-
-        let client_ip = Some(&ipaddr);
+        let ipaddr: IpAddr = "213.164.1.114".parse().unwrap();
 
         let user_agent = RawUserAgentInfo {
             user_agent: Some(
@@ -2248,7 +2099,16 @@ mod tests {
 
         // This call should fill the event headers with info from the user_agent which is
         // tested below.
-        normalize_security_report(&mut event, client_ip, &user_agent);
+        normalize_security_report(&mut event, &user_agent);
+        process_event_ip(
+            &mut event,
+            &NormalizationConfig {
+                client_ip: Some(ipaddr),
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .unwrap();
 
         let headers = event
             .request
@@ -2260,7 +2120,7 @@ mod tests {
 
         assert_eq!(
             event.user.value().unwrap().ip_address,
-            Annotated::from(ipaddr)
+            Annotated::new(ipaddr.into())
         );
         assert_eq!(
             headers.get_header(RawUserAgentInfo::USER_AGENT),

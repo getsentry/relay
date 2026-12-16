@@ -220,6 +220,25 @@ def test_logentry_formatted_data_scrubbing_settings(
         assert non_destructive.additional_checks(formatted_value)
 
 
+def test_scrub_remote_addr_user_ip(mini_sentry, relay):
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["piiConfig"]["applications"]["$request.env.REMOTE_ADDR"] = [
+        "@anything:remove"
+    ]
+    forwarder = relay(mini_sentry, options={"normalization": {"level": "full"}})
+    # Removing REMOTE_ADDR blocks backfill but preserves an explicit SDK IP.
+    for fields, expected_ip in (
+        ({}, None),
+        ({"user": {"ip_address": "2001:db8::2"}}, "2001:db8::2"),
+    ):
+        event = {"request": {"env": {"REMOTE_ADDR": "2001:db8::1"}}, **fields}
+        forwarder.send_event(42, event)
+        forwarded = mini_sentry.get_captured_envelope().get_event()
+        env = forwarded["request"].get("env") or {}
+        assert env.get("REMOTE_ADDR") is None, fields
+        assert (forwarded.get("user") or {}).get("ip_address") == expected_ip, fields
+
+
 def test_user_id_from_scrubbed_ip_address(mini_sentry, relay):
     @dataclass(kw_only=True)
     class Case:

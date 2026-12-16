@@ -1,11 +1,13 @@
 import hmac
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from sentry_sdk.envelope import Envelope
+
 from .test_spansv2 import envelope_with_spans
-from .test_store import make_transaction
+from .test_store import make_error, make_transaction
 
 CITY_DB = {
     "city_path": str(
@@ -15,6 +17,10 @@ CITY_DB = {
 IP = "1.0.0.1"
 IP_HASH = hmac.digest(b"", IP.encode(), "sha1").hex().upper()
 HASH_USER_IP = {"$user.ip_address": ["@ip:hash"]}
+HASH_AND_REMOVE_REMOTE = {
+    **HASH_USER_IP,
+    "$request.env.REMOTE_ADDR": ["@anything:remove"],
+}
 
 
 def transaction(ip, supplied):
@@ -76,6 +82,7 @@ def test_client_ip_precedence_and_scrubbing(
     relay,
     relay_credentials,
     relay_with_processing,
+    events_consumer,
     spans_consumer,
 ):
     project = mini_sentry.add_full_project_config(42)
@@ -87,11 +94,46 @@ def test_client_ip_precedence_and_scrubbing(
         credentials=credentials,
         options={**options, "normalization": {"level": "full"}},
     )
+    events = events_consumer()
     spans = spans_consumer()
 
+    report = (
+        Path(__file__).parent / "fixtures/security_report/csp.input.json"
+    ).read_bytes()
     client_ip = "89.160.20.112"
     server_ip = "216.160.83.56"
     headers = {"X-Forwarded-For": f"{client_ip}, 192.0.2.20"}
+
+    def check_event_ip_precedence(ingress):
+        response = ingress.post(
+            f"/api/42/security/?sentry_key={project['publicKeys'][0]['publicKey']}",
+            headers={**headers, "Content-Type": "application/csp-report"},
+            data=report,
+        )
+        response.raise_for_status()
+        event, _ = events.get_event()
+        assert event["type"] == "csp"
+        assert event["user"]["ip_address"] == client_ip
+        assert event["user"]["geo"]["city"] == "Linköping"
+
+        # A server SDK's user or request address can differ from the SDK's transport.
+        request = {"env": {"REMOTE_ADDR": server_ip}}
+        for fields, ip, city in [
+            ({"request": request}, server_ip, "Milton"),  # Prefer REMOTE_ADDR.
+            (
+                {"request": request, "user": {"ip_address": client_ip}},
+                client_ip,
+                "Linköping",
+            ),  # The user IP wins over both.
+        ]:
+            ingress.send_event(
+                42,
+                make_error({"platform": "python", **fields}),
+                headers={"X-Forwarded-For": IP},
+            )
+            event, _ = events.get_event()
+            assert event["user"]["ip_address"] == ip
+            assert event["user"]["geo"]["city"] == city
 
     def check_span_ip_precedence(ingress):
         for client_address, user_ip, infer_ip, expected_address, expected_city in [
@@ -133,8 +175,212 @@ def test_client_ip_precedence_and_scrubbing(
         processor,  # Ingest directly.
         pop,  # Normalize at the PoP before forwarding.
     ):
+        check_event_ip_precedence(ingress)
         check_span_ip_precedence(ingress)
     check_span_geo_skips_scrubbed_client_address()
+
+
+def test_fully_normalized_event_skips_ip_enrichment(
+    mini_sentry, relay_credentials, relay_with_processing, events_consumer
+):
+    project = mini_sentry.add_full_project_config(42)["config"]
+    project["piiConfig"]["applications"].update(HASH_AND_REMOVE_REMOTE)
+    credentials = relay_credentials()
+    processor = relay_with_processing(
+        options={"geoip": CITY_DB}, static_credentials=credentials
+    )
+    events = events_consumer()
+    ip = "89.160.20.112"
+    envelope = Envelope(headers={"event_id": uuid4().hex})
+    envelope.add_event(
+        make_error(
+            {"user": {"ip_address": ip}, "request": {"env": {"REMOTE_ADDR": ip}}}
+        )
+    )
+    envelope.items[0].headers["fully_normalized"] = True
+    processor.send_envelope(
+        42, envelope, headers={"X-Sentry-Relay-Id": credentials["id"]}
+    )
+
+    event, _ = events.get_event()
+    assert event["user"]["id"] == hmac.digest(b"", ip.encode(), "sha1").hex().upper()
+    assert event["user"].get("ip_address") is None
+    assert ((event.get("request") or {}).get("env") or {}).get("REMOTE_ADDR") is None
+    assert event["user"].get("geo") is None
+
+
+def test_client_ip_through_full_normalizing_pop(
+    mini_sentry,
+    relay,
+    relay_credentials,
+    relay_with_processing,
+    events_consumer,
+):
+    @dataclass(frozen=True, kw_only=True)
+    class PopCase:
+        id: str
+        platform: str
+        expected_ip: str | None
+        sdk_settings: dict[str, str] = field(default_factory=dict)
+        scrub_ip: bool = False
+
+    credentials = relay_credentials()
+    events = events_consumer()
+    processor = relay_with_processing(static_credentials=credentials)
+    pop = relay(
+        processor,
+        credentials=credentials,
+        options={
+            "geoip": CITY_DB,
+            "normalization": {"level": "full"},
+        },
+    )
+    ip = "89.160.20.112"
+    headers = {"X-Forwarded-For": f"{ip}, 1.0.0.1"}
+
+    cases = (
+        PopCase(
+            id="server-default",
+            platform="python",
+            expected_ip=None,
+        ),  # A server SDK's connection IP can supply lookups without being stored.
+        PopCase(
+            id="browser-default",
+            platform="javascript",
+            expected_ip=ip,
+        ),  # Browser SDKs infer the user IP by default.
+        PopCase(
+            id="opt-in",
+            platform="python",
+            sdk_settings={"infer_ip": "auto"},
+            expected_ip=ip,
+        ),  # Explicit opt-in enables backfill for a server SDK.
+        PopCase(
+            id="opt-out",
+            platform="python",
+            sdk_settings={"infer_ip": "never"},
+            expected_ip=None,
+        ),  # Opting out of backfill still permits City lookup.
+        PopCase(
+            id="scrub-ip",
+            platform="python",
+            scrub_ip=True,
+            expected_ip=None,
+        ),  # Disabling IP storage keeps the City result.
+    )
+    for project_id, case in enumerate(cases, start=42):
+        project = mini_sentry.add_full_project_config(project_id)["config"]
+        project["datascrubbingSettings"] = {"scrubIpAddresses": case.scrub_ip}
+        pop.send_event(
+            project_id,
+            make_error(
+                {"platform": case.platform, "sdk": {"settings": case.sdk_settings}}
+            ),
+            headers=headers,
+        )
+        event, _ = events.get_event()
+        user = event.get("user") or {}
+        assert user.get("ip_address") == case.expected_ip, case.id
+        assert (user.get("geo") or {}).get("city") == "Linköping", case.id
+
+    # Once the PoP removes an explicit source, the processor must not substitute XFF.
+    for project_id, selector, fields in [
+        (98, "$request.env.REMOTE_ADDR", {"request": {"env": {"REMOTE_ADDR": ip}}}),
+        (99, "$user.ip_address", {"user": {"ip_address": ip}}),
+    ]:
+        project = mini_sentry.add_full_project_config(project_id)["config"]
+        project["piiConfig"]["applications"][selector] = ["@anything:remove"]
+        pop.send_event(
+            project_id,
+            make_error({"sdk": {"settings": {"infer_ip": "auto"}}, **fields}),
+            headers={"X-Forwarded-For": "216.160.83.56"},
+        )
+        event, _ = events.get_event()
+        user = event.get("user") or {}
+        assert user.get("ip_address") is None
+        assert ((event.get("request") or {}).get("env") or {}).get(
+            "REMOTE_ADDR"
+        ) is None
+        assert (user.get("geo") or {}).get("city") == "Linköping"
+
+
+def test_client_ip_hash_survives_relay_hops(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class HashCase:
+        id: str
+        event: dict
+        expected_id: str | None
+        expected_remote: str | None
+
+    options = {"normalization": {"level": "full"}}
+    upstream = relay(mini_sentry, options=options)
+    ingress = relay(upstream, options=options)
+
+    def check_project(
+        project_id, *, applications, scrub_ips, cases: tuple[HashCase, ...]
+    ):
+        config = mini_sentry.add_basic_project_config(project_id)["config"]
+        config["datascrubbingSettings"] = {"scrubIpAddresses": scrub_ips}
+        config["piiConfig"]["applications"].update(applications)
+
+        for case in cases:
+            ingress.send_event(project_id, case.event, headers={"X-Forwarded-For": IP})
+            payload = mini_sentry.get_captured_envelope().get_event()
+            user = payload.get("user") or {}
+            assert user.get("id") == case.expected_id, case.id
+            assert user.get("ip_address") is None, case.id
+            env = payload.get("request", {}).get("env") or {}
+            assert env.get("REMOTE_ADDR") == case.expected_remote, case.id
+
+    check_project(
+        42,
+        applications=HASH_AND_REMOVE_REMOTE,
+        scrub_ips=True,
+        cases=(
+            HashCase(
+                id="explicit",
+                event={"user": {"ip_address": IP}},
+                expected_id=IP_HASH,
+                expected_remote=None,
+            ),  # The hash survives even when IP storage is disabled.
+            HashCase(
+                id="removed-remote",
+                event={"request": {"env": {"REMOTE_ADDR": IP}}},
+                expected_id=None,
+                expected_remote=None,
+            ),  # A removed request IP cannot identify the user.
+            HashCase(
+                id="auto",
+                event={"user": {"ip_address": "{{auto}}"}},
+                expected_id=IP_HASH,
+                expected_remote=None,
+            ),  # The marker lets Relay hash the connection IP.
+        ),
+    )
+    check_project(
+        43,
+        applications=HASH_USER_IP,
+        scrub_ips=False,
+        cases=(
+            HashCase(
+                id="retained-remote",
+                event={"request": {"env": {"REMOTE_ADDR": IP}}},
+                expected_id=IP_HASH,
+                expected_remote=IP,
+            ),  # A retained request IP can supply the user hash.
+        ),
+    )
+
+    # With IP storage disabled, only a hash of the entire connection IP may survive.
+    ipv6 = "2001:db8:1234:abcd::1:1234"
+    tx = transaction(None, {})
+    tx["platform"] = "javascript"
+    ingress.send_event(42, tx, headers={"X-Forwarded-For": ipv6})
+    payload = mini_sentry.get_captured_envelope().get_transaction_event()
+    expected = hmac.digest(b"", ipv6.encode(), "sha1").hex().upper()
+    assert payload["user"]["id"] == expected
+    assert payload["user"].get("ip_address") is None
+    assert payload["spans"][0]["sentry_tags"]["user"] == f"id:{expected}"
 
 
 def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
@@ -326,3 +572,122 @@ def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
             for key, expected in expected_geo.items():
                 assert event["user"]["geo"].get(key) == expected
                 assert tags.get(f"user.geo.{key}") == expected
+
+
+def test_client_ip_backfill_and_span_tags(mini_sentry, relay):
+    project = mini_sentry.add_basic_project_config(42)
+    config = project["config"]
+    config["piiConfig"]["applications"].update(
+        {
+            "$request.env.REMOTE_ADDR": ["@anything:remove"],
+            "$user.ip_address": ["@ip:hash"],
+        }
+    )
+    options = {"normalization": {"level": "full"}}
+    upstream = relay(mini_sentry, options=options)
+    ingress = relay(upstream, options=options)
+
+    def check(envelope, expected_id, expected_tag):
+        event = next(
+            item.payload.json for item in envelope.items if item.type == "transaction"
+        )
+        assert (event.get("request", {}).get("env") or {}).get("REMOTE_ADDR") is None
+        user = event.get("user") or {}
+        assert user.get("ip_address") is None
+        assert user.get("id") == expected_id
+        tags = event["spans"][0].get("sentry_tags") or {}
+        assert tags.get("user.ip") is None
+        assert tags.get("user") == expected_tag
+
+    for address, expected_id, expected_tag in (
+        ("{{auto}}", None, None),  # Scrubbing REMOTE_ADDR removes the marker's source.
+        (IP, IP_HASH, f"id:{IP_HASH}"),  # The explicit user IP supplies the hash.
+    ):
+        tx = transaction(address, {})
+        tx["request"] = {"env": {"REMOTE_ADDR": IP}}
+        tx["spans"][0]["data"] = {}
+        ingress.send_event(42, tx)
+        check(mini_sentry.get_captured_envelope(), expected_id, expected_tag)
+
+
+def test_remote_addr_identity_and_lookup(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class IdentityCase:
+        id: str
+        supplied: dict
+        expected_city: str
+        expected_identity: dict[str, str]
+
+    # The City database covers this address. Use a different transport IP so
+    # a lookup against the envelope cannot accidentally satisfy the assertions.
+    ip = "89.160.20.112"
+    project = mini_sentry.add_basic_project_config(42)
+    config = project["config"]
+    config["piiConfig"]["applications"] = {
+        "$request.env.REMOTE_ADDR": ["@anything:remove"],
+        "$user.ip_address": ["@ip:hash"],
+    }
+    config.setdefault("datascrubbingSettings", {})["scrubData"] = False
+    options = {
+        "normalization": {"level": "full"},
+        "geoip": CITY_DB,
+    }
+    upstream = relay(mini_sentry, options=options)
+    ingress = relay(upstream, options=options)
+    hashed = hmac.digest(b"", ip.encode(), "sha1").hex().upper()
+
+    cases = (
+        IdentityCase(
+            id="city-creates-missing-user",
+            supplied={},
+            expected_city="Linköping",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="city-fills-empty-user",
+            supplied={"user": {}},
+            expected_city="Linköping",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="preserve-sdk-city",
+            supplied={"user": {"geo": {"city": "SDK city"}}},
+            expected_city="SDK city",
+            expected_identity={},
+        ),
+        IdentityCase(
+            id="explicit-user-ip-supplies-hash",
+            supplied={"user": {"ip_address": ip}},
+            expected_city="Linköping",
+            expected_identity={"id": hashed},
+        ),
+        IdentityCase(
+            id="sdk-id-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "id": "sdk-id"}},
+            expected_city="Linköping",
+            expected_identity={"id": "sdk-id"},
+        ),
+        IdentityCase(
+            id="email-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "email": "client@example.org"}},
+            expected_city="Linköping",
+            expected_identity={"email": "client@example.org"},
+        ),
+        IdentityCase(
+            id="username-wins-over-ip-hash",
+            supplied={"user": {"ip_address": ip, "username": "sdk-user"}},
+            expected_city="Linköping",
+            expected_identity={"username": "sdk-user"},
+        ),
+    )
+    for case in cases:
+        event = {"request": {"env": {"REMOTE_ADDR": ip}}, **case.supplied}
+        ingress.send_event(42, event, headers={"X-Forwarded-For": IP})
+        payload = mini_sentry.get_captured_envelope().get_event()
+        user = payload["user"]
+        assert user["geo"]["city"] == case.expected_city, case.id
+        env = payload["request"].get("env") or {}
+        assert env.get("REMOTE_ADDR") is None, case.id
+        assert user.get("ip_address") is None, case.id
+        for key in ("id", "email", "username"):
+            assert user.get(key) == case.expected_identity.get(key), (case.id, key)

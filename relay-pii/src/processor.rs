@@ -9,9 +9,10 @@ use relay_event_schema::processor::{
     ProcessingResult, ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, EventField, NativeImagePath, PairList, ResponseContext, Span, User,
+    AsPair, Event, EventField, NativeImagePath, PairList, Request, RequestField, ResponseContext,
+    Span, User,
 };
-use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
+use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
 use crate::config::{PiiConfig, RuleType};
@@ -54,14 +55,47 @@ impl<'a> ProjectPiiProcessor<'a> {
         Ok(())
     }
 
+    /// Whether the project applies any advanced PII rules.
+    pub fn has_advanced_rules(self) -> bool {
+        self.advanced
+            .is_some_and(|config| !config.applications.is_empty())
+    }
+
     /// Returns whether both PII configurations are absent.
     pub fn is_empty(self) -> bool {
         self.advanced.is_none() && self.legacy.is_none()
     }
 
-    /// Scrub the rest of the event without revisiting the user.
+    /// Scrub the environment before resolving the request IP.
+    pub fn scrub_request_env(self, request: &mut Annotated<Request>) -> ProcessingResult {
+        if request.value().is_some_and(|r| !r.env.is_empty()) {
+            self.scrub_request(request, RequestField::Env.into())?;
+        }
+        Ok(())
+    }
+
+    /// Scrub the remaining event fields. Earlier passes scrub `request.env` before IP
+    /// backfill and `user` before deriving span tags. Only this pass visits child spans,
+    /// once per rule set.
     pub fn scrub_remaining_event(self, event: &mut Annotated<Event>) -> ProcessingResult {
-        self.scrub_fields(event, ProcessingState::root(), !EventField::User)
+        if let Some(event) = event.value_mut() {
+            self.scrub_request(&mut event.request, !RequestField::Env)?;
+        }
+        self.scrub_fields(
+            event,
+            ProcessingState::root(),
+            !(EventField::User | EventField::Request),
+        )
+    }
+
+    fn scrub_request(
+        self,
+        request: &mut Annotated<Request>,
+        fields: EnumSet<RequestField>,
+    ) -> ProcessingResult {
+        let state =
+            ProcessingState::root().enter_borrowed("request", None, ValueType::for_field(request));
+        self.scrub_fields(request, &state, fields)
     }
 
     fn scrub_fields<T: ProcessFields>(
@@ -684,6 +718,46 @@ mod tests {
             assert_eq!(&roundtrip, config);
         }
         rv
+    }
+
+    #[test]
+    fn test_scrub_event_in_stages() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {
+                "$request.env": ["@anything:remove"],
+                "$request.data": ["@anything:remove"],
+                "$user.email": ["@email"],
+                "extra.user": ["@anything:remove"],
+            }
+        }))
+        .unwrap();
+        let rules = ProjectPiiProcessor::new(Some(&config), None);
+        let mut event = Event::from_value(
+            json!({
+                "request": {"env": {"REMOTE_ADDR": "1.0.0.1"}, "data": "private"},
+                "user": {"email": "alice@example.org"},
+                "extra": {"user": "private"},
+            })
+            .into(),
+        );
+        let mut expected = event.clone();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut expected, &mut processor, ProcessingState::root()).unwrap();
+
+        let inner = event.value_mut().as_mut().unwrap();
+        rules.scrub_request_env(&mut inner.request).unwrap();
+        let request = inner.request.value().unwrap();
+        assert!(request.env.value().is_none());
+        assert_eq!(request.data.as_str(), Some("private"));
+
+        rules
+            .scrub_event_user(inner.user.value_mut().as_mut().unwrap())
+            .unwrap();
+        rules.scrub_remaining_event(&mut event).unwrap();
+        assert!(get_value!(event.request.data).is_none());
+        assert!(get_value!(event.extra["user"]).is_none());
+        assert_eq!(get_value!(event.user.email!).as_str(), "[email]");
+        assert_eq!(event, expected);
     }
 
     #[test]

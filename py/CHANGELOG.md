@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Respect redaction metadata on the user and request when `StoreNormalizer.normalize_event` fills in a missing user IP from `REMOTE_ADDR`. ([#6837](https://github.com/getsentry/relay/pull/6837))
 - Remove masked or replaced user tags from transaction spans in `pii_strip_event`. ([#6849](https://github.com/getsentry/relay/pull/6849))
 - In `pii_strip_event`, only use a hash of the entire IP address as a fallback `user.id` and apply user ID scrubbing rules to it. ([#6866](https://github.com/getsentry/relay/pull/6866))
 - Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))
