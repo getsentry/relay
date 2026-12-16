@@ -17,11 +17,12 @@ use relay_event_schema::protocol::{
     OsContext, ProfileContext, ReplayContext, RuntimeContext, SentryTags, Span, Timestamp,
     TraceContext,
 };
-use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Value};
+use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Remark, RemarkType, Value};
 use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
 use crate::CityLookup;
+use crate::client_ip::value_without_modifying_remark;
 use crate::span::TABLE_NAME_REGEX;
 use crate::span::country_subregion::Subregion;
 use crate::span::description::{
@@ -95,27 +96,22 @@ pub(crate) fn extract_segment_name_from_event(event: &mut Event, max_tag_value_s
     }
 }
 
-/// Wrapper for [`extract_span_tags`].
+/// Extracts tags and measurements for spans embedded in a transaction.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
 pub(crate) fn extract_span_tags_from_event(
     event: &mut Event,
     max_tag_value_size: usize,
-    http_scrubbing_allow_list: &[String],
+    span_allowed_hosts: &[String],
 ) {
-    // Temporarily take ownership to pass both an event reference and a mutable span reference to `extract_span_tags`.
-    let mut spans = std::mem::take(&mut event.spans);
-    let Some(spans_vec) = spans.value_mut() else {
+    if event.spans.value().is_none_or(Vec::is_empty) {
         return;
-    };
-    extract_span_tags(
-        event,
-        spans_vec.as_mut_slice(),
-        max_tag_value_size,
-        http_scrubbing_allow_list,
-    );
+    }
 
-    event.spans = spans;
+    let shared = extract_shared_tags(event, max_tag_value_size, TagTarget::EmbeddedSpan);
+    if let Some(spans) = event.spans.value_mut() {
+        extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, &shared);
+    }
 }
 
 /// Extracts tags and measurements from event and spans and materializes them into the spans.
@@ -127,14 +123,19 @@ pub fn extract_span_tags(
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
 ) {
+    let shared = extract_shared_tags(event, max_tag_value_size, TagTarget::TransactionSpan);
+    extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, &shared);
+}
+
+fn extract_tags_for_spans(
+    spans: &mut [Annotated<Span>],
+    max_tag_value_size: usize,
+    span_allowed_hosts: &[String],
+    shared_tags: &SharedTags,
+) {
     // TODO: To prevent differences between metrics and payloads, we should not extract tags here
     // when they have already been extracted by a downstream relay.
-    let shared_tags = extract_shared_tags(event, max_tag_value_size);
-    let is_mobile = shared_tags
-        .mobile
-        .value()
-        .is_some_and(|v| v.as_str() == "true");
-    let start_type = is_mobile.then(|| get_event_start_type(event)).flatten();
+    let is_mobile = shared_tags.mobile.as_str() == Some("true");
 
     let ttid = timestamp_by_op(spans, "ui.load.initial_display");
     let ttfd = timestamp_by_op(spans, "ui.load.full_display");
@@ -150,7 +151,7 @@ pub fn extract_span_tags(
             ttid,
             ttfd,
             is_mobile,
-            start_type,
+            shared_tags.app_start_type,
             span_allowed_hosts,
             None,
         );
@@ -187,6 +188,7 @@ pub fn extract_segment_span_tags(event: &Event, spans: &mut [Annotated<Span>]) {
 
 #[derive(Clone, Debug, Default)]
 struct SharedTags {
+    app_start_type: Option<&'static str>,
     browser_name: Annotated<String>,
     device_class: Annotated<String>,
     environment: Annotated<String>,
@@ -218,6 +220,7 @@ struct SharedTags {
 impl SharedTags {
     fn copy_into(&self, tags: &mut SentryTags) {
         let Self {
+            app_start_type: _, // `extract_tags` prefers the span's own start type.
             browser_name,
             device_class,
             environment,
@@ -326,10 +329,17 @@ impl SharedTags {
     }
 }
 
+enum TagTarget {
+    /// A span supplied in `event.spans`.
+    EmbeddedSpan,
+    /// The span created from the transaction itself.
+    TransactionSpan,
+}
+
 /// Extracts tags shared by every span.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
-fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
+fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: TagTarget) -> SharedTags {
     let mut tags = SharedTags::default();
 
     if let Some(release) = event.release.as_str() {
@@ -337,30 +347,42 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
     }
 
     if let Some(user) = event.user.value() {
-        if let Some(user) = get_event_user_tag(user) {
-            tags.user = truncate_string(user, max_tag_value_size);
+        if let Some(tag) = get_event_user_tag(user) {
+            tags.user = truncate_string(tag, max_tag_value_size);
         }
-        if let Some(user_id) = user.id.value() {
-            tags.user_id = truncate_string(user_id.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_ip) = user.ip_address.value() {
-            tags.user_ip = truncate_string(user_ip.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_username) = user.username.value() {
-            tags.user_username =
-                truncate_string(user_username.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_email) = user.email.value() {
-            tags.user_email = truncate_string(user_email.clone(), max_tag_value_size);
-        }
+
+        // Embedded spans are scrubbed after tag extraction. Keep the user's redactions
+        // so we don't hash the same text twice. The transaction span omits removed
+        // fields entirely.
+        let user_tag = |value: Option<&str>, source: &Meta| {
+            let source = match target {
+                TagTarget::EmbeddedSpan => source,
+                TagTarget::TransactionSpan => &Meta::default(),
+            };
+            match value {
+                Some(s) => truncate_tag(s.to_owned(), max_tag_value_size, source),
+                None => Annotated(None, source.redactions()),
+            }
+        };
+        let user_ip = value_without_modifying_remark(&user.ip_address).map(|ip| ip.as_str());
+        tags.user_id = user_tag(user.id.nonempty_value().map(AsRef::as_ref), user.id.meta());
+        tags.user_ip = user_tag(user_ip, user.ip_address.meta());
+        tags.user_username = user_tag(
+            user.username.nonempty_value().map(AsRef::as_ref),
+            user.username.meta(),
+        );
+        tags.user_email = user_tag(
+            user.email.nonempty_value().map(String::as_str),
+            user.email.meta(),
+        );
 
         if let Some(geo) = user.geo.value() {
             if let Some(city) = geo.city.value() {
-                tags.user_city = truncate_string(city.clone(), max_tag_value_size);
+                tags.user_city = user_tag(Some(city), geo.city.meta());
             }
 
             if let Some(country_code) = geo.country_code.value() {
-                tags.user_country_code = truncate_string(country_code.clone(), max_tag_value_size);
+                tags.user_country_code = user_tag(Some(country_code), geo.country_code.meta());
                 if let Some(subregion) = Subregion::from_iso2(country_code.as_str()) {
                     let numerical_subregion = subregion as u8;
                     tags.user_subregion =
@@ -369,11 +391,11 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
             }
 
             if let Some(region) = geo.region.value() {
-                tags.user_region = truncate_string(region.clone(), max_tag_value_size);
+                tags.user_region = user_tag(Some(region), geo.region.meta());
             }
 
             if let Some(subdivision) = geo.subdivision.value() {
-                tags.user_subdivision = truncate_string(subdivision.clone(), max_tag_value_size);
+                tags.user_subdivision = user_tag(Some(subdivision), geo.subdivision.meta());
             }
         }
     }
@@ -408,12 +430,13 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
 
     if MOBILE_SDKS.contains(&event.sdk_name()) {
         tags.mobile = truncate_string("true".to_owned(), max_tag_value_size);
+        tags.app_start_type = get_event_start_type(event);
     }
 
     if let Some(os_context) = event.context::<OsContext>()
         && let Some(os_name) = os_context.name.value()
     {
-        if tags.mobile.value().is_some_and(|v| v.as_str() == "true") {
+        if tags.mobile.as_str() == Some("true") {
             // For mabile spans, only extract os_name if app context exists.
             // This tells us if the span originated from
             // an app (as opposed to mobile browser) since we are currently focused on
@@ -1360,32 +1383,41 @@ fn timestamp_by_op(spans: &[Annotated<Span>], op: &str) -> Option<Timestamp> {
         .and_then(|span| span.timestamp.value().copied())
 }
 
-/// Trims the given string with the given maximum bytes. Splitting only happens
-/// on char boundaries.
-///
-/// If the string is short, it remains unchanged. If it's long, this method
-/// truncates it to the maximum allowed size and sets the last character to
-/// `*`.
-fn truncate_string(mut string: String, max_bytes: usize) -> Annotated<String> {
+/// Truncate to a UTF-8 boundary, reserving one byte for the trailing `*`.
+fn truncate_string(string: String, max_bytes: usize) -> Annotated<String> {
+    truncate_tag(string, max_bytes, &Meta::default())
+}
+
+fn truncate_tag(mut string: String, max_bytes: usize, source: &Meta) -> Annotated<String> {
     if string.len() <= max_bytes {
-        return string.into();
+        return Annotated(Some(string), source.redactions());
     }
 
     let mut meta = Meta::default();
     meta.set_original_length(Some(bytecount::num_chars(string.as_bytes())));
-
-    if max_bytes == 0 {
-        return Annotated(Some(String::new()), meta);
-    }
-
-    let mut cutoff = max_bytes - 1; // Leave space for `*`
-
-    while cutoff > 0 && !string.is_char_boundary(cutoff) {
-        cutoff -= 1;
-    }
-
+    let cutoff = string.floor_char_boundary(max_bytes.saturating_sub(1));
     string.truncate(cutoff);
-    string.push('*');
+
+    // A remark without a range won't protect the remaining bytes from another PII pass.
+    for mut remark in source.iter_remarks().cloned() {
+        if let Some((start, end)) = remark.range
+            && end > cutoff
+        {
+            remark.range = (start < cutoff).then_some((start, cutoff));
+        }
+        meta.add_remark(remark);
+    }
+
+    if max_bytes > 0 {
+        string.push('*');
+        if source.iter_remarks().next().is_some() {
+            meta.add_remark(Remark::with_range(
+                RemarkType::Substituted,
+                "!limit",
+                (cutoff, string.len()),
+            ));
+        }
+    }
     Annotated(Some(string), meta)
 }
 
@@ -1584,9 +1616,8 @@ pub fn span_op_to_category(op: &str) -> Option<&str> {
     }
 }
 
-/// Reads the event measurements to determine the start type of the event.
+/// Returns the fallback start type for mobile spans without their own start type.
 fn get_event_start_type(event: &Event) -> Option<&'static str> {
-    // Check the measurements on the event to determine what kind of start type the event is.
     if event.measurement(APP_START_COLD).is_some() {
         Some("cold")
     } else if event.measurement(APP_START_WARM).is_some() {
@@ -1600,6 +1631,7 @@ fn get_event_start_type(event: &Event) -> Option<&'static str> {
 mod tests {
     use insta::assert_debug_snapshot;
     use relay_event_schema::protocol::{Request, SpanData};
+    use relay_pii::{PiiConfig, ProjectPiiProcessor};
     use relay_protocol::{Getter, get_value};
 
     use super::*;
@@ -3056,6 +3088,32 @@ LIMIT 1
             get_value!(span.sentry_tags.replay_id!),
             "ff62a8b040f340bda5d830223def1d81",
         );
+    }
+
+    #[test]
+    fn test_truncated_user_id_is_not_hashed_twice() {
+        let config: PiiConfig = serde_json::from_str(
+            r#"{"applications":{"$user.id || $span.sentry_tags.'user.id'":["@anything:hash"]}}"#,
+        )
+        .unwrap();
+        let rules = ProjectPiiProcessor::new(Some(&config), None);
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"type":"transaction","user":{"id":"alice"},"spans":[{"op":"db"}]}"#,
+        )
+        .unwrap();
+        let tx = event.value_mut().as_mut().unwrap();
+        rules
+            .scrub_event_user(tx.user.value_mut().as_mut().unwrap())
+            .unwrap();
+        extract_span_tags_from_event(tx, 16, &[]);
+        rules.scrub_remaining_event(&mut event).unwrap();
+
+        let hash = get_value!(event.user.id!).as_str();
+        let tag = &get_value!(event.spans[0].sentry_tags!).user_id;
+        assert_eq!(tag.value().unwrap(), &format!("{hash:.15}*"));
+        assert_eq!(tag.meta().original_length(), Some(hash.len()));
+        // The truncation marker is not part of the hash.
+        assert!(!tag.meta().is_fully_pseudonymized(tag.as_str().unwrap()));
     }
 
     #[test]

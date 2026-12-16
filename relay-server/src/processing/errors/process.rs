@@ -1,4 +1,4 @@
-use relay_event_normalization::CityLookup;
+use relay_event_normalization::{CityLookup, PendingEventNormalization};
 use relay_event_schema::protocol::EventId;
 use relay_quotas::DataCategory;
 
@@ -165,11 +165,11 @@ pub fn normalize(
     error: &mut Managed<ExpandedError>,
     city_lookup: Option<&CityLookup>,
     ctx: Context<'_>,
-) -> Result<(), Rejected<Error>> {
+) -> Result<PendingEventNormalization, Rejected<Error>> {
     let scoping = error.scoping();
 
     error.try_modify(|error, _| {
-        error.fully_normalized = processing::utils::event::normalize(
+        let (fully_normalized, pending) = processing::utils::event::normalize(
             &error.headers,
             &mut error.event,
             error.fully_normalized,
@@ -178,7 +178,8 @@ pub fn normalize(
             city_lookup,
         )?;
 
-        Ok::<_, Error>(())
+        error.fully_normalized = fully_normalized;
+        Ok::<_, Error>(pending)
     })
 }
 

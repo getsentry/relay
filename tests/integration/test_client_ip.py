@@ -1,14 +1,38 @@
+import hmac
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from .test_spansv2 import envelope_with_spans
+from .test_store import make_transaction
 
 CITY_DB = {
     "city_path": str(
         Path(__file__).resolve().parents[1] / "fixtures/GeoIP2-Enterprise-Test.mmdb"
     )
 }
+IP = "1.0.0.1"
+IP_HASH = hmac.digest(b"", IP.encode(), "sha1").hex().upper()
+HASH_USER_IP = {"$user.ip_address": ["@ip:hash"]}
+
+
+def transaction(ip, supplied):
+    tx = make_transaction({"user": {"ip_address": ip}} if ip is not None else {})
+    trace = tx["contexts"]["trace"]
+    trace["data"] = supplied
+    tx["spans"] = [
+        {
+            "span_id": "bbbbbbbbbbbbbbbb",
+            "trace_id": trace["trace_id"],
+            "parent_span_id": trace["span_id"],
+            "start_timestamp": tx["start_timestamp"],
+            "timestamp": tx["timestamp"],
+            "op": "http.server",
+            "data": {"client.address": ip, **supplied},
+        }
+    ]
+    return tx
 
 
 def address_fields(client, user):
@@ -111,3 +135,180 @@ def test_client_ip_precedence_and_scrubbing(
     ):
         check_span_ip_precedence(ingress)
     check_span_geo_skips_scrubbed_client_address()
+
+
+def test_transaction_span_user_tags_after_scrubbing(mini_sentry, relay):
+    @dataclass(frozen=True, kw_only=True)
+    class UserCase:
+        id: str
+        supplied: dict[str, str]
+        expected_user: dict[str, str]
+        expected_tag: str | None
+
+    options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
+    upstream = relay(mini_sentry, options=options)
+
+    def check_project(
+        project_id, *, rules, cases: tuple[UserCase, ...], entry=upstream
+    ):
+        project = mini_sentry.add_basic_project_config(project_id)
+        # Replace the fixture's blanket email substitution so each project controls redaction.
+        project["config"]["piiConfig"]["applications"] = rules
+
+        for case in cases:
+            tx = transaction(IP, {})
+            tx["user"].update(case.supplied)
+            entry.send_event(project_id, tx)
+            event = mini_sentry.get_captured_envelope().get_transaction_event()
+            user = event.get("user") or {}
+            tags = event["spans"][0].get("sentry_tags") or {}
+            for key in ("id", "username", "email"):
+                assert user.get(key) == case.expected_user.get(key), (case.id, key)
+                assert tags.get(f"user.{key}") == case.expected_user.get(key), (
+                    case.id,
+                    key,
+                )
+            assert tags.get("user") == case.expected_tag, case.id
+            assert tags.get("user.ip") is None, case.id
+
+    check_project(
+        42,
+        rules={
+            "$user.ip_address": ["@ip"],
+            "$user.email": ["@email"],
+            "$user.username": ["@anything:mask"],
+        },
+        cases=(
+            UserCase(
+                id="replaced-ip",
+                supplied={},
+                expected_user={},
+                expected_tag=None,
+            ),  # The fixed [ip] replacement must never become a fallback ID.
+            UserCase(
+                id="trimmed-id",
+                supplied={"id": "a" * 129},
+                expected_user={"id": "a" * 125 + "..."},
+                expected_tag="id:" + "a" * 125 + "...",
+            ),  # Truncation leaves an identifier, unlike a PII replacement.
+            UserCase(
+                id="masked-username",
+                supplied={"username": "alice"},
+                expected_user={"username": "*****"},
+                expected_tag=None,
+            ),  # A masked username cannot supply the span's user identity.
+            UserCase(
+                id="replaced-email",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "[email]"},
+                expected_tag=None,
+            ),  # A shared placeholder would collapse distinct users into one.
+            UserCase(
+                id="id-with-replaced-email",
+                supplied={"email": "alice@example.org", "id": "alice"},
+                expected_user={"email": "[email]", "id": "alice"},
+                expected_tag="id:alice",
+            ),  # Replacing the email leaves the SDK ID usable.
+        ),
+    )
+    check_project(
+        43,
+        rules={
+            **HASH_USER_IP,
+            "$user.id": ["@anything:mask"],
+            "$user.email": ["@anything:mask"],
+            # The span rule must not hash an already scrubbed ID again.
+            "$span.sentry_tags.'user.id'": ["@anything:hash"],
+        },
+        cases=(
+            UserCase(
+                id="relay-hashed-ip",
+                supplied={},
+                expected_user={"id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),  # Relay marks the hash as pseudonymized, so it remains usable.
+            UserCase(
+                id="sdk-id-matching-hash",
+                supplied={"id": IP_HASH},
+                expected_user={"id": "*" * len(IP_HASH)},
+                expected_tag=None,
+            ),  # The same text from the SDK has no such metadata and gets masked.
+            UserCase(
+                id="empty-id-with-username",
+                supplied={"id": "", "username": "alice"},
+                expected_user={"username": "alice"},
+                expected_tag="username:alice",
+            ),
+            UserCase(
+                id="masked-id-with-username",
+                supplied={"id": "123", "username": "alice"},
+                expected_user={"id": "***", "username": "alice"},
+                expected_tag="username:alice",
+            ),  # Skip the masked ID and fall back to the clean username.
+            UserCase(
+                id="masked-email",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "*" * len("alice@example.org"), "id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),  # The mask cannot identify the user, so the IP hash supplies the ID.
+        ),
+    )
+
+    ingress = relay(upstream, options=options)
+    # The second Relay would discard a hash left in user.ip_address as an invalid IP.
+    check_project(
+        47,
+        entry=ingress,
+        rules={**HASH_USER_IP, "$user.email": ["@email"]},
+        cases=(
+            UserCase(
+                id="empty-identifiers-two-hops",
+                supplied={"id": "", "username": "", "email": ""},
+                expected_user={"id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),
+            UserCase(
+                id="replaced-email-two-hops",
+                supplied={"email": "alice@example.org"},
+                expected_user={"email": "[email]", "id": IP_HASH},
+                expected_tag=f"id:{IP_HASH}",
+            ),
+            UserCase(
+                id="username-with-replaced-email",
+                supplied={"email": "alice@example.org", "username": "alice"},
+                expected_user={"email": "[email]", "username": "alice"},
+                expected_tag="username:alice",
+            ),  # A usable username still takes precedence over the IP hash.
+        ),
+    )
+
+    geo = {
+        "city": "Linköping",
+        "country_code": "SE",
+        "region": "Sweden",
+        "subdivision": "Östergötland County",
+    }
+    # The same rule on the user and child must hash each copied value only once.
+    hash_rules = {
+        f"$user.geo.{key} || $span.sentry_tags.'user.geo.{key}'": ["@anything:hash"]
+        for key in geo
+    }
+    hashed_geo = {
+        key: hmac.digest(b"", value.encode(), "sha1").hex().upper()
+        for key, value in geo.items()
+    }
+    for project_id, rules, expected_geo in (
+        (45, {}, geo),
+        (46, {"$user.geo.city": ["@anything:remove"]}, {**geo, "city": None}),
+        (48, hash_rules, hashed_geo),
+    ):
+        project = mini_sentry.add_basic_project_config(project_id)
+        project["config"]["piiConfig"]["applications"] = rules
+        # Send through one and two Relays with the same project rules.
+        for entry in (upstream, ingress):
+            entry.send_event(project_id, transaction("89.160.20.112", {}))
+            event = mini_sentry.get_captured_envelope().get_transaction_event()
+            tags = event["spans"][0]["sentry_tags"]
+            for key, expected in expected_geo.items():
+                assert event["user"]["geo"].get(key) == expected
+                assert tags.get(f"user.geo.{key}") == expected

@@ -28,6 +28,7 @@ use relay_event_schema::protocol::{
     Measurements, ParsedIp, PerformanceScoreContext, ReplayContext, Request, Span, SpanId, SpanV2,
     Tags, Timestamp, TraceContext, TraceId, User, VALID_PLATFORMS,
 };
+use relay_pii::ProjectPiiProcessor;
 use relay_protocol::{
     Annotated, Empty, Error, ErrorKind, FiniteF64, FromValue, Getter, Meta, Object, Remark,
     RemarkType, TryFromFloatError, Value,
@@ -228,6 +229,45 @@ impl Default for NormalizationConfig<'_> {
     }
 }
 
+/// Normalizes an event.
+///
+/// Normalization consists of applying a series of transformations on the event
+/// payload based on the given configuration.
+pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfig) {
+    normalize_event_before_filter(event, config, Default::default()).expect("no PII rules");
+}
+
+/// Normalization deferred until after inbound filters and the sampling decision.
+///
+/// Both read the normalized user before PII scrubbing. Embedded spans inherit the
+/// scrubbed user, so their size limit must be applied after deriving the tags.
+#[derive(Debug, Default)]
+pub struct PendingEventNormalization {
+    span_processing: Option<FinalProcessing>,
+}
+
+impl PendingEventNormalization {
+    /// Scrubs the accepted user before copying any identifying fields into embedded spans.
+    pub fn finish(
+        self,
+        event: &mut Annotated<Event>,
+        rules: ProjectPiiProcessor<'_>,
+        max_tag_value_length: usize,
+        span_allowed_hosts: &[String],
+    ) -> processor::ProcessingResult {
+        if let Some(event) = event.value_mut() {
+            if let Some(user) = event.user.value_mut() {
+                rules.scrub_event_user(user)?;
+            }
+            if let Some(processing) = self.span_processing {
+                extract_span_tags_from_event(event, max_tag_value_length, span_allowed_hosts);
+                processing.apply(event, EventField::Spans.into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FinalProcessing {
     trim: bool,
@@ -250,18 +290,20 @@ impl FinalProcessing {
     }
 }
 
-/// Normalizes an event.
-///
-/// Normalization consists of applying a series of transformations on the event
-/// payload based on the given configuration.
-pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfig) {
+/// Normalizes the event for inbound filters before scrubbing the user for span tags.
+pub fn normalize_event_before_filter(
+    event: &mut Annotated<Event>,
+    config: &NormalizationConfig,
+    rules: ProjectPiiProcessor<'_>,
+) -> Result<PendingEventNormalization, ProcessingAction> {
+    let mut pending = PendingEventNormalization::default();
     let final_processing = FinalProcessing {
         trim: config.enable_trimming,
         remove_other: config.remove_other,
         emit_errors: config.emit_event_errors,
     };
     let Annotated(Some(event), meta) = event else {
-        return;
+        return Ok(pending);
     };
 
     // Convert legacy data structures to current format
@@ -272,9 +314,35 @@ pub fn normalize_event(event: &mut Annotated<Event>, config: &NormalizationConfi
         let _ = schema::SchemaProcessor::new().process_event(event, meta, ProcessingState::root());
 
         normalize(event, meta, config);
+
+        if config.enrich_spans {
+            // TODO: Derive span tags and segment names from trimmed fields. Without a PII
+            // config, a child span can keep the full user ID after the event's ID is trimmed.
+            if !rules.is_empty() && event.spans.value().is_some_and(|spans| !spans.is_empty()) {
+                pending.span_processing = Some(final_processing);
+            } else {
+                extract_span_tags_from_event(
+                    event,
+                    config.max_tag_value_length,
+                    config.span_allowed_hosts,
+                );
+            }
+            extract_segment_name_from_event(event, config.max_tag_value_length);
+        }
+
+        if let Some(context) = event.context_mut::<TraceContext>() {
+            context.client_sample_rate = Annotated::from(config.client_sample_rate);
+        }
     }
 
-    final_processing.apply(event, EnumSet::all());
+    // Inbound filters read event fields. Finish embedded spans once their user tags are available.
+    let fields = if pending.span_processing.is_some() {
+        !EventField::Spans
+    } else {
+        EnumSet::all()
+    };
+    final_processing.apply(event, fields);
+    Ok(pending)
 }
 
 /// Normalizes the given event based on the given config.
@@ -378,19 +446,6 @@ fn normalize(event: &mut Event, meta: &mut Meta, config: &NormalizationConfig) {
         span::normalize_dsc_for_event_spans(event, config);
         span::normalize_app_start_spans(event);
         span::exclusive_time::compute_span_exclusive_time(event);
-    }
-
-    if config.enrich_spans {
-        extract_span_tags_from_event(
-            event,
-            config.max_tag_value_length,
-            config.span_allowed_hosts,
-        );
-        extract_segment_name_from_event(event, config.max_tag_value_length);
-    }
-
-    if let Some(context) = event.context_mut::<TraceContext>() {
-        context.client_sample_rate = Annotated::from(config.client_sample_rate);
     }
 }
 
@@ -1803,6 +1858,7 @@ mod tests {
     use insta::assert_debug_snapshot;
     use itertools::Itertools;
     use relay_event_schema::protocol::{Breadcrumb, Csp, DebugMeta, DeviceContext, Values};
+    use relay_pii::PiiConfig;
     use relay_protocol::{SerializableAnnotated, get_value};
     use serde_json::json;
 
@@ -6171,19 +6227,26 @@ mod tests {
             }]
         }"#;
         let mut event = Annotated::<Event>::from_json(json).unwrap();
-        let processing = FinalProcessing {
-            trim: true,
+        let config = NormalizationConfig {
+            enrich_spans: true,
             remove_other: true,
-            emit_errors: true,
+            emit_event_errors: true,
+            ..Default::default()
         };
-        processing.apply(event.value_mut().as_mut().unwrap(), !EventField::Spans);
+        let pii = PiiConfig::default();
+        let rules = ProjectPiiProcessor::new(Some(&pii), None);
+        let pending = normalize_event_before_filter(&mut event, &config, rules).unwrap();
         assert_eq!(get_value!(event.errors).unwrap().len(), 1);
         assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
 
-        processing.apply(
-            event.value_mut().as_mut().unwrap(),
-            EventField::Spans.into(),
-        );
+        pending
+            .finish(
+                &mut event,
+                rules,
+                config.max_tag_value_length,
+                config.span_allowed_hosts,
+            )
+            .unwrap();
         assert_eq!(get_value!(event.errors).unwrap().len(), 2);
         assert_eq!(get_value!(event.errors[0].name).unwrap(), "unknown");
         assert_eq!(get_value!(event.errors[1].name).unwrap(), "spans.0.status");
