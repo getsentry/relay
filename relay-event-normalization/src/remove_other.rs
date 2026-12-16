@@ -1,8 +1,8 @@
-use relay_event_schema::processor::{ProcessValue, ProcessingResult, ProcessingState, Processor};
-use relay_event_schema::protocol::{Breadcrumb, Event};
+use relay_event_schema::processor::{ProcessFields, ProcessingResult, ProcessingState, Processor};
+use relay_event_schema::protocol::{Breadcrumb, BreadcrumbField, Event, EventField};
 use relay_protocol::{Annotated, ErrorKind, Meta, Object, Value};
 
-/// Replace remaining values and all existing meta with an errors.
+/// Replace unknown values and their metadata with invalid attribute errors.
 fn create_errors(other: &mut Object<Value>) {
     for value in other.values_mut() {
         *value = Annotated::from_error(ErrorKind::InvalidAttribute, None);
@@ -33,14 +33,8 @@ impl Processor for RemoveOtherProcessor {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        // Move the current map out so we don't clear it in `process_other`
-        let mut other = std::mem::take(&mut breadcrumb.other);
-        create_errors(&mut other);
-
-        // Recursively clean all `other`s now. Note that this won't touch the event's other
-        breadcrumb.process_child_values(self, state)?;
-        breadcrumb.other = other;
-        Ok(())
+        create_errors(&mut breadcrumb.other);
+        breadcrumb.process_fields(self, state, !BreadcrumbField::Other)
     }
 
     fn process_event(
@@ -49,27 +43,19 @@ impl Processor for RemoveOtherProcessor {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        // Move the current map out so we don't clear it in `process_other`
-        let mut other = std::mem::take(&mut event.other);
-
         // Drop Sentry internal attributes
-        other.remove("metadata");
-        other.remove("hashes");
+        event.other.remove("metadata");
+        event.other.remove("hashes");
 
         // Drop known legacy attributes at top-level without errors
-        other.remove("applecrashreport");
-        other.remove("device");
-        other.remove("repos");
-        other.remove("query");
+        event.other.remove("applecrashreport");
+        event.other.remove("device");
+        event.other.remove("repos");
+        event.other.remove("query");
 
-        // Replace remaining values and all existing meta with an errors
-        create_errors(&mut other);
-
-        // Recursively clean all `other`s now. Note that this won't touch the event's other
-        event.process_child_values(self, state)?;
-
-        event.other = other;
-        Ok(())
+        // Keep these errors while process_other clears unknown fields on nested objects.
+        create_errors(&mut event.other);
+        event.process_fields(self, state, !EventField::Other)
     }
 }
 
