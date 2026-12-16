@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Remove masked or replaced user tags from transaction spans in `pii_strip_event`. ([#6849](https://github.com/getsentry/relay/pull/6849))
+- In `pii_strip_event`, only use a hash of the entire IP address as a fallback `user.id` and apply user ID scrubbing rules to it. ([#6866](https://github.com/getsentry/relay/pull/6866))
 - Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))
 - Fix `pii_strip_event` skipping original strings in `_meta` when PII rules target a field by path. ([#6856](https://github.com/getsentry/relay/pull/6856))
 
