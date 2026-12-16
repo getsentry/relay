@@ -108,7 +108,7 @@ pub(crate) fn extract_span_tags_from_event(
         return;
     }
 
-    let shared = extract_shared_tags(event, max_tag_value_size, SpanTarget::Embedded);
+    let shared = extract_shared_tags(event, max_tag_value_size, TagTarget::EmbeddedSpan);
     if let Some(spans) = event.spans.value_mut() {
         extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, &shared);
     }
@@ -123,7 +123,7 @@ pub fn extract_span_tags(
     max_tag_value_size: usize,
     span_allowed_hosts: &[String],
 ) {
-    let shared = extract_shared_tags(event, max_tag_value_size, SpanTarget::Segment);
+    let shared = extract_shared_tags(event, max_tag_value_size, TagTarget::TransactionSpan);
     extract_tags_for_spans(spans, max_tag_value_size, span_allowed_hosts, &shared);
 }
 
@@ -329,15 +329,17 @@ impl SharedTags {
     }
 }
 
-enum SpanTarget {
-    Embedded,
-    Segment,
+enum TagTarget {
+    /// A span supplied in `event.spans`.
+    EmbeddedSpan,
+    /// The span created from the transaction itself.
+    TransactionSpan,
 }
 
 /// Extracts tags shared by every span.
 ///
 /// Tags longer than `max_tag_value_size` bytes will be truncated.
-fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTarget) -> SharedTags {
+fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: TagTarget) -> SharedTags {
     let mut tags = SharedTags::default();
 
     if let Some(release) = event.release.as_str() {
@@ -350,11 +352,12 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize, target: SpanTar
         }
 
         // Embedded spans are scrubbed after tag extraction. Keep the user's redactions
-        // so we don't hash the same text twice. The segment omits removed fields entirely.
+        // so we don't hash the same text twice. The transaction span omits removed
+        // fields entirely.
         let user_tag = |value: Option<&str>, source: &Meta| {
             let source = match target {
-                SpanTarget::Embedded => source,
-                SpanTarget::Segment => &Meta::default(),
+                TagTarget::EmbeddedSpan => source,
+                TagTarget::TransactionSpan => &Meta::default(),
             };
             match value {
                 Some(s) => truncate_tag(s.to_owned(), max_tag_value_size, source),
