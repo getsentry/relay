@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Internal**:
+
+- Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
+
 ## 26.12.0
 
 **Breaking Changes**:
@@ -43,7 +49,6 @@
 
 **Internal**:
 
-- Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
 - Add `processing.kafka_config_blob` to use the shared Kafka config blob, for example via `${file:...}`. ([#6818](https://github.com/getsentry/relay/pull/6818))
 - Use Arroyo's producer metrics instead of Relay's own. ([#6636](https://github.com/getsentry/relay/pull/6636))
 - Recognize the `projects:relay-client-asn-lookup` flag in project configs. ([#6751](https://github.com/getsentry/relay/pull/6751))
