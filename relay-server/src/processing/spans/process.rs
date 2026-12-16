@@ -520,10 +520,12 @@ mod tests {
 
     fn normalize_span(
         span: &mut Annotated<SpanV2>,
+        ingress: Option<&Ingress>,
+        settings: Settings,
         headers: &EnvelopeHeaders,
         ctx: Context<'_>,
     ) -> Result<()> {
-        let batch = BatchNormalization::new(headers, None, Settings::default());
+        let batch = BatchNormalization::new(headers, ingress.cloned(), settings);
         super::normalize_span(span, headers, &batch, None, None, ctx)
     }
 
@@ -1159,7 +1161,7 @@ mod tests {
         let (mut span, headers, ctx) =
             prepare_normalize_span_params(&[(SENTRY__RELEASE, &release)], &[]);
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         let attrs = span.value().unwrap().attributes.value().unwrap();
         assert!(attrs.get_value(SENTRY__RELEASE).is_none());
@@ -1170,7 +1172,7 @@ mod tests {
         let (mut span, headers, ctx) = prepare_normalize_span_params(&[], &[]);
         span.value_mut().as_mut().unwrap().is_segment = Annotated::new(true);
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(&span, &[("sentry.trace.status", "ok")], &[]);
     }
@@ -1185,7 +1187,7 @@ mod tests {
             &[],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1213,7 +1215,7 @@ mod tests {
             &[],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1243,7 +1245,7 @@ mod tests {
             &[("http.response.status_code", 502.)],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1270,7 +1272,7 @@ mod tests {
             &[("http.response.status_code", 502.)],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1303,7 +1305,7 @@ mod tests {
             ],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1335,7 +1337,7 @@ mod tests {
             &[("http.response.status_code", 502.)],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1363,7 +1365,7 @@ mod tests {
             &[],
         );
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1391,7 +1393,7 @@ mod tests {
         let (mut span, headers, ctx) =
             prepare_normalize_span_params(&[(HTTP__METHOD, "GET"), (SENTRY__KIND, "server")], &[]);
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
@@ -1414,7 +1416,7 @@ mod tests {
         let (mut span, headers, ctx) =
             prepare_normalize_span_params(&[(GEN_AI__SYSTEM, "some system")], &[]);
 
-        normalize_span(&mut span, &headers, ctx).unwrap();
+        normalize_span(&mut span, None, Default::default(), &headers, ctx).unwrap();
 
         assert_attributes_contains(
             &span,
