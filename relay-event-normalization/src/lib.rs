@@ -6,6 +6,7 @@
     html_favicon_url = "https://raw.githubusercontent.com/getsentry/relay/master/artwork/relay-icon.png"
 )]
 
+mod client_ip;
 mod clock_drift;
 pub mod eap;
 mod event;
@@ -41,7 +42,7 @@ pub use trimming::TrimmingProcessor;
 pub use user_agent::*;
 
 pub use self::clock_drift::*;
-pub use self::geo::*;
+pub use self::geo::{AsnLookup, CityLookup, GeoIpError};
 
 pub use sentry_release_parser::{validate_environment, validate_release};
 

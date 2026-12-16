@@ -6,7 +6,7 @@
 //!  - Gauges and cumulative non-monotonic sums become a `gauge`.
 //!  - Monotonic delta sums become a `counter`.
 //!  - Delta histograms and exponential histograms become a `histogram` with a [`HistogramValue`],
-//!    which holds the non-empty buckets downscaled to at most [`MAX_STORED_BUCKETS`] buckets. The
+//!    which holds the non-empty buckets downscaled to at most `max_stored_buckets` buckets. The
 //!    [`HistogramKind`], the exponential scale and the merge shift describe how the stored buckets
 //!    relate to the original ones.
 //!
@@ -36,9 +36,6 @@ const START_TIMESTAMP_NANOS: &str = "sentry._internal.start_timestamp_nanos";
 /// The maximum amount of buckets of a histogram data point, or of each side of an exponential
 /// histogram data point, larger data points are rejected.
 const MAX_HISTOGRAM_BUCKETS: usize = 160;
-
-/// The maximum amount of non-empty buckets stored for a histogram data point.
-const MAX_STORED_BUCKETS: usize = 32;
 
 /// The range of exponential histogram scales supported by OpenTelemetry SDKs.
 const EXPONENTIAL_SCALES: std::ops::RangeInclusive<i32> = -10..=20;
@@ -88,11 +85,14 @@ impl std::iter::Sum for Dropped {
 /// to limit the expanded size of a metric without materializing all of its trace metrics. The
 /// conversion stops at the first error returned by `sink`.
 ///
+/// Histograms are downscaled to at most `max_stored_buckets` non-empty buckets.
+///
 /// Returns the amount of data points and exemplars which could not be converted.
 pub fn otel_to_sentry_trace_metrics<E>(
     otel_metric: OtelMetric,
     resource: Option<&Resource>,
     scope: Option<&InstrumentationScope>,
+    max_stored_buckets: usize,
     sink: &mut impl FnMut(TraceMetric) -> Result<(), E>,
 ) -> Result<Dropped, E> {
     let OtelMetric {
@@ -114,6 +114,7 @@ pub fn otel_to_sentry_trace_metrics<E>(
         name,
         unit: otel_unit_to_sentry_unit(&unit),
         attributes,
+        max_stored_buckets,
     };
 
     let is_delta = |temporality| temporality == AggregationTemporality::Delta as i32;
@@ -226,6 +227,8 @@ struct Metric {
     name: String,
     unit: MetricUnit,
     attributes: Attributes,
+    /// The maximum amount of non-empty buckets stored for a histogram data point.
+    max_stored_buckets: usize,
 }
 
 /// Information shared by all trace metrics created from the same data point.
@@ -447,7 +450,12 @@ fn histogram_point<E>(
         },
         exemplars,
     };
-    let buckets = histogram_buckets(histogram.aggregates, &bucket_counts, &explicit_bounds);
+    let buckets = histogram_buckets(
+        histogram.aggregates,
+        &bucket_counts,
+        &explicit_bounds,
+        metric.max_stored_buckets,
+    );
     histogram.convert(metric, buckets, sink)
 }
 
@@ -492,6 +500,7 @@ fn exponential_histogram_point<E>(
         (zero_count, zero_threshold),
         positive.unwrap_or_default(),
         negative.unwrap_or_default(),
+        metric.max_stored_buckets,
     );
     histogram.convert(metric, buckets, sink)
 }
@@ -663,6 +672,7 @@ fn histogram_buckets(
     aggregates: Aggregates,
     counts: &[u64],
     bounds: &[f64],
+    max_buckets: usize,
 ) -> Result<Buckets, Invalid> {
     let Aggregates {
         count,
@@ -733,7 +743,7 @@ fn histogram_buckets(
         }
     }
 
-    let shift = downscale_shift(&[&buckets], 0);
+    let shift = downscale_shift(&[&buckets], 0, max_buckets);
     let mut buckets: Vec<_> = downscale(&buckets, shift).collect();
     clamp(&mut buckets, aggregates);
 
@@ -751,6 +761,7 @@ fn exponential_buckets(
     (zero_count, zero_threshold): (u64, f64),
     positive: exponential_histogram_data_point::Buckets,
     negative: exponential_histogram_data_point::Buckets,
+    max_buckets: usize,
 ) -> Result<Buckets, Invalid> {
     if !zero_threshold.is_finite() || !EXPONENTIAL_SCALES.contains(&scale) {
         return Err(Invalid::Buckets);
@@ -759,7 +770,11 @@ fn exponential_buckets(
     let negative = exponential_side(scale, negative).ok_or(Invalid::Buckets)?;
     let positive = exponential_side(scale, positive).ok_or(Invalid::Buckets)?;
     // Both sides share the scale, the zero bucket can not be merged.
-    let shift = downscale_shift(&[&negative, &positive], usize::from(zero_count > 0));
+    let shift = downscale_shift(
+        &[&negative, &positive],
+        usize::from(zero_count > 0),
+        max_buckets,
+    );
 
     let mut buckets: Vec<_> = downscale(&negative, shift)
         .rev()
@@ -824,12 +839,12 @@ fn exponential_side(
     Some(buckets)
 }
 
-/// Returns the smallest shift which downscales all sides to at most [`MAX_STORED_BUCKETS`] in
+/// Returns the smallest shift which downscales all sides to at most `max_buckets` in
 /// total, including `reserved` buckets which are not downscaled.
-fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize) -> u32 {
+fn downscale_shift(sides: &[&[(i64, Bucket)]], reserved: usize, max_buckets: usize) -> u32 {
     let count = |shift| -> usize { sides.iter().map(|s| downscale(s, shift).count()).sum() };
     (0..i64::BITS)
-        .find(|&shift| reserved + count(shift) <= MAX_STORED_BUCKETS)
+        .find(|&shift| reserved + count(shift) <= max_buckets)
         .unwrap_or(i64::BITS - 1)
 }
 
@@ -871,6 +886,9 @@ mod tests {
 
     use super::*;
 
+    /// The maximum amount of stored histogram buckets used by the tests, the global config default.
+    const MAX_STORED_BUCKETS: usize = 32;
+
     fn convert(metric: serde_json::Value) -> (Vec<Annotated<TraceMetric>>, Dropped) {
         convert_with(serde_json::from_value(metric).unwrap(), None, None)
     }
@@ -881,10 +899,16 @@ mod tests {
         scope: Option<&InstrumentationScope>,
     ) -> (Vec<Annotated<TraceMetric>>, Dropped) {
         let mut metrics = Vec::new();
-        let dropped = otel_to_sentry_trace_metrics(metric, resource, scope, &mut |metric| {
-            metrics.push(Annotated::new(metric));
-            Ok::<_, ()>(())
-        })
+        let dropped = otel_to_sentry_trace_metrics(
+            metric,
+            resource,
+            scope,
+            MAX_STORED_BUCKETS,
+            &mut |metric| {
+                metrics.push(Annotated::new(metric));
+                Ok::<_, ()>(())
+            },
+        )
         .unwrap();
         (metrics, dropped)
     }
@@ -1232,6 +1256,29 @@ mod tests {
         );
         assert_eq!(value.merge_shift.value(), Some(&1));
         assert_eq!(value.scale.value(), None);
+    }
+
+    #[test]
+    fn test_parse_histogram_max_stored_buckets() {
+        // 8 non-empty buckets with a limit of 4 merge neighbouring buckets once.
+        let metric = serde_json::from_value(histogram(serde_json::json!({
+            "count": "8",
+            "bucketCounts": vec!["1"; 8],
+            "explicitBounds": (1..8).map(f64::from).collect::<Vec<_>>()
+        })))
+        .unwrap();
+
+        let mut metrics = Vec::new();
+        let dropped = otel_to_sentry_trace_metrics(metric, None, None, 4, &mut |metric| {
+            metrics.push(Annotated::new(metric));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+
+        assert_eq!(dropped, Dropped::default());
+        let value = histogram_value(&metrics[0]);
+        assert_eq!(values(&value.bucket_counts), vec![2; 4]);
+        assert_eq!(value.merge_shift.value(), Some(&1));
     }
 
     #[test]
@@ -1709,10 +1756,11 @@ mod tests {
         .unwrap();
 
         let mut converted = 0;
-        let result = otel_to_sentry_trace_metrics(metric, None, None, &mut |_| {
-            converted += 1;
-            if converted == 3 { Err(()) } else { Ok(()) }
-        });
+        let result =
+            otel_to_sentry_trace_metrics(metric, None, None, MAX_STORED_BUCKETS, &mut |_| {
+                converted += 1;
+                if converted == 3 { Err(()) } else { Ok(()) }
+            });
 
         assert_eq!(result, Err(()));
         assert_eq!(converted, 3);

@@ -1,4 +1,4 @@
-// TODO: Fix casts between RelayGeoIpLookup and GeoIpLookup
+// TODO: Fix casts between RelayGeoIpLookup and CityLookup
 #![allow(clippy::cast_ptr_alignment)]
 #![deny(unused_must_use)]
 #![allow(clippy::derive_partial_eq_without_eq)]
@@ -12,11 +12,11 @@ use std::sync::OnceLock;
 use chrono::{DateTime, Utc};
 use relay_dynamic_config::{GlobalConfig, ProjectConfig};
 use relay_event_normalization::{
-    BreakdownsConfig, ClientHints, EventValidationConfig, GeoIpLookup, NormalizationConfig,
+    BreakdownsConfig, CityLookup, ClientHints, EventValidationConfig, NormalizationConfig,
     RawUserAgentInfo, normalize_event, validate_event,
 };
 use relay_event_schema::processor::{ProcessingState, process_value, split_chunks};
-use relay_event_schema::protocol::{Event, IpAddr, VALID_PLATFORMS};
+use relay_event_schema::protocol::{Event, IpAddr, ParsedIp, VALID_PLATFORMS};
 use relay_pii::{
     DataScrubbingConfig, InvalidSelectorError, PiiConfig, PiiConfigError, PiiProcessor,
     SelectorSpec, selector_suggestions_from_value,
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn relay_split_chunks(
 #[relay_ffi::catch_unwind]
 pub unsafe extern "C" fn relay_geoip_lookup_new(path: *const c_char) -> *mut RelayGeoIpLookup {
     let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-    let lookup = GeoIpLookup::open(path.as_ref())?;
+    let lookup = CityLookup::open(path.as_ref())?;
     Box::into_raw(Box::new(lookup)) as *mut RelayGeoIpLookup
 }
 
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn relay_geoip_lookup_new(path: *const c_char) -> *mut Rel
 #[relay_ffi::catch_unwind]
 pub unsafe extern "C" fn relay_geoip_lookup_free(lookup: *mut RelayGeoIpLookup) {
     if !lookup.is_null() {
-        let lookup = lookup as *mut GeoIpLookup;
+        let lookup = lookup as *mut CityLookup;
         let _dropped = unsafe { Box::from_raw(lookup) };
     }
 }
@@ -247,7 +247,10 @@ pub unsafe extern "C" fn relay_store_normalizer_normalize_event(
         protocol_version: config.protocol_version.clone(),
         key_id: config.key_id.clone(),
         grouping_config: config.grouping_config.clone(),
-        client_ip: config.client_ip.as_ref(),
+        client_ip: match config.client_ip.as_ref().map(IpAddr::parsed) {
+            Some(ParsedIp::Address(ip)) => Some(ip),
+            Some(ParsedIp::Auto | ParsedIp::Replacement) | None => None,
+        },
         infer_ip_address: false, // only supported in relay
         client_sample_rate: config.client_sample_rate,
         user_agent: RawUserAgentInfo {
@@ -265,7 +268,8 @@ pub unsafe extern "C" fn relay_store_normalizer_normalize_event(
         max_tag_value_length: usize::MAX,
         span_description_rules: None,
         performance_score: None,
-        geoip_lookup: None,      // only supported in relay
+        asn_lookup: None,
+        city_lookup: None,       // only supported in relay
         ai_model_metadata: None, // only supported in relay
         enable_trimming: config.enable_trimming.unwrap_or_default(),
         measurements: None,

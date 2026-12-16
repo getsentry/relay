@@ -1,5 +1,5 @@
-use relay_browser_reporting::SourceFile;
-use relay_browser_reporting::coop::{Body, Disposition};
+use relay_browser_reporting::coop::{Body, ReportType};
+use relay_browser_reporting::{Disposition, SourceFile};
 use relay_conventions::{attributes::*, interpolate};
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
 
@@ -7,28 +7,28 @@ use crate::browser_report_to_sentry::attributes::*;
 
 fn create_message(body: &Body) -> String {
     let policy = &body.effective_policy;
-    let enforced = body.disposition == Disposition::Enforce;
 
-    match body.ty.as_str() {
-        "navigation-to-response" if enforced => format!(
-            "COOP '{policy}' moved the page to a new browsing context group when navigating to it"
+    match (&body.ty, &body.property, &body.disposition) {
+        (
+            ReportType::NavigationToResponse | ReportType::NavigationFromResponse,
+            _,
+            Disposition::Enforce,
+        ) => format!("COOP '{policy}' loaded a page in a new browsing context group"),
+        (
+            ReportType::NavigationToResponse | ReportType::NavigationFromResponse,
+            _,
+            Disposition::Reporting,
+        ) => format!(
+            "COOP '{policy}' would have loaded a page in a new browsing context group, but did not due to report-only configuration"
         ),
-        "navigation-to-response" => format!(
-            "COOP '{policy}' would move the page to a new browsing context group when navigating to it, but does not due to report only configuration"
+        (_, Some(property), Disposition::Enforce) => {
+            format!("COOP '{policy}' blocked access to '{property}'")
+        }
+        (_, Some(property), Disposition::Reporting) => format!(
+            "COOP '{policy}' would have blocked access to '{property}', but did not due to report-only configuration"
         ),
-        "navigation-from-response" if enforced => format!(
-            "COOP '{policy}' moved the next page to a new browsing context group when navigating away"
-        ),
-        "navigation-from-response" => format!(
-            "COOP '{policy}' would move the next page to a new browsing context group when navigating away, but does not due to report only configuration"
-        ),
-        ty => match &body.property {
-            Some(property) if enforced => {
-                format!("COOP '{policy}' blocked access to '{property}' ({ty})")
-            }
-            Some(property) => format!("COOP '{policy}' would block access to '{property}' ({ty})"),
-            None => format!("COOP '{policy}' violation ({ty})"),
-        },
+        // Branch only reached if browser doesn't follow spec.
+        (ty, _, _) => format!("COOP '{policy}' violation ({ty})"),
     }
 }
 
@@ -50,11 +50,13 @@ pub fn create_log_from_coop_body(body: Body, mut attributes: Attributes) -> OurL
         source_file,
     } = body;
 
-    add_attribute!(
-        attributes,
-        BROWSER__REPORT__REPORT_ONLY,
-        disposition == Disposition::Reporting
-    );
+    if !matches!(disposition, Disposition::Unknown(_)) {
+        add_attribute!(
+            attributes,
+            BROWSER__REPORT__REPORT_ONLY,
+            disposition == Disposition::Reporting
+        );
+    }
     add_string_attribute!(attributes, BROWSER__REPORT__COOP__TYPE, ty);
     add_string_attribute!(
         attributes,

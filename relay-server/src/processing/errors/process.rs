@@ -1,4 +1,4 @@
-use relay_event_normalization::GeoIpLookup;
+use relay_event_normalization::CityLookup;
 use relay_event_schema::protocol::EventId;
 use relay_quotas::DataCategory;
 
@@ -163,7 +163,7 @@ pub fn finalize(
 
 pub fn normalize(
     error: &mut Managed<ExpandedError>,
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
     ctx: Context<'_>,
 ) -> Result<(), Rejected<Error>> {
     let scoping = error.scoping();
@@ -175,7 +175,7 @@ pub fn normalize(
             error.fully_normalized,
             scoping.project_id,
             ctx,
-            geoip_lookup,
+            city_lookup,
         )?;
 
         Ok::<_, Error>(())
