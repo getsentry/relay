@@ -13,6 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+convert_case = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true }
 synstructure = { workspace = true }
