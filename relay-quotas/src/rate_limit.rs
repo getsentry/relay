@@ -257,9 +257,7 @@ impl RateLimit {
     }
 }
 
-/// A wrapper for RateLimits that can only be constructed by [`RateLimits::propagatable`], ensuring
-/// that we only include dimensioned rate limits if the client understands them _and_
-/// they were triggered by the client's request.
+/// Rate limits filtered by [`RateLimits::propagatable`] for the current request.
 #[derive(Debug)]
 pub struct PropagatableRateLimits(RateLimits);
 
@@ -571,18 +569,14 @@ impl RateLimits {
 
     /// Returns only the set of rate limits that can be propagated upstream.
     ///
-    /// Dimensioned rate limits are only propagated if the client supports them,
-    /// and if they were triggered by the client's current request.
+    /// A limit is included if all its dimensions match the request. Pass an empty
+    /// map for clients that do not support dimensioned rate limits.
     pub fn propagatable(&self, request_dimensions: &DimensionMap) -> PropagatableRateLimits {
         let mut propagatable = RateLimits::new();
 
-        for limits in self.limits.values() {
-            {
-                for limit in limits {
-                    if request_dimensions.is_superset_of(&limit.dimensions) {
-                        propagatable.add(limit.clone());
-                    }
-                }
+        for limit in self {
+            if request_dimensions.is_superset_of(&limit.dimensions) {
+                propagatable.add(limit.clone());
             }
         }
 
@@ -2156,7 +2150,7 @@ mod tests {
     fn test_propagatable_is_empty_without_plain_limits() {
         assert!(
             RateLimits::new()
-                .propagatable(DimensionMap::empty())
+                .propagatable(&DimensionMap::empty())
                 .is_empty()
         );
 
@@ -2166,7 +2160,7 @@ mod tests {
             &check_in("prod", "cron1"),
         ));
 
-        let propagatable = limits.propagatable(DimensionMap::empty());
+        let propagatable = limits.propagatable(&DimensionMap::empty());
         assert!(propagatable.is_empty());
         assert!(!propagatable.is_limited());
         assert!(propagatable.longest().is_none());
@@ -2181,9 +2175,22 @@ mod tests {
         ));
         limits.add(limit_for(&monitor_quota(None), &check_in("prod", "cron1")));
 
-        let propagatable = limits.propagatable();
+        let propagatable = limits.propagatable(&DimensionMap::empty());
         assert_eq!(propagatable.iter().count(), 1);
         assert!(propagatable.iter().all(|limit| limit.dimensions.is_empty()));
+    }
+
+    #[test]
+    fn test_propagatable_matches_request_dimensions() {
+        let request = check_in("prod", "cron1");
+        let quota = monitor_quota(group_by([Dimension::CheckInSlug]));
+        let matching = limit_for(&quota, &request);
+        let mut limits = RateLimits::new();
+        limits.add(matching.clone());
+        limits.add(limit_for(&quota, &check_in("prod", "cron2")));
+
+        let propagatable = limits.propagatable(&request.dimensions);
+        assert_eq!(propagatable.iter().collect::<Vec<_>>(), [&matching]);
     }
 
     #[test]
@@ -2238,7 +2245,7 @@ mod tests {
         let current = cached.current_limits();
         assert!(current.check(&check_in("dev", "cron1")).is_limited());
         assert!(!current.check(&check_in("prod", "cron2")).is_limited());
-        assert!(current.propagatable().is_empty());
+        assert!(current.propagatable(&DimensionMap::empty()).is_empty());
     }
 
     #[test]

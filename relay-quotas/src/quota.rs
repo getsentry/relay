@@ -3,7 +3,7 @@ use std::fmt::{self, Write};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use fnv::FnvHasher;
 use relay_base_schema::metrics::MetricNamespace;
@@ -145,34 +145,16 @@ pub struct ItemScoping {
 }
 
 /// A map of Dimension -> String
-#[derive(Default, Debug, Clone, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct DimensionMap {
     dimensions: Arc<BTreeMap<Dimension, DimensionMapValue>>,
     hash: u64,
 }
 
-impl DimensionMap {
-    const EMPTY: Arc<BTreeMap<Dimension, DimensionMapValue>> = Arc::new(BTreeMap::new());
-
-    pub fn empty() -> Self {
-        Self {
-            dimensions: Self::EMPTY,
-            hash: empty,
-        }
-    }
-
-    /// Returns `true` if all keys of `other` are present in the current map, and their values match.
-    pub fn is_superset_of(&self, other: &Self) -> bool {
-        for (other_key, other_value) in other.dimensions.iter() {
-            let Some(value) = self.dimensions.get(other_key) else {
-                return false;
-            };
-            if value != other_value {
-                return false;
-            }
-        }
-        true
+impl Default for DimensionMap {
+    fn default() -> Self {
+        Self::empty()
     }
 }
 
@@ -231,8 +213,22 @@ impl DimensionMap {
     /// The hash of an empty DimensionMap.
     pub const EMPTY_MAP_HASH: u64 = 0;
 
+    /// Returns a clone of the shared empty dimension map.
+    pub fn empty() -> Self {
+        static EMPTY: LazyLock<DimensionMap> = LazyLock::new(|| DimensionMap {
+            dimensions: Arc::new(BTreeMap::new()),
+            hash: DimensionMap::EMPTY_MAP_HASH,
+        });
+
+        EMPTY.clone()
+    }
+
     /// Construct a new DimensionMap from the supplied BTreeMap.
     pub fn new(dimensions: BTreeMap<Dimension, String>) -> DimensionMap {
+        if dimensions.is_empty() {
+            return Self::empty();
+        }
+
         let mut hash = Self::EMPTY_MAP_HASH;
 
         let dimensions = dimensions
@@ -268,6 +264,13 @@ impl DimensionMap {
     /// Returns true iff this map contains the specified dimension.
     pub fn has_dimension(&self, dim: &Dimension) -> bool {
         self.dimensions.contains_key(dim)
+    }
+
+    /// Returns `true` if every dimension in `other` has the same value in this map.
+    pub fn is_superset_of(&self, other: &Self) -> bool {
+        other
+            .iter()
+            .all(|(dim, value)| self.get(dim) == Some(value))
     }
 
     /// Returns a hashed value, using all and only the dimensions/values present in the supplied
@@ -370,9 +373,7 @@ impl ItemScoping {
     /// Checks whether this item has every dimension of the supplied quota_dimensions, with the same
     /// value.  If quota_dimensions is empty, this returns true.
     pub(crate) fn satisfies_quota_dimensions(&self, quota_dimensions: &DimensionMap) -> bool {
-        quota_dimensions
-            .iter()
-            .all(|(dim, value)| self.dimensions.get(dim) == Some(value))
+        self.dimensions.is_superset_of(quota_dimensions)
     }
 
     /// Returns `true` if the rate limit namespace matches the namespace of the item.
@@ -1422,6 +1423,21 @@ mod tests {
                 DataCategory::Monitor,
                 DimensionMap::new(BTreeMap::from_iter(dims.drain(..))),
             ),
+        }
+    }
+
+    #[test]
+    fn test_empty_dimension_maps_share_storage() {
+        let empty = DimensionMap::empty();
+        assert!(empty.is_empty());
+        assert_eq!(empty.dimension_hashes(), DimensionMap::EMPTY_MAP_HASH);
+
+        for map in [
+            DimensionMap::empty(),
+            DimensionMap::default(),
+            DimensionMap::new(BTreeMap::new()),
+        ] {
+            assert!(Arc::ptr_eq(&empty.dimensions, &map.dimensions));
         }
     }
 

@@ -2330,6 +2330,6 @@ mod tests {
         // This limit really does apply to the whole project, so it is kept for the cache even
         // though the item which produced it carried dimensions.
         assert!(limits.is_limited());
-        assert!(!limits.propagatable().is_empty());
+        assert!(!limits.propagatable(&DimensionMap::empty()).is_empty());
     }
 }

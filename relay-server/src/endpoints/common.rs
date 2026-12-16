@@ -456,6 +456,7 @@ pub async fn handle_managed_envelope(
         return Ok(HandledEnvelope {
             event_id,
             rate_limits: Default::default(),
+            request_dimensions: None,
         });
     }
 
@@ -471,6 +472,7 @@ pub async fn handle_managed_envelope(
         return Ok(HandledEnvelope {
             event_id,
             rate_limits,
+            request_dimensions: None,
         });
     }
 
@@ -488,6 +490,7 @@ pub async fn handle_managed_envelope(
         // Even if some envelope items have been queued, there might be active rate limits on
         // other items. Communicate these rate limits to the downstream (Relay or SDK).
         rate_limits,
+        request_dimensions: None,
     })
 }
 
@@ -514,9 +517,8 @@ impl HandledEnvelope {
     /// Check if any rate limits were enforced (i.e. led to one or more items being dropped) and
     /// return an error if so.
     pub fn check_rate_limits(self) -> Result<Option<EventId>, BadStoreRequest> {
-        // Only consider rate-limit verdicts that can even be propagated upstream--dimensioned
-        // ones cannot (yet) be done so, so silently swallow them.
-        let propagatable = self.rate_limits.propagatable(self.request_dimensions);
+        let dimensions = self.request_dimensions.unwrap_or_default();
+        let propagatable = self.rate_limits.propagatable(&dimensions);
         if propagatable.is_limited() {
             return Err(BadStoreRequest::RateLimited(propagatable));
         }
