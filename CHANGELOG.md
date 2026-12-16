@@ -4,6 +4,8 @@
 
 **Bug Fixes**:
 
+- Prevent replay events from using a scrubbed `request.env.REMOTE_ADDR` to fill in the user IP or derive a user ID. ([#6883](https://github.com/getsentry/relay/pull/6883))
+
 - Apply request IP scrubbing before inferring the user IP for filtering, user IDs, and span tags. City lookup can still use the original address. ([#6837](https://github.com/getsentry/relay/pull/6837))
 - Drop masked or replaced span user identities so placeholders such as `ip:[ip]` do not group unrelated users together. ([#6849](https://github.com/getsentry/relay/pull/6849))
 - Scrub transaction users before copying their identifiers and location into child span tags. Preserve redaction metadata to avoid hashing those tags twice. ([#6842](https://github.com/getsentry/relay/pull/6842))

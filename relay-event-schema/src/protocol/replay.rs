@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue, ProcessValue)]
 #[metastructure(process_func = "process_replay", value_type = "Replay")]
+#[metastructure(process_fields = "ReplayField")]
 pub struct Replay {
     /// Unique identifier of this event.
     ///
