@@ -47,7 +47,68 @@ impl Processor for RecordingProcessor {
 
 #[cfg(test)]
 mod tests {
+    use relay_event_schema::processor::{Pii, ProcessFields, ProcessingAction};
+    use relay_event_schema::protocol::{Event, EventField};
+    use relay_protocol::ErrorKind;
+
     use super::*;
+
+    #[test]
+    fn test_process_fields_visits_only_selected_fields() {
+        let mut event = Annotated::<Event>::from_json(
+            r#"{"transaction":"checkout","user":{"email":"alice@example.com"}}"#,
+        )
+        .unwrap()
+        .into_value()
+        .unwrap();
+
+        for (fields, expected) in [
+            (EventField::User.into(), "process_string(user.email)"),
+            (!EventField::User, "process_string(transaction)"),
+        ] {
+            let mut processor = RecordingProcessor(vec![]);
+            event
+                .process_fields(&mut processor, ProcessingState::root(), fields)
+                .unwrap();
+            assert_eq!(processor.0, [expected]);
+        }
+    }
+
+    #[test]
+    fn test_process_fields_preserves_skipped_fields_on_error() {
+        struct RejectEmail;
+
+        impl Processor for RejectEmail {
+            fn process_string(
+                &mut self,
+                _value: &mut String,
+                _meta: &mut Meta,
+                state: &ProcessingState<'_>,
+            ) -> ProcessingResult {
+                assert_eq!(state.path().to_string(), "user.email");
+                assert_eq!(state.pii(), Pii::True);
+                Err(ProcessingAction::InvalidTransaction("rejected"))
+            }
+        }
+
+        let mut event = Annotated::<Event>::from_json(r#"{"user":{"email":"alice@example.com"}}"#)
+            .unwrap()
+            .into_value()
+            .unwrap();
+        let error = Annotated::from_error(ErrorKind::InvalidAttribute, None);
+        event.other.insert("unknown".to_owned(), error.clone());
+
+        let result = event.process_fields(
+            &mut RejectEmail,
+            ProcessingState::root(),
+            !EventField::Other,
+        );
+        assert_eq!(
+            result,
+            Err(ProcessingAction::InvalidTransaction("rejected"))
+        );
+        assert_eq!(event.other["unknown"], error);
+    }
 
     #[test]
     fn test_enums_processor_calls() {
