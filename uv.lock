@@ -2,9 +2,9 @@ version = 1
 revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and (sys_platform == 'darwin' or sys_platform == 'linux')",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and (sys_platform == 'darwin' or sys_platform == 'linux')",
-    "python_full_version < '3.15' and (sys_platform == 'darwin' or sys_platform == 'linux')",
+    "(python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux')",
+    "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux')",
+    "(python_full_version < '3.15' and sys_platform == 'darwin') or (python_full_version < '3.15' and sys_platform == 'linux')",
 ]
 supported-markers = [
     "sys_platform == 'darwin' or sys_platform == 'linux'",
@@ -996,6 +996,7 @@ dev = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "requests" },
+    { name = "sentry-devenv" },
     { name = "sentry-protos" },
     { name = "sentry-sdk" },
     { name = "setuptools" },
@@ -1035,6 +1036,7 @@ dev = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "requests" },
+    { name = "sentry-devenv", specifier = ">=1.40.0" },
     { name = "sentry-protos" },
     { name = "sentry-sdk", specifier = "<3" },
     { name = "setuptools" },
@@ -1061,6 +1063,19 @@ dependencies = [
 sdist = { url = "https://sfw.security.sentry.io/pypi/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
     { url = "https://sfw.security.sentry.io/pypi/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl", hash = "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0", size = 73075, upload-time = "2026-05-14T19:25:26.443Z" },
+]
+
+[[package]]
+name = "sentry-devenv"
+version = "1.40.0"
+source = { registry = "https://sfw.security.sentry.io/pypi/simple" }
+dependencies = [
+    { name = "sentry-sdk" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://sfw.security.sentry.io/pypi/packages/41/37/bf2905d60a2f7b47b959a4de29660275d6fb9904c4837cc2e8cd52891d7b/sentry_devenv-1.40.0.tar.gz", hash = "sha256:a450248c333b1e8a8665c98cb0266b9aff7b3710c6cbd9a5dcda7eac91b94ad0", size = 82321, upload-time = "2026-11-10T21:19:15.721Z" }
+wheels = [
+    { url = "https://sfw.security.sentry.io/pypi/packages/17/b2/518a0876e9c344350e3b96a4c290a8ee37001753dba237ef3dd2857a0d71/sentry_devenv-1.40.0-py3-none-any.whl", hash = "sha256:abca5b8aa7afba0fc4aebbe33aba16bffd708074edf58f48b8c07071f75a9b55", size = 106187, upload-time = "2026-11-10T21:19:14.457Z" },
 ]
 
 [[package]]
