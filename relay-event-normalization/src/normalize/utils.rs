@@ -6,7 +6,9 @@
 use std::f64::consts::SQRT_2;
 
 use relay_conventions::attributes::HTTP__RESPONSE__STATUS_CODE;
-use relay_event_schema::protocol::{Event, ResponseContext, Span, TraceContext, User};
+use relay_event_schema::protocol::{
+    Event, ParsedIp, ResponseContext, Span, TraceContext, User, user_identifier,
+};
 use relay_protocol::Value;
 
 /// Used to decide when to extract mobile-specific tags.
@@ -107,10 +109,13 @@ pub fn extract_http_status_code(event: &Event) -> Option<String> {
 /// Computes the transaction event's "user" tag from the event's user.
 pub fn get_event_user_tag(user: &User) -> Option<String> {
     format_user_tag(
-        user.id.as_str(),
-        user.username.as_str(),
-        user.email.as_str(),
-        user.ip_address.as_str(),
+        user_identifier(&user.id).map(AsRef::as_ref),
+        user_identifier(&user.username).map(AsRef::as_ref),
+        user_identifier(&user.email).map(String::as_str),
+        user_identifier(&user.ip_address).and_then(|ip| match ip.parsed() {
+            ParsedIp::Address(_) => Some(ip.as_str()),
+            ParsedIp::Auto | ParsedIp::Replacement => None,
+        }),
     )
 }
 
@@ -218,9 +223,10 @@ pub fn calculate_cdf_score(value: f64, p10: f64, p50: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::utils::{get_event_user_tag, http_status_code_from_span};
     use relay_event_schema::protocol::{Span, User};
-    use relay_protocol::Annotated;
+    use relay_protocol::{Annotated, Remark, RemarkType};
+
+    use crate::utils::{get_event_user_tag, http_status_code_from_span};
 
     #[test]
     fn test_get_event_user_tag() {
@@ -247,6 +253,8 @@ mod tests {
         assert_eq!(get_event_user_tag(&user).unwrap(), "username:username");
 
         let user = User {
+            id: Annotated::new("".to_owned().into()),
+            username: Annotated::new("".to_owned().into()),
             email: Annotated::new("email".to_owned()),
             ip_address: Annotated::new("127.0.0.1".parse().unwrap()),
             ..User::default()
@@ -264,6 +272,23 @@ mod tests {
         let user = User::default();
 
         assert!(get_event_user_tag(&user).is_none());
+    }
+
+    #[test]
+    fn test_get_event_user_tag_skips_masked_username() {
+        let mut user = User {
+            username: Annotated::new("*****".to_owned().into()),
+            email: Annotated::new("digest".to_owned()),
+            ..User::default()
+        };
+        user.username
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Masked, "@anything:mask"));
+        user.email
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Pseudonymized, "@anything:hash"));
+
+        assert_eq!(get_event_user_tag(&user).as_deref(), Some("email:digest"));
     }
 
     #[test]
