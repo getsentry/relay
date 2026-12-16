@@ -7,6 +7,8 @@ use relay_conventions::attributes::{
 use relay_event_schema::protocol::{Attributes, OurLog, OurLogLevel};
 use relay_protocol::Annotated;
 
+use crate::browser_report_to_sentry::url_for_message;
+
 /// Integrity-specific human-readable text displayed
 fn create_message(body: &Body) -> String {
     let Body {
@@ -16,12 +18,14 @@ fn create_message(body: &Body) -> String {
         report_only,
     } = body;
 
+    let url = url_for_message(blocked_url);
+
     if *report_only {
         format!(
-            "Integrity policy would block {destination} from '{blocked_url}', but does not due to report only configuration"
+            "Integrity policy would have blocked {destination} from '{url}', but did not due to report-only configuration"
         )
     } else {
-        format!("Integrity policy blocked {destination} from '{blocked_url}'")
+        format!("Integrity policy blocked {destination} from '{url}'")
     }
 }
 
