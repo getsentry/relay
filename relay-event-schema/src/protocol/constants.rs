@@ -21,5 +21,13 @@ pub const VALID_PLATFORMS: &[&str] = &[
     "ruby",
 ];
 
+/// The version of the protocol that we assume a client speaks, if the client does not
+/// provide the version in the request.
+pub const DEFAULT_PROTOCOL_VERSION: u16 = 7;
+
 /// The latest version of the protocol.
-pub const PROTOCOL_VERSION: u16 = 7;
+///
+/// **Version History**:
+///
+/// - 8: Propagate dimensioned rate limits via `X-Sentry-Rate-Limits`.
+pub const PROTOCOL_VERSION: u16 = 8;
