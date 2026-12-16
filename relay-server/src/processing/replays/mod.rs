@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use relay_cogs::{AppFeature, FeatureWeights};
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
 use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::processor::ProcessingAction;
@@ -201,7 +202,9 @@ impl processing::Processor for ReplaysProcessor {
         process::normalize(
             &mut replay,
             self.city_lookup.as_ref(),
-            self.asn_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
             ctx,
         )?;
         filter::filter(&replay, ctx).reject(&replay)?;

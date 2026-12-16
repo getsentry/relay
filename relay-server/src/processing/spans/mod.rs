@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use either::Either;
 use relay_cogs::{AppFeature, FeatureWeights};
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::Ingress;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
 use relay_event_normalization::{AsnLookup, CityLookup};
@@ -218,7 +219,9 @@ impl processing::Processor for SpansProcessor {
         process::normalize(
             &mut spans,
             self.city_lookup.as_ref(),
-            self.asn_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
             ctx,
         );
         filter::filter(&mut spans, ctx);

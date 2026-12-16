@@ -121,7 +121,7 @@ pub fn normalize(
                 client_addr,
                 &user_agent.as_deref(),
                 city_lookup,
-                ctx.asn_lookup(asn_lookup),
+                asn_lookup,
             );
         }
         Ok(())

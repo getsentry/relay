@@ -250,7 +250,6 @@ pub fn normalize(
     ctx: Context<'_>,
 ) {
     let batch = BatchNormalization::new(&spans.headers, spans.ingress.clone(), spans.settings);
-    let asn_lookup = ctx.asn_lookup(asn_lookup);
 
     spans.retain_with_context(
         |spans| (&mut spans.spans, &spans.headers),

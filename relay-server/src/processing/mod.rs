@@ -9,7 +9,6 @@
 use relay_cogs::FeatureWeights;
 use relay_config::{ConfigSnapshot, RelayMode};
 use relay_dynamic_config::GlobalConfig;
-use relay_event_normalization::AsnLookup;
 use relay_quotas::RateLimits;
 use smallvec::SmallVec;
 
@@ -102,14 +101,6 @@ impl<'a> Context<'a> {
     /// Processing indicates, this Relay is the final Relay processing this item.
     pub fn is_processing(&self) -> bool {
         cfg!(feature = "processing") && self.config.processing_enabled()
-    }
-
-    /// Returns the local ASN database when the project enables client ASN enrichment.
-    pub fn asn_lookup<'db>(&self, lookup: Option<&'db AsnLookup>) -> Option<&'db AsnLookup> {
-        lookup.filter(|_| {
-            self.project_info
-                .has_feature(relay_dynamic_config::Feature::ClientAsnLookup)
-        })
     }
 
     /// Checks on-off feature flags for envelope items, like profiles and spans.

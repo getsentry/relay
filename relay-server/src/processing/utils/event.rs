@@ -285,7 +285,7 @@ pub fn normalize(
             emit_event_errors: full_normalization,
             span_description_rules: project_info.config.span_description_rules.as_ref(),
             city_lookup,
-            asn_lookup: ctx.asn_lookup(asn_lookup),
+            asn_lookup,
             ai_model_metadata,
             enable_trimming: true,
             measurements: Some(CombinedMeasurementsConfig::new(

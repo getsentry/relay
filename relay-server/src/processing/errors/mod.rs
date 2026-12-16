@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use relay_cogs::{AppFeature, FeatureWeights};
+use relay_dynamic_config::Feature;
 use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::protocol::{Event, Metrics};
 use relay_protocol::Annotated;
@@ -140,7 +141,9 @@ impl processing::Processor for ErrorsProcessor {
         process::normalize(
             &mut error,
             self.city_lookup.as_ref(),
-            self.asn_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
             ctx,
         )?;
 
