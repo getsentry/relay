@@ -139,7 +139,8 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        let mut buf = ryu::Buffer::new();
+        self.count_size(buf.format(v).len());
         Ok(())
     }
 
@@ -453,5 +454,25 @@ mod tests {
         let json = r#"[-17,"foobar",true]"#;
         let value = Annotated::<Array<Value>>::from_json(json).unwrap();
         assert_eq!(estimate_size_flat(value.value()), 2);
+    }
+
+    #[test]
+    fn test_estimate_size_floats() {
+        for v in [
+            0.0f64,
+            -0.0,
+            1.0,
+            -42.5,
+            1700000000.123,
+            f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let mut buf = ryu::Buffer::new();
+            let expected = buf.format(v).len();
+            assert_eq!(estimate_size(Some(&v)), expected);
+            assert_eq!(estimate_size_flat(Some(&v)), expected);
+        }
     }
 }
