@@ -326,6 +326,7 @@ impl ser::SerializeTuple for &mut SizeEstimatingSerializer {
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -346,6 +347,7 @@ impl ser::SerializeTupleStruct for &mut SizeEstimatingSerializer {
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -414,6 +416,7 @@ impl ser::SerializeStruct for &mut SizeEstimatingSerializer {
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -471,5 +474,28 @@ mod tests {
             assert_eq!(estimate_size(Some(&v)), v.to_string().len());
             assert_eq!(estimate_size_flat(Some(&v)), v.to_string().len());
         }
+    }
+
+    #[test]
+    fn test_estimate_size_flat_serde_containers() {
+        #[derive(Serialize)]
+        struct Pair(u8, u8);
+
+        #[derive(Serialize)]
+        struct Point {
+            x: u8,
+            y: u8,
+        }
+
+        fn flat_size(value: impl Serialize) -> usize {
+            let mut ser = SizeEstimatingSerializer::new();
+            ser.flat = true;
+            value.serialize(&mut ser).unwrap();
+            ser.size()
+        }
+
+        assert_eq!(flat_size((1, 2)), 2);
+        assert_eq!(flat_size(Pair(1, 2)), 2);
+        assert_eq!(flat_size(Point { x: 1, y: 2 }), 2);
     }
 }
