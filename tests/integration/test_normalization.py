@@ -363,11 +363,8 @@ def test_ip_normalization_with_remove_remark(mini_sentry, relay_chain):
         assert event["user"]["id"] == "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741", extra
 
 
-@pytest.mark.parametrize(
-    "scrub_ip_addresses, user_id",
-    [(True, None), (False, "[ip]")],
-)
-def test_ip_not_extracted_with_setting(mini_sentry, relay, scrub_ip_addresses, user_id):
+@pytest.mark.parametrize("scrub_ip_addresses", [True, False])
+def test_ip_replacement_is_not_a_user_id(mini_sentry, relay, scrub_ip_addresses):
     project_id = 42
     relay = relay(mini_sentry)
 
@@ -382,7 +379,7 @@ def test_ip_not_extracted_with_setting(mini_sentry, relay, scrub_ip_addresses, u
     envelope = mini_sentry.get_captured_envelope()
     event = envelope.get_event()
     assert event.get("user", {}).get("ip_address", None) is None
-    assert event.get("user", {}).get("id", None) == user_id
+    assert event.get("user", {}).get("id") is None
 
 
 @pytest.mark.parametrize(

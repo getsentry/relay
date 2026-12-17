@@ -2,9 +2,12 @@
 //!
 //! This module also contains tests for scrubbing attributes.
 
+use std::borrow::Cow;
+
 use relay_event_schema::processor::{
-    ProcessValue, ProcessingResult, ProcessingState, ValueType, process_value,
+    FieldAttrs, Pii, ProcessValue, ProcessingResult, ProcessingState, ValueType, process_value,
 };
+use relay_event_schema::protocol::Attribute;
 use relay_protocol::Annotated;
 
 use crate::{AttributeMode, PiiConfig, PiiProcessor};
@@ -32,6 +35,45 @@ pub fn scrub<T: ProcessValue>(
         process_value(item, &mut processor, &state)?;
     }
 
+    Ok(())
+}
+
+/// Apply the same rules as [`scrub`] to a span attribute created after scrubbing.
+/// Reuse its real path without revisiting the span or processing the sources twice.
+pub fn scrub_span_attribute(
+    key: &str,
+    attribute: &mut Annotated<Attribute>,
+    advanced: Option<&PiiConfig>,
+    legacy: Option<&PiiConfig>,
+) -> ProcessingResult {
+    if advanced.is_none() && legacy.is_none() {
+        return Ok(());
+    }
+
+    let span = ProcessingState::root().enter_borrowed("", None, [ValueType::Span]);
+    let attrs = FieldAttrs::new().pii(Pii::True);
+    let attributes = span.enter_borrowed(
+        "attributes",
+        Some(Cow::Borrowed(&attrs)),
+        [ValueType::Object],
+    );
+    if let Some(config) = advanced {
+        let state = attributes.enter_borrowed(
+            key,
+            attributes.inner_attrs(),
+            ValueType::for_field(attribute),
+        );
+        process_value(attribute, &mut PiiProcessor::new(config.compiled()), &state)?;
+    }
+    if let Some(config) = legacy
+        && let Some(attribute) = attribute.value_mut()
+    {
+        PiiProcessor::new(config.compiled()).process_attribute_value(
+            key,
+            attribute,
+            &attributes,
+        )?;
+    }
     Ok(())
 }
 

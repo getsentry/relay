@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Bug Fixes**:
+
+- Use only whole IP hashes for fallback user IDs and skip empty or redacted span identities. Apply scrubbing rules to newly derived span users and avoid hashing inherited location tags twice. ([#6886](https://github.com/getsentry/relay/pull/6886))
+
 **Internal**:
 
 - Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))

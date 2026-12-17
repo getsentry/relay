@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use relay_common::time::UnixTimestamp;
 use relay_conventions::attributes::*;
 use relay_conventions::{AttributeInfo, ReplacementName, WriteBehavior};
-use relay_event_schema::protocol::{Attribute, AttributeType, Attributes, SpanV2, SpanV2Status};
+use relay_event_schema::protocol::{
+    Attribute, AttributeType, Attributes, SpanV2, SpanV2Status, user_identifier,
+};
 use relay_protocol::{Annotated, Empty, Error, ErrorKind, Meta, Object, Remark, RemarkType, Value};
 use relay_sampling::DynamicSamplingContext;
 use relay_spans::{derive_description_for_v2_span, derive_op_for_v2_span};
@@ -374,32 +376,33 @@ pub fn normalize_inject_client_address(
 /// same format as the `user` tag on transactions. Values removed, replaced or masked by PII scrubbing
 /// are skipped, since they do not identify a user. Pseudonymized (hashed) values are kept.
 ///
-/// Does not modify the attributes if [`SENTRY__USER`] is already present. This must run after PII
-/// scrubbing, so that scrubbed user attributes can be skipped.
-pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
-    let Some(attributes) = attributes.value_mut() else {
-        return;
-    };
+/// Run after PII scrubbing. Keep an existing [`SENTRY__USER`] only if it still identifies
+/// a user. A redacted identity must stay redacted even when other identifiers are available.
+///
+/// Returns only a newly derived attribute so the caller can apply its destination rules.
+pub fn normalize_sentry_user(
+    attributes: &mut Annotated<Attributes>,
+) -> Option<&mut Annotated<Attribute>> {
+    let attributes = attributes.value_mut().as_mut()?;
 
-    if attributes.contains_key(SENTRY__USER) {
-        return;
-    }
-
-    let get = |key| {
-        let value = attributes.get_annotated_value(key)?;
-        if value
-            .meta()
-            .iter_remarks()
-            .any(|r| r.ty != RemarkType::Pseudonymized)
-        {
+    if let Some(Annotated(attribute, meta)) = attributes.0.get_mut(SENTRY__USER) {
+        let user = &mut attribute.as_mut()?.value.value;
+        if user_identifier(user).is_some() {
             return None;
         }
-        match value.value()? {
-            Value::String(s) => Some(Cow::Borrowed(s.as_str())),
-            Value::I64(i) => Some(Cow::Owned(i.to_string())),
-            Value::U64(u) => Some(Cow::Owned(u.to_string())),
-            _ => None,
+        // Only a blank, unmarked destination can be filled from another identifier.
+        if !meta.is_empty() || !user.is_empty() {
+            user.set_value(None);
+            return None;
         }
+        attributes.remove(SENTRY__USER);
+    }
+
+    let get = |key| match user_identifier(attributes.get_annotated_value(key)?)? {
+        Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+        Value::I64(i) => Some(Cow::Owned(i.to_string())),
+        Value::U64(u) => Some(Cow::Owned(u.to_string())),
+        _ => None,
     };
 
     let user = format_user_tag(
@@ -407,11 +410,9 @@ pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
         get(USER__NAME).as_deref(),
         get(USER__EMAIL).as_deref(),
         get(USER__IP_ADDRESS).as_deref(),
-    );
-
-    if let Some(user) = user {
-        attributes.insert(SENTRY__USER, user);
-    }
+    )?;
+    attributes.insert(SENTRY__USER, user);
+    attributes.0.get_mut(SENTRY__USER)
 }
 
 /// Normalizes the dynamic sampling context into [`Attributes`].
@@ -2843,6 +2844,21 @@ mod tests {
         }"#,
         );
         assert_eq!(user, None);
+    }
+
+    #[test]
+    fn test_normalize_sentry_user_keeps_trimmed_prefix() {
+        let user = normalized_sentry_user(
+            r#"{
+              "user.id": {"type": "string", "value": "..."},
+              "user.name": {"type": "string", "value": "abc..."},
+              "_meta": {
+                "user.id": {"value": {"": {"rem": [["!limit", "s", 0, 3]]}}},
+                "user.name": {"value": {"": {"rem": [["!limit", "s", 3, 6]]}}}
+              }
+            }"#,
+        );
+        assert_eq!(user.as_deref(), Some("username:abc..."));
     }
 
     #[test]

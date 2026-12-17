@@ -9,9 +9,10 @@ use relay_event_schema::processor::{
     ProcessingState, Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
+    AsPair, Attribute, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext,
+    Span, User, user_identifier,
 };
-use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
+use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
 use crate::config::RuleType;
@@ -19,6 +20,17 @@ use crate::redactions::Redaction;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
 use crate::utils;
+
+/// Only a single hash covering the entire field can supply a fallback ID.
+fn is_full_hash(meta: &Meta, value: &str) -> bool {
+    let mut changes = meta
+        .iter_remarks()
+        .filter(|r| r.ty != RemarkType::Annotated);
+    changes
+        .next()
+        .is_some_and(|r| r.ty == RemarkType::Pseudonymized && r.range == Some((0, value.len())))
+        && changes.next().is_none()
+}
 
 /// Controls how scrubbing rules are applied to attributes.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +65,25 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
+    }
+
+    /// Legacy rules address an attribute by its key, skipping the intermediate value field.
+    pub fn process_attribute_value(
+        &mut self,
+        key: &str,
+        attribute: &mut Attribute,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        let attrs = FieldAttrs::new()
+            .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
+        let value = &mut attribute.value.value;
+        let entered = state.enter_borrowed(
+            key,
+            Some(Cow::Borrowed(&attrs)),
+            ValueType::for_field(value),
+        );
+        process_value(value, self, &entered)?;
+        self.process_other(&mut attribute.other, state)
     }
 
     fn apply_all_rules(
@@ -238,23 +269,27 @@ impl Processor for PiiProcessor<'_> {
                         continue;
                     };
 
-                    // We need some manual state management here because we're bypassing all the
-                    // intermediate structures and pointing at the value directly. This essentially
-                    // mimics the attributes and value type that the metastructure derivation would
-                    // produce for the attribute vaue.
-                    let attrs = FieldAttrs::new()
-                        .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
-                    let inner_value = &mut attribute.value.value;
-                    let inner_value_type = ValueType::for_field(inner_value);
-                    let entered =
-                        state.enter_borrowed(key, Some(Cow::Borrowed(&attrs)), inner_value_type);
-
-                    processor::process_value(inner_value, self, &entered)?;
-                    self.process_other(&mut attribute.other, state)?;
+                    self.process_attribute_value(key, attribute, state)?;
                 }
                 Ok(())
             }
         }
+    }
+
+    fn process_span(
+        &mut self,
+        span: &mut Span,
+        _meta: &mut Meta,
+        state: &ProcessingState<'_>,
+    ) -> ProcessingResult {
+        span.process_child_values(self, state)?;
+        // Span rules can redact the user tag after Relay derives it from the event.
+        if let Some(tags) = span.sentry_tags.value_mut()
+            && user_identifier(&tags.user).is_none()
+        {
+            tags.user.set_value(None);
+        }
+        Ok(())
     }
 
     fn process_user(
@@ -263,39 +298,46 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let before = user.ip_address.value().map(IpAddr::parsed);
+        // A removed ID has metadata and must stay removed. Never identify users by
+        // a hash of a shared marker such as {{auto}}.
+        let can_promote = user.id.is_empty()
+            && match user.ip_address.value().map(IpAddr::parsed) {
+                Some(ParsedIp::Address(_)) => true,
+                Some(ParsedIp::Auto | ParsedIp::Replacement) | None => false,
+            };
 
-        // Recurse into the user and does PII processing on fields.
         user.process_child_values(self, state)?;
 
-        let has_other_fields = user.id.value().is_some()
-            || user.username.value().is_some()
-            || user.email.value().is_some();
-
-        let after = user.ip_address.value().map(IpAddr::parsed);
-
-        // If the IP address has become invalid as part of PII processing, we move it into the user
-        // ID. That ensures people can do IP hashing and still have a correct users-affected count.
-        //
-        // Right now both Snuba and EventUser discard unparseable IPs for indexing, and we assume
-        // we want to keep it that way.
-        //
-        // If there are any other fields set that take priority over the IP for uniquely
-        // identifying a user (has_other_fields), we do not want to do anything. The value will be
-        // wiped out in renormalization anyway.
-        let replaced = match (before, after) {
-            (Some(ParsedIp::Address(_) | ParsedIp::Auto), Some(ParsedIp::Replacement)) => true,
-            (Some(ParsedIp::Replacement) | None, _)
-            | (_, Some(ParsedIp::Address(_) | ParsedIp::Auto) | None) => false,
+        if !can_promote
+            || !user.id.is_empty()
+            || user_identifier(&user.username).is_some()
+            || user_identifier(&user.email).is_some()
+        {
+            return Ok(());
+        }
+        let Some(ip) = user.ip_address.value() else {
+            return Ok(());
         };
-        if !has_other_fields && replaced {
-            user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
-            user.ip_address.meta_mut().add_remark(Remark::new(
-                RemarkType::Removed,
-                "pii:ip_address".to_owned(),
-            ));
+        match ip.parsed() {
+            ParsedIp::Address(_) | ParsedIp::Auto => return Ok(()),
+            ParsedIp::Replacement => {}
         }
 
+        // IP validation discards non-IP text. Only a hash of the entire address
+        // is useful as a fallback for affected-user counts.
+        let full_hash = is_full_hash(user.ip_address.meta(), ip.as_str());
+        let replacement = mem::take(&mut user.ip_address);
+        user.ip_address
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
+        if full_hash {
+            user.id = replacement.map_value(|ip| ip.into_inner().into());
+            // The original traversal saw an empty ID. Apply its rules to the new value.
+            let attrs = FieldAttrs::new().pii(Pii::True);
+            let id_state =
+                state.enter_borrowed("id", Some(Cow::Borrowed(&attrs)), [ValueType::String]);
+            process_value(&mut user.id, self, &id_state)?;
+        }
         Ok(())
     }
 
@@ -642,7 +684,7 @@ mod tests {
     use relay_event_schema::processor::process_value;
     use relay_event_schema::protocol::{
         Addr, Breadcrumb, DebugImage, DebugMeta, ExtraValue, Headers, LogEntry, Message,
-        NativeDebugImage, Request, Span, TagEntry, Tags, TraceContext,
+        NativeDebugImage, Request, TagEntry, Tags, TraceContext,
     };
     use relay_protocol::{FromValue, Object, assert_annotated_snapshot, get_value};
     use serde_json::json;
@@ -1650,74 +1692,117 @@ mod tests {
         "#);
     }
 
-    #[test]
-    fn test_ip_address_hashing() {
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user.ip_address": ["@ip:hash"]
-                }
-            }
-            "#,
-        )
-        .unwrap();
+    const LOOPBACK_HASH: &str = "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741";
 
+    fn scrub_user(input: serde_json::Value, config: serde_json::Value) -> User {
+        let config: PiiConfig = serde_json::from_value(config).unwrap();
         let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
+            user: Annotated::from_json(&input.to_string()).unwrap(),
             ..Default::default()
         });
-
         let mut processor = PiiProcessor::new(config.compiled());
         process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        event.into_value().unwrap().user.into_value().unwrap()
+    }
 
-        let user = event.value().unwrap().user.value().unwrap();
+    #[test]
+    fn test_ip_address_hashing() {
+        let config = json!({"applications": {"$user.ip_address": ["@ip:hash"]}});
+        for input in [
+            json!({"ip_address": "127.0.0.1"}),
+            json!({"ip_address": "127.0.0.1", "id": "", "username": "", "email": ""}),
+        ] {
+            let user = scrub_user(input, config.clone());
+            assert!(user.ip_address.value().is_none());
+            assert_eq!(user.id.as_str(), Some(LOOPBACK_HASH));
+        }
+    }
 
-        assert!(user.ip_address.value().is_none());
+    #[test]
+    fn test_ip_address_hashing_respects_scrubbed_email() {
+        for (rule, expected) in [
+            ("@email:replace", Some(LOOPBACK_HASH)),
+            ("@email:hash", None),
+        ] {
+            let config = json!({"applications": {
+                "$user.ip_address": ["@ip:hash"],
+                "$user.email": [rule],
+            }});
+            let user = scrub_user(
+                json!({"ip_address": "127.0.0.1", "email": "alice@example.org"}),
+                config,
+            );
+            assert_eq!(user.id.as_str(), expected, "{rule}");
+        }
+    }
 
-        assert_eq!(
-            user.id.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
+    #[test]
+    fn test_ip_address_hashing_preserves_existing_and_removed_ids() {
+        let config = json!({"applications": {"$user.ip_address": ["@ip:hash"]}});
+        let user = scrub_user(
+            json!({"ip_address": "127.0.0.1", "id": "123"}),
+            config.clone(),
+        );
+        assert_eq!(user.id.as_str(), Some("123"));
+        assert_eq!(user.ip_address.as_str(), Some(LOOPBACK_HASH));
+
+        // A previous Relay removed this ID.
+        let user = scrub_user(
+            json!({
+                "ip_address": "127.0.0.1",
+                "id": null, "_meta": {"id": {"": {"rem": [["@anything:remove", "x"]]}}}
+            }),
+            config,
+        );
+        assert!(user.id.value().is_none());
+        assert!(
+            user.id
+                .meta()
+                .iter_remarks()
+                .any(|r| r.ty == RemarkType::Removed)
         );
     }
 
     #[test]
-    fn test_ip_address_hashing_does_not_overwrite_id() {
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user.ip_address": ["@ip:hash"]
-                }
-            }
-            "#,
-        )
-        .unwrap();
+    fn test_ip_address_hashing_respects_user_id_removal() {
+        let config = json!({"applications": {
+            "$user.ip_address": ["@ip:hash"],
+            "$user.id": ["@anything:remove"],
+        }});
+        for input in [
+            json!({"ip_address": "127.0.0.1"}),
+            json!({"ip_address": "127.0.0.1", "id": "sdk-id"}),
+        ] {
+            let user = scrub_user(input, config.clone());
+            assert!(user.id.value().is_none());
+            assert!(
+                user.id
+                    .meta()
+                    .iter_remarks()
+                    .any(|r| r.ty == RemarkType::Removed)
+            );
+        }
+    }
 
-        let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                id: Annotated::new("123".to_owned().into()),
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+    #[test]
+    fn test_ip_address_replacements_do_not_supply_ids() {
+        let config = json!({"applications": {"$user.ip_address": ["@anything:hash"]}});
+        let user = scrub_user(json!({"ip_address": "{{auto}}"}), config);
+        assert!(user.id.value().is_none());
 
-        let mut processor = PiiProcessor::new(config.compiled());
-        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
-
-        let user = event.value().unwrap().user.value().unwrap();
-
-        // This will get wiped out in renormalization though
-        assert_eq!(
-            user.ip_address.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
-        );
-
-        assert_eq!(user.id.value().unwrap().as_str(), "123");
+        for rule in ["@ip:mask", "@ip:replace", "last-octet"] {
+            let config = json!({
+                "rules": {"last-octet": {
+                    "type": "pattern",
+                    "pattern": "[0-9]+$",
+                    "redaction": {"method": "hash"}
+                }},
+                "applications": {"$user.ip_address": [rule]}
+            });
+            let user = scrub_user(json!({"ip_address": "192.0.2.42"}), config);
+            assert!(user.id.value().is_none(), "{rule}");
+            assert!(user.ip_address.value().is_none(), "{rule}");
+        }
     }
 
     #[test]
@@ -1805,6 +1890,22 @@ mod tests {
         )
         .unwrap();
         assert_annotated_snapshot!(trace_context);
+    }
+
+    #[test]
+    fn test_scrub_span_user_tag() {
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {"$span.sentry_tags.user": ["@ip:replace"]}
+        }))
+        .unwrap();
+        let mut event =
+            Annotated::<Event>::from_json(r#"{"spans":[{"sentry_tags":{"user":"ip:127.0.0.1"}}]}"#)
+                .unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        let user = &get_value!(event.spans[0].sentry_tags!).user;
+        assert!(user.value().is_none());
+        assert!(user.meta().iter_remarks().next().is_some());
     }
 
     #[test]

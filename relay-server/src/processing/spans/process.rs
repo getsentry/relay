@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use relay_config::ByteSize;
-use relay_conventions::attributes::SENTRY__SEGMENT__ID;
+use relay_conventions::attributes::{SENTRY__SEGMENT__ID, SENTRY__USER};
 use relay_event_normalization::eap::{Ingress, Pipeline};
 use relay_event_normalization::{
     CityLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
 };
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
-use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2};
+use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2, user_identifier};
 use relay_protocol::Annotated;
 
 use crate::envelope::{
@@ -365,7 +365,20 @@ fn normalize_span_derived(
             eap::normalize_span_name(span);
         }
         eap::normalize_sentry_description(&mut span.attributes, &span.name);
-        eap::normalize_sentry_user(&mut span.attributes);
+        if let Some(user) = eap::normalize_sentry_user(&mut span.attributes) {
+            let config = ctx.project_info.config();
+            relay_pii::eap::scrub_span_attribute(
+                SENTRY__USER,
+                user,
+                config.pii_config.as_ref(),
+                config.datascrubbing_settings.pii_config().as_ref(),
+            )?;
+            if let Some(attribute) = user.value_mut()
+                && user_identifier(&attribute.value.value).is_none()
+            {
+                attribute.value.value.set_value(None);
+            }
+        }
     }
 
     // Set a max_bytes value on the root state if it's defined in the project config.
@@ -1135,6 +1148,39 @@ mod tests {
                 "attribute mismatch for {key}"
             )
         });
+    }
+
+    #[test]
+    fn test_scrub_derived_sentry_user() {
+        for rule in ["@anything:remove", "@email:replace"] {
+            let config: PiiConfig = serde_json::from_value(serde_json::json!({
+                "applications": {"$span.attributes.'sentry.user'.value": [rule]}
+            }))
+            .unwrap();
+            let ctx = Context {
+                project_info: &ProjectInfo {
+                    config: relay_dynamic_config::ProjectConfig {
+                        pii_config: Some(config),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Context::for_test()
+            };
+            let email = "alice@example.org";
+            let (mut span, _, _) = prepare_normalize_span_params(&[(USER__EMAIL, email)], &[]);
+
+            // A second Relay must see the removal instead of recreating the identity.
+            for _ in 0..2 {
+                scrub_span(&mut span, ctx).unwrap();
+                normalize_span_derived(&mut span, Settings::default(), ctx).unwrap();
+                assert_attributes_contains(&span, &[(USER__EMAIL, email)], &[]);
+                let attributes = span.value().unwrap().attributes.value().unwrap();
+                let user = attributes.get_annotated_value(SENTRY__USER).unwrap();
+                assert!(user.value().is_none(), "{rule}");
+                assert!(user.meta().iter_remarks().any(|r| r.rule_id() == rule));
+            }
+        }
     }
 
     #[test]

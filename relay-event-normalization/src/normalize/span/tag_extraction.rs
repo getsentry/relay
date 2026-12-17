@@ -17,7 +17,7 @@ use relay_event_schema::protocol::{
     OsContext, ProfileContext, ReplayContext, RuntimeContext, SentryTags, Span, Timestamp,
     TraceContext,
 };
-use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Value};
+use relay_protocol::{Annotated, Empty, FiniteF64, Meta, Remark, RemarkType, Value};
 use sqlparser::ast::{ObjectName, ObjectNamePart, Visit, Visitor};
 use url::Url;
 
@@ -340,40 +340,22 @@ fn extract_shared_tags(event: &Event, max_tag_value_size: usize) -> SharedTags {
         if let Some(user) = get_event_user_tag(user) {
             tags.user = truncate_string(user, max_tag_value_size);
         }
-        if let Some(user_id) = user.id.value() {
-            tags.user_id = truncate_string(user_id.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_ip) = user.ip_address.value() {
-            tags.user_ip = truncate_string(user_ip.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_username) = user.username.value() {
-            tags.user_username =
-                truncate_string(user_username.as_str().to_owned(), max_tag_value_size);
-        }
-        if let Some(user_email) = user.email.value() {
-            tags.user_email = truncate_string(user_email.clone(), max_tag_value_size);
-        }
+        tags.user_id = user_tag(&user.id, max_tag_value_size);
+        tags.user_ip = user_tag(&user.ip_address, max_tag_value_size);
+        tags.user_username = user_tag(&user.username, max_tag_value_size);
+        tags.user_email = user_tag(&user.email, max_tag_value_size);
 
         if let Some(geo) = user.geo.value() {
-            if let Some(city) = geo.city.value() {
-                tags.user_city = truncate_string(city.clone(), max_tag_value_size);
-            }
-
-            if let Some(country_code) = geo.country_code.value() {
-                tags.user_country_code = truncate_string(country_code.clone(), max_tag_value_size);
-                if let Some(subregion) = Subregion::from_iso2(country_code.as_str()) {
-                    let numerical_subregion = subregion as u8;
-                    tags.user_subregion =
-                        truncate_string(numerical_subregion.to_string(), max_tag_value_size);
-                }
-            }
-
-            if let Some(region) = geo.region.value() {
-                tags.user_region = truncate_string(region.clone(), max_tag_value_size);
-            }
-
-            if let Some(subdivision) = geo.subdivision.value() {
-                tags.user_subdivision = truncate_string(subdivision.clone(), max_tag_value_size);
+            tags.user_city = user_tag(&geo.city, max_tag_value_size);
+            tags.user_region = user_tag(&geo.region, max_tag_value_size);
+            tags.user_subdivision = user_tag(&geo.subdivision, max_tag_value_size);
+            tags.user_country_code = user_tag(&geo.country_code, max_tag_value_size);
+            if let Some(country_code) = geo.country_code.value()
+                && let Some(subregion) = Subregion::from_iso2(country_code.as_str())
+            {
+                let numerical_subregion = subregion as u8;
+                tags.user_subregion =
+                    truncate_string(numerical_subregion.to_string(), max_tag_value_size);
             }
         }
     }
@@ -1360,6 +1342,43 @@ fn timestamp_by_op(spans: &[Annotated<Span>], op: &str) -> Option<Timestamp> {
         .and_then(|span| span.timestamp.value().copied())
 }
 
+/// A later Relay rebuilds child tags from the transaction. Preserve redacted ranges
+/// so span rules do not hash those bytes again. Never copy errors or original values.
+fn user_tag(field: &Annotated<impl AsRef<str>>, max_bytes: usize) -> Annotated<String> {
+    let Some(value) = field.value().map(AsRef::as_ref).filter(|s| !s.is_empty()) else {
+        return Annotated::empty();
+    };
+    let mut tag = truncate_string(value.to_owned(), max_bytes);
+    if field.meta().is_empty() {
+        return tag;
+    }
+    // Redaction ranges are byte offsets. Exclude the '*' appended by truncate_string.
+    let cutoff = if value.len() > max_bytes {
+        tag.as_str().unwrap_or_default().len().saturating_sub(1)
+    } else {
+        value.len()
+    };
+    for remark in field.meta().iter_remarks() {
+        if let Some((start, end)) = remark.range
+            && remark.ty != RemarkType::Annotated
+            && start < cutoff
+        {
+            let mut remark = remark.clone();
+            remark.range = Some((start, end.min(cutoff)));
+            tag.meta_mut().add_remark(remark);
+        }
+    }
+    // A trailing '*' must not be hashed separately from a truncated hash.
+    if cutoff < value.len() && tag.meta().iter_remarks().next().is_some() {
+        tag.meta_mut().add_remark(Remark::with_range(
+            RemarkType::Substituted,
+            "!limit",
+            (cutoff, cutoff + 1),
+        ));
+    }
+    tag
+}
+
 /// Trims the given string with the given maximum bytes. Splitting only happens
 /// on char boundaries.
 ///
@@ -1605,6 +1624,27 @@ mod tests {
     use super::*;
     use crate::span::description::{Mode, scrub_queries};
     use crate::{CityLookup, NormalizationConfig, normalize_event};
+
+    #[test]
+    fn test_user_tag_truncates_redacted_ranges() {
+        let mut field = Annotated::new("abcdef".to_owned());
+        field.meta_mut().add_remark(Remark::with_range(
+            RemarkType::Pseudonymized,
+            "@anything:hash",
+            (0, 6),
+        ));
+        field
+            .meta_mut()
+            .set_original_value(Some("private".to_owned()));
+
+        let tag = user_tag(&field, 4);
+        assert_eq!(tag.as_str(), Some("abc*"));
+        assert!(tag.meta().original_value().is_none());
+        let mut remarks = tag.meta().iter_remarks();
+        assert_eq!(remarks.next().unwrap().range, Some((0, 3)));
+        assert_eq!(remarks.next().unwrap().range, Some((3, 4)));
+        assert!(remarks.next().is_none());
+    }
 
     #[test]
     fn test_truncate_string_no_panic() {
