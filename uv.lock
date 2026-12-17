@@ -2,9 +2,9 @@ version = 1
 revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and (sys_platform == 'darwin' or sys_platform == 'linux')",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and (sys_platform == 'darwin' or sys_platform == 'linux')",
-    "python_full_version < '3.15' and (sys_platform == 'darwin' or sys_platform == 'linux')",
+    "(python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux')",
+    "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux')",
+    "(python_full_version < '3.15' and sys_platform == 'darwin') or (python_full_version < '3.15' and sys_platform == 'linux')",
 ]
 supported-markers = [
     "sys_platform == 'darwin' or sys_platform == 'linux'",
@@ -328,18 +328,17 @@ wheels = [
 
 [[package]]
 name = "devservices"
-version = "1.5.5"
+version = "1.6.1"
 source = { registry = "https://sfw.security.sentry.io/pypi/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "sentry-devenv" },
     { name = "sentry-sdk" },
     { name = "supervisor" },
 ]
-sdist = { url = "https://sfw.security.sentry.io/pypi/packages/ab/86/107895dc3be3b716254a12d00bbcb8613830e12ec1b94c1199d0f6fe66ed/devservices-1.5.5.tar.gz", hash = "sha256:810b0064380dd19639e11b5049041bc70f9d59535e13aaebb9b7943073d3b1e0", size = 98692, upload-time = "2026-10-29T17:21:36.941Z" }
+sdist = { url = "https://sfw.security.sentry.io/pypi/packages/4c/45/0134d67607ed05195c270df90973aa674a5c7349a5dc78e80cc6f77e4bda/devservices-1.6.1.tar.gz", hash = "sha256:9fce8065e7c8e117893c7645969541291b65fccd539dd1560cabcc1cb62e8441", size = 126219, upload-time = "2026-12-16T18:34:51.618Z" }
 wheels = [
-    { url = "https://sfw.security.sentry.io/pypi/packages/fd/fd/3eec1abd642d5241cdfdb3e11b0d4008c0dba42141c6abf2d8f567607d46/devservices-1.5.5-py3-none-any.whl", hash = "sha256:7b88327c7e55340c89c65530c069c95e3a813d15f7350afa0041fc7256b316fb", size = 127038, upload-time = "2026-10-29T17:21:35.668Z" },
+    { url = "https://sfw.security.sentry.io/pypi/packages/29/b6/818c63ce7f7699c91848105931c8e6f09c9964e91c76f5ffe0af0466474b/devservices-1.6.1-py3-none-any.whl", hash = "sha256:990804de305ba93f2bc054d29c74caa90895863ee5ba1ff8223b28d063963158", size = 155633, upload-time = "2026-12-16T18:34:50.537Z" },
 ]
 
 [[package]]
@@ -997,6 +996,7 @@ dev = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "requests" },
+    { name = "sentry-devenv" },
     { name = "sentry-protos" },
     { name = "sentry-sdk" },
     { name = "setuptools" },
@@ -1018,7 +1018,7 @@ dev = [
     { name = "blinker" },
     { name = "click" },
     { name = "confluent-kafka" },
-    { name = "devservices" },
+    { name = "devservices", specifier = ">=1.6.1" },
     { name = "flake8" },
     { name = "flask" },
     { name = "milksnake" },
@@ -1036,6 +1036,7 @@ dev = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "requests" },
+    { name = "sentry-devenv", specifier = ">=1.40.0" },
     { name = "sentry-protos" },
     { name = "sentry-sdk", specifier = "<3" },
     { name = "setuptools" },

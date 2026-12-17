@@ -4,6 +4,11 @@ use smallvec::SmallVec;
 
 use crate::traits::{IntoValue, SkipSerialization};
 
+#[inline]
+fn u64_decimal_len(v: u64) -> usize {
+    if v == 0 { 1 } else { v.ilog10() as usize + 1 }
+}
+
 /// Estimates the size in bytes this would be in JSON.
 pub fn estimate_size<T: IntoValue>(value: Option<&T>) -> usize {
     let mut ser = SizeEstimatingSerializer::new();
@@ -107,7 +112,8 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_i64(self, v: i64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        let len = u64_decimal_len(v.unsigned_abs()) + usize::from(v < 0);
+        self.count_size(len);
         Ok(())
     }
 
@@ -128,7 +134,7 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_u64(self, v: u64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        self.count_size(u64_decimal_len(v));
         Ok(())
     }
 
@@ -454,6 +460,18 @@ mod tests {
         let json = r#"[-17,"foobar",true]"#;
         let value = Annotated::<Array<Value>>::from_json(json).unwrap();
         assert_eq!(estimate_size_flat(value.value()), 2);
+    }
+
+    #[test]
+    fn test_estimate_size_integers() {
+        for v in [i64::MIN, -100, -10, -1, 0, 1, 9, 10, 99, i64::MAX] {
+            assert_eq!(estimate_size(Some(&v)), v.to_string().len());
+            assert_eq!(estimate_size_flat(Some(&v)), v.to_string().len());
+        }
+        for v in [0u64, 1, 9, 10, 99, 1_000_000, u64::MAX] {
+            assert_eq!(estimate_size(Some(&v)), v.to_string().len());
+            assert_eq!(estimate_size_flat(Some(&v)), v.to_string().len());
+        }
     }
 
     #[test]
