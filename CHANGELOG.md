@@ -5,6 +5,7 @@
 **Internal**:
 
 - Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
+- Emit `requests.encoded_bytes` and `requests.decoded_bytes` per route, content encoding and SDK. ([#6891](https://github.com/getsentry/relay/pull/6891))
 
 ## 26.12.0
 
