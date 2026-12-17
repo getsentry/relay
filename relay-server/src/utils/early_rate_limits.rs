@@ -8,8 +8,10 @@ use crate::envelope::{AttachmentType, ItemType};
 use crate::integrations::Integration;
 use crate::managed::{Managed, RecordKeeper};
 use crate::services::outcome::Outcome;
+use crate::services::projects::project::ProjectInfo;
 use crate::utils::EnvelopeSummary;
 use enum_map::EnumMap;
+use relay_dynamic_config::Feature;
 use relay_profiling::ProfileType;
 use relay_quotas::{
     DataCategory, DimensionMap, ItemScoping, MetricNamespaceScoping, Quota, RateLimits, Scoping,
@@ -23,8 +25,9 @@ use relay_quotas::{
 pub fn enforce_rate_limits(
     envelope: &mut Managed<Box<Envelope>>,
     cached: &RateLimits,
-    quotas: &[Quota],
+    project_info: Option<&ProjectInfo>,
 ) -> RateLimits {
+    let quotas = project_info.map(ProjectInfo::get_quotas).unwrap_or(&[]);
     if cached.is_ok() && quotas.iter().all(|quota| quota.limit != Some(0)) {
         return RateLimits::new();
     }
@@ -41,7 +44,9 @@ pub fn enforce_rate_limits(
             records.lenient(DataCategory::Span);
             records.lenient(DataCategory::SpanIndexed);
         }
-        client_rate_limits = filter(envelope, &scoping, cached, quotas, records);
+        // TODO: check feature flag as well.
+     let return_dimensioned = project_info.is_some_and(|p|p.has_feature(Feature::DimensionedRateLimitHeader)) && envelope.supports_dimensioned_rate_limits();
+        client_rate_limits = filter(envelope, &scoping, cached, quotas, return_dimensioned, records);
     });
     client_rate_limits
 }
@@ -242,6 +247,7 @@ fn filter(
     scoping: &Scoping,
     cached: &RateLimits,
     quotas: &[Quota],
+    return_dimensioned: bool,
     records: &mut RecordKeeper<'_>,
 ) -> RateLimits {
     // First find any active limits from the envelope summary.
@@ -267,9 +273,6 @@ fn filter(
 
     // We need to keep track of dimensioned enforcement as we iterate to retain items.
     let mut dimensioned_enforcement = DimensionedEnforcement::new(cached, quotas, scoping);
-
-    // TODO: check feature flag as well.
-    let return_dimensioned = envelope.supports_dimensioned_rate_limits();
 
     envelope.retain_items(|item| {
         let event = enforcement.event.as_mut();
