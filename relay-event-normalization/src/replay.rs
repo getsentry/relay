@@ -6,10 +6,10 @@ use relay_event_schema::processor::{self, ProcessingState, Processor};
 use relay_event_schema::protocol::{Contexts, Replay};
 use relay_protocol::Annotated;
 
-use crate::client_ip::{ClientIpConfig, enrich_user_geo, process_user_ip};
+use crate::client_ip::{ClientIpConfig, enrich_asn_tags, enrich_user_geo, process_user_ip};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
-use crate::{CityLookup, trimming};
+use crate::{AsnLookup, CityLookup, trimming};
 
 /// Replay validation error.
 ///
@@ -81,6 +81,7 @@ pub fn normalize(
     client_ip: Option<StdIpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
     city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) {
     let _ = processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
@@ -97,6 +98,7 @@ pub fn normalize(
         );
         if let Some(ip) = resolved {
             enrich_user_geo(&mut replay_value.user, ip, city_lookup);
+            enrich_asn_tags(&mut replay_value.tags, ip, asn_lookup);
         }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);
@@ -258,7 +260,7 @@ mod tests {
         let payload = include_str!("../../tests/fixtures/replay.json");
 
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
-        normalize(&mut replay, None, &RawUserAgentInfo::default(), None);
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
 
         let contexts = get_value!(replay.contexts!);
         assert_eq!(
@@ -295,7 +297,7 @@ mod tests {
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
 
         // No user object and no ip-address was provided.
-        normalize(&mut replay, None, &RawUserAgentInfo::default(), None);
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
         assert!(get_value!(replay.user).is_none());
 
         // No user object but an ip-address was provided.
@@ -304,6 +306,7 @@ mod tests {
             &mut replay,
             Some(ip_address),
             &RawUserAgentInfo::default(),
+            None,
             None,
         );
 
@@ -325,6 +328,7 @@ mod tests {
             Some(ip_address),
             &RawUserAgentInfo::default(),
             Some(&lookup),
+            None,
         );
 
         let user = &replay.value().unwrap().user;
@@ -349,7 +353,7 @@ mod tests {
         let payload = include_str!("../../tests/fixtures/replay_failure_22_08_31.json");
 
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
-        normalize(&mut replay, None, &RawUserAgentInfo::default(), None);
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
 
         let user = get_value!(replay.user!);
         assert_eq!(user.ip_address.as_str(), Some("127.1.1.1"));
@@ -479,7 +483,7 @@ mod tests {
         let json = format!(r#"{{"dist": "{}"}}"#, "0".repeat(100));
         let mut replay = Annotated::<Replay>::from_json(json.as_str()).unwrap();
 
-        normalize(&mut replay, None, &RawUserAgentInfo::default(), None);
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
         assert_annotated_snapshot!(replay, @r###"
         {
           "platform": "other",

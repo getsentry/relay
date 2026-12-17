@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Features**:
+
+- Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
+
 **Bug Fixes**:
 
 - Respect upstream IP redactions when resolving the user address and looking up City information for events and replays. ([#6880](https://github.com/getsentry/relay/pull/6880))
