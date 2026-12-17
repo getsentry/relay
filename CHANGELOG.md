@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Bug Fixes**:
+
+- Respect upstream IP redactions when resolving the user address and looking up City information for events and replays. ([#6880](https://github.com/getsentry/relay/pull/6880))
+
 **Internal**:
 
 - Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
