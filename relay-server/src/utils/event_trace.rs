@@ -26,7 +26,7 @@ pub struct EventTrace {
 impl EventTrace {
     /// Starts the transaction for an envelope that carries an event.
     ///
-    /// Returns `None` for all other envelopes. Transaction events have no event trace, because
+    /// Returns `None` for all other envelopes and for events that are not sampled. Transaction events have no event trace, because
     /// Relay reports its own transactions as such events.
     pub fn start(envelope: &ManagedEnvelope) -> Option<Self> {
         let event_id = envelope.envelope().event_id()?;
@@ -40,6 +40,13 @@ impl EventTrace {
         let context =
             TransactionContext::new_with_trace_id("relay.process_event", EVENT_TRACE_OP, trace_id);
         let transaction = sentry::start_transaction_with_timestamp(context, received_at);
+        // An unsampled event must cost no more than the sampling decision. `is_sampled` is
+        // deprecated because `false` also covers disabled tracing, which is no trace here as well.
+        #[expect(deprecated)]
+        let is_sampled = transaction.is_sampled();
+        if !is_sampled {
+            return None;
+        }
 
         transaction
             .start_child_with_details(
