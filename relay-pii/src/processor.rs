@@ -2472,8 +2472,8 @@ mod tests {
 
     #[test]
     fn test_apply_all_rules_computes_pii_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use relay_event_schema::processor::Pii;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         fn counting_pii(_: &ProcessingState) -> Pii {
