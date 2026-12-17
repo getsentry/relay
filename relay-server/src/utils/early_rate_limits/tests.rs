@@ -93,8 +93,6 @@ use http::header;
 use crate::endpoints::common::HandledEnvelope;
 use crate::utils::RATE_LIMITS_HEADER;
 
-use super::*;
-
 #[test]
 fn test_enforce_pass_empty() {
     let envelope = envelope![];
