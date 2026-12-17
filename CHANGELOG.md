@@ -5,6 +5,7 @@
 **Features**:
 
 - Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
+- Decompress gzip and zstd envelopes sent without a `Content-Encoding` header, detected by their magic number. This lets browser SDKs compress envelopes without a CORS preflight. ([#6895](https://github.com/getsentry/relay/pull/6895))
 
 **Bug Fixes**:
 
