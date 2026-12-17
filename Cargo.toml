@@ -134,7 +134,10 @@ ed25519-dalek = { version = "2", features = ["digest", "pem", "pkcs8"] }
 enum-map = "3.1"
 enumset = "1"
 either = "1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = [
+    "zlib-rs",
+    "runtime_detection",
+] }
 flume = { version = "0.11", default-features = false }
 fnv = "1.0"
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -204,6 +207,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "native-tls",
 ] }
 rmp-serde = "1"
+ryu = "1"
 semver = "1"
 sentry = { version = "0.49", default-features = false, features = [
     # default features, except `release-health` is disabled
