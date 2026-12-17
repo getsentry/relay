@@ -209,7 +209,7 @@ def test_monitor_forwards_dimensions_header(mini_sentry, relay):
 @pytest.mark.parametrize("with_header", [True, False])
 def test_monitor_fast_path_uses_dimensions_header(mini_sentry, relay, with_header):
     """
-    The fast path must enforce dimensioned quotas from the item's `dimensions` header alone.
+    The fast path must enforce dimensioned quotas using the slug and environment headers.
 
     The payload is invalid JSON, so the two paths are distinguishable by outcome: the fast path
     never parses the payload and rate limits the check-in, while the processor rejects it as
@@ -247,3 +247,80 @@ def test_monitor_fast_path_uses_dimensions_header(mini_sentry, relay, with_heade
         assert outcome["reason"] == "invalid_json"
 
     assert mini_sentry.captured_envelopes.empty()
+
+
+@pytest.mark.parametrize(
+    "with_transaction, slugs",
+    [
+        (False, []),
+        (True, []),
+        (False, ["daily"]),
+        (True, ["daily", "hourly", "daily"]),
+    ],
+    ids=["none", "plain", "dimensioned", "mixed"],
+)
+def test_monitor_rate_limit_headers(mini_sentry, relay, with_transaction, slugs):
+    relay = relay(mini_sentry)
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["quotas"] = [
+        {"categories": ["transaction"], "limit": 0, "reasonCode": "plain"},
+        {
+            "categories": ["monitor"],
+            "limit": 0,
+            "reasonCode": "monitor_limit",
+            "groupBy": {
+                "maxCardinality": 100,
+                "dimensions": ["checkInSlug", "checkInEnvironment"],
+            },
+        },
+    ]
+
+    # Wait until the project config is available for synchronous quota checks.
+    relay.send_event(42, {"message": "warm up"})
+    mini_sentry.get_captured_envelope()
+
+    envelope = Envelope()
+    if with_transaction:
+        envelope.add_transaction({"type": "transaction", "transaction": "test"})
+    elif not slugs:
+        envelope.add_event({"message": "unlimited"})
+    for slug in slugs:
+        check_in = generate_check_in(slug)
+        check_in["environment"] = "prod:eu"
+        envelope.add_item(
+            Item(
+                type="check_in",
+                headers={"slug": slug, "environment": check_in["environment"]},
+                payload=PayloadRef(json=check_in),
+            )
+        )
+
+    plain = ["60:transaction:organization:plain"] if with_transaction else []
+    dimensioned = [
+        f"60:monitor:organization:monitor_limit::environment=prod%3Aeu&slug={slug}"
+        for slug in set(slugs)
+    ]
+    # None sends a request without an explicit protocol version.
+    for version, expected in [
+        (None, plain),
+        (5, plain),
+        (7, plain),
+        (8, plain + dimensioned),
+    ]:
+        response = relay.post(
+            "/api/42/envelope/",
+            params={
+                "sentry_key": relay.get_dsn_public_key(42),
+                "sentry_version": version,
+            },
+            headers={"Content-Type": "application/x-sentry-envelope"},
+            data=envelope.serialize(),
+        )
+        assert response.status_code == (429 if expected else 200), version
+        if expected:
+            assert response.headers["retry-after"] == "60"
+            limits = response.headers["x-sentry-rate-limits"].split(", ")
+            assert sorted(limits) == sorted(expected), version
+        else:
+            assert "x-sentry-rate-limits" not in response.headers
+            assert "retry-after" not in response.headers

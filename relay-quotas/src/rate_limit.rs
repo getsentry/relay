@@ -1,7 +1,6 @@
 use std::collections::btree_set::Iter;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -254,18 +253,6 @@ impl RateLimit {
             RateLimitScope::Project(project_id) => scoping.project_id == project_id,
             RateLimitScope::Key(key) => scoping.project_key == key,
         }
-    }
-}
-
-/// Rate limits that can be represented in the current HTTP response headers.
-#[derive(Debug)]
-pub struct PropagatableRateLimits(RateLimits);
-
-impl Deref for PropagatableRateLimits {
-    type Target = RateLimits;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
@@ -565,21 +552,6 @@ impl RateLimits {
                 .flatten()
                 .filter(|limit| limit.matches(scoping))
         })
-    }
-
-    /// Returns the limits that can be advertised to the client.
-    ///
-    /// The current header format would turn a dimensioned limit into a scope-wide limit.
-    pub fn propagatable(&self) -> PropagatableRateLimits {
-        let mut propagatable = RateLimits::new();
-
-        for limit in self {
-            if limit.dimensions.is_empty() {
-                propagatable.add(limit.clone());
-            }
-        }
-
-        PropagatableRateLimits(propagatable)
     }
 
     /// Checks whether any rate limits apply to the given scoping.
@@ -1926,112 +1898,6 @@ mod tests {
         }
     }
 
-    fn group_by_slug() -> Option<GroupBy> {
-        Some(GroupBy {
-            max_cardinality: 999,
-            dimensions: std::collections::BTreeSet::from([crate::Dimension::CheckInSlug]).into(),
-        })
-    }
-
-    fn monitor_scoping(slug: Option<&str>) -> ItemScoping {
-        let scoping = Scoping {
-            organization_id: OrganizationId::new(42),
-            project_id: ProjectId::new(43),
-            project_key: ProjectKey::parse("a94ae32be2584e0bbd7a4cbb95971fee").unwrap(),
-            key_id: Some(44),
-        };
-
-        match slug {
-            Some(slug) => scoping.item_with_dimensions(
-                DataCategory::Monitor,
-                DimensionMap::from([(crate::Dimension::CheckInSlug, slug.to_owned())]),
-            ),
-            None => scoping.item(DataCategory::Monitor),
-        }
-    }
-
-    /// A limit inherits the dimensionality of the quota which produced it.
-    #[test]
-    fn test_rate_limit_from_quota_marks_dimensional() {
-        let scoping = monitor_scoping(Some("cron1"));
-        let retry_after = RetryAfter::from_secs(60);
-
-        let plain = RateLimit::from_quota(&monitor_quota(None), &scoping, retry_after);
-        assert!(plain.dimensions.is_empty());
-
-        let dimensional =
-            RateLimit::from_quota(&monitor_quota(group_by_slug()), &scoping, retry_after);
-        assert!(!dimensional.dimensions.is_empty());
-    }
-
-    /// A dimensional limit matches every item in its scope, which is exactly why it must not be
-    /// cached. `cacheable` is what keeps it out of the cache.
-    #[test]
-    fn test_rate_limits_cacheable_drops_dimensional() {
-        let scoping = monitor_scoping(Some("cron1"));
-        let retry_after = RetryAfter::from_secs(60);
-
-        let mut limits = RateLimits::new();
-        limits.add(RateLimit::from_quota(
-            &monitor_quota(group_by_slug()),
-            &scoping,
-            retry_after,
-        ));
-
-        // The limit is correctly enforced against the item which produced it, but it also
-        // matches an unrelated monitor in the same project, and an item with no dimensions.
-        assert!(limits.check(&monitor_scoping(Some("cron1"))).is_limited());
-        assert!(!limits.check(&monitor_scoping(Some("cron2"))).is_limited());
-        assert!(!limits.check(&monitor_scoping(None)).is_limited());
-    }
-
-    /// Filtering keeps the scope-wide limits, so a project which exhausts its total monitor
-    /// quota still backs off.
-    #[test]
-    fn test_rate_limits_cacheable_keeps_plain() {
-        let scoping = monitor_scoping(Some("cron1"));
-        let retry_after = RetryAfter::from_secs(60);
-
-        let mut limits = RateLimits::new();
-        limits.add(RateLimit::from_quota(
-            &monitor_quota(group_by_slug()),
-            &scoping,
-            retry_after,
-        ));
-        limits.add(RateLimit::from_quota(
-            &monitor_quota(None),
-            &scoping,
-            retry_after,
-        ));
-
-        // Both limits are kept apart despite sharing scope, categories and namespaces.
-        assert_eq!(limits.limits.len(), 2);
-
-        assert!(limits.check(&monitor_scoping(Some("cron2"))).is_limited());
-    }
-
-    /// A dimensional limit must not displace a plain one when both are added.
-    #[test]
-    fn test_rate_limits_add_keeps_dimensional_separate() {
-        let scoping = monitor_scoping(Some("cron1"));
-
-        let mut limits = RateLimits::new();
-        // The dimensional limit is the longer of the two, so without the `dimensional` field in
-        // the merge key it would overwrite the plain one and be cached in its place.
-        limits.add(RateLimit::from_quota(
-            &monitor_quota(None),
-            &scoping,
-            RetryAfter::from_secs(60),
-        ));
-        limits.add(RateLimit::from_quota(
-            &monitor_quota(group_by_slug()),
-            &scoping,
-            RetryAfter::from_secs(600),
-        ));
-
-        assert_eq!(limits.limits.len(), 2);
-    }
-
     fn group_by(dimensions: impl IntoIterator<Item = Dimension>) -> Option<GroupBy> {
         Some(GroupBy {
             max_cardinality: 999,
@@ -2039,24 +1905,41 @@ mod tests {
         })
     }
 
-    fn check_in(environment: &str, slug: &str) -> ItemScoping {
+    fn monitor_scoping() -> ItemScoping {
         Scoping {
             organization_id: OrganizationId::new(42),
             project_id: ProjectId::new(43),
             project_key: ProjectKey::parse("a94ae32be2584e0bbd7a4cbb95971fee").unwrap(),
             key_id: Some(44),
         }
-        .item_with_dimensions(
-            DataCategory::Monitor,
-            DimensionMap::from([
+        .item(DataCategory::Monitor)
+    }
+
+    fn check_in(environment: &str, slug: &str) -> ItemScoping {
+        ItemScoping {
+            dimensions: DimensionMap::from([
                 (Dimension::CheckInEnvironment, environment),
                 (Dimension::CheckInSlug, slug),
             ]),
-        )
+            ..monitor_scoping()
+        }
     }
 
     fn limit_for(quota: &Quota, scoping: &ItemScoping) -> RateLimit {
         RateLimit::from_quota(quota, scoping, RetryAfter::from_secs(60))
+    }
+
+    #[test]
+    fn test_rate_limit_from_quota_keeps_only_grouped_dimensions() {
+        let item = check_in("prod", "cron1");
+        let plain = limit_for(&monitor_quota(None), &item);
+        assert!(plain.dimensions.is_empty());
+
+        let quota = monitor_quota(group_by([Dimension::CheckInSlug]));
+        assert_eq!(
+            limit_for(&quota, &item).dimensions,
+            DimensionMap::from([(Dimension::CheckInSlug, "cron1")])
+        );
     }
 
     #[test]
@@ -2106,7 +1989,7 @@ mod tests {
         let mut limits = RateLimits::new();
         limits.add(limit_for(&quota, &check_in("prod", "cron1")));
 
-        assert!(!limits.check(&monitor_scoping(None)).is_limited());
+        assert!(!limits.check(&monitor_scoping()).is_limited());
     }
 
     #[test]
@@ -2118,20 +2001,27 @@ mod tests {
 
         assert!(limits.check(&check_in("prod", "cron1")).is_limited());
         assert!(limits.check(&check_in("dev", "cron2")).is_limited());
-        assert!(limits.check(&monitor_scoping(None)).is_limited());
+        assert!(limits.check(&monitor_scoping()).is_limited());
     }
 
     #[test]
     fn test_cached_limits_mix_dimensioned_and_plain() {
-        let mut limits = RateLimits::new();
-        limits.add(limit_for(
-            &monitor_quota(group_by([Dimension::CheckInSlug])),
-            &check_in("prod", "cron1"),
-        ));
-        limits.add(limit_for(&monitor_quota(None), &check_in("prod", "cron1")));
+        let item = check_in("prod", "cron1");
+        let plain = limit_for(&monitor_quota(None), &item);
+        let quota = monitor_quota(group_by([Dimension::CheckInSlug]));
 
-        assert_eq!(limits.check(&check_in("prod", "cron1")).iter().count(), 2);
-        assert_eq!(limits.check(&check_in("prod", "cron2")).iter().count(), 1);
+        // The longer slug limit must not replace the project-wide limit.
+        let mut limits = RateLimits::new();
+        limits.add(plain.clone());
+        limits.add(RateLimit::from_quota(
+            &quota,
+            &item,
+            RetryAfter::from_secs(600),
+        ));
+
+        assert_eq!(limits.check(&item).iter().count(), 2);
+        let other = limits.check(&check_in("prod", "cron2"));
+        assert_eq!(other.iter().collect::<Vec<_>>(), [&plain]);
     }
 
     #[test]
@@ -2143,36 +2033,6 @@ mod tests {
 
         assert!(limits.is_any_limited(&[check_in("dev", "cron1")]));
         assert!(!limits.is_any_limited(&[check_in("prod", "cron2")]));
-    }
-
-    #[test]
-    fn test_propagatable_is_empty_without_plain_limits() {
-        assert!(RateLimits::new().propagatable().is_empty());
-
-        let mut limits = RateLimits::new();
-        limits.add(limit_for(
-            &monitor_quota(group_by([Dimension::CheckInSlug])),
-            &check_in("prod", "cron1"),
-        ));
-
-        let propagatable = limits.propagatable();
-        assert!(propagatable.is_empty());
-        assert!(!propagatable.is_limited());
-        assert!(propagatable.longest().is_none());
-    }
-
-    #[test]
-    fn test_propagatable_keeps_plain_limits() {
-        let mut limits = RateLimits::new();
-        limits.add(limit_for(
-            &monitor_quota(group_by([Dimension::CheckInSlug])),
-            &check_in("prod", "cron1"),
-        ));
-        limits.add(limit_for(&monitor_quota(None), &check_in("prod", "cron1")));
-
-        let propagatable = limits.propagatable();
-        assert_eq!(propagatable.iter().count(), 1);
-        assert!(propagatable.iter().all(|limit| limit.dimensions.is_empty()));
     }
 
     #[test]
@@ -2227,7 +2087,6 @@ mod tests {
         let current = cached.current_limits();
         assert!(current.check(&check_in("dev", "cron1")).is_limited());
         assert!(!current.check(&check_in("prod", "cron2")).is_limited());
-        assert!(current.propagatable().is_empty());
     }
 
     #[test]

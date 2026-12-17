@@ -10,7 +10,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use relay_config::{ConfigSnapshot, RelayMode};
 use relay_event_schema::protocol::{EventId, EventType};
-use relay_quotas::{DataCategory, PropagatableRateLimits, RateLimits};
+use relay_quotas::{DataCategory, RateLimits};
 use relay_statsd::metric;
 use relay_system::Addr;
 use serde::Deserialize;
@@ -111,7 +111,7 @@ pub enum BadStoreRequest {
     #[error(
         "Sentry dropped data due to a quota or internal rate limit being reached. This will not affect your application. See https://docs.sentry.io/product/accounts/quotas/ for more information."
     )]
-    RateLimited(PropagatableRateLimits),
+    RateLimited(RateLimits),
 
     #[error("event submission rejected with_reason: {0:?}")]
     EventRejected(DiscardReason),
@@ -506,9 +506,8 @@ pub struct HandledEnvelope {
 impl HandledEnvelope {
     /// Return an error if any active rate limits can be advertised to the client.
     pub fn check_rate_limits(self) -> Result<Option<EventId>, BadStoreRequest> {
-        let propagatable = self.rate_limits.propagatable();
-        if propagatable.is_limited() {
-            return Err(BadStoreRequest::RateLimited(propagatable));
+        if self.rate_limits.is_limited() {
+            return Err(BadStoreRequest::RateLimited(self.rate_limits));
         }
         Ok(self.event_id)
     }

@@ -17,8 +17,9 @@ use relay_quotas::{
 
 /// Applies cached limits and zero quotas before payload processing, without consuming quota.
 ///
-/// Returns limits relevant to this envelope. Dimensioned limits are included only
-/// when they reject an item. Call [`RateLimits::propagatable`] before sending a response.
+/// Returns limits to advertise to the client. A dimensioned limit is included only when
+/// it rejects an item and the client
+/// [supports dimensioned limits](Envelope::supports_dimensioned_rate_limits).
 pub fn enforce_rate_limits(
     envelope: &mut Managed<Box<Envelope>>,
     cached: &RateLimits,
