@@ -5137,6 +5137,7 @@ dependencies = [
  "num-traits",
  "relay-pattern",
  "relay-protocol-derive",
+ "ryu",
  "semver",
  "sentry-release-parser",
  "serde",
