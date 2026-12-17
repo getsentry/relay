@@ -274,10 +274,12 @@ def test_dimensioned_rate_limit_header(mini_sentry, relay):
             },
         },
     ]
+    project["config"]["features"] = ["projects:dimensioned-rate-limit-header"]
 
     # No 429 is returned when the cache is cold:
     response = relay.send_check_in(42, "cron1", environment="My Environment", version=8)
     assert "x-sentry-rate-limits" not in response.headers
+    mini_sentry.get_outcomes(n=1)
 
     # No 429 is returned for old SDKs:
     relay.send_check_in(42, "cron1", environment="My Environment", version=7)
