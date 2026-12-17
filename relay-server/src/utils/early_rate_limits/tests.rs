@@ -1636,7 +1636,9 @@ fn zero_slug_quota(reason: &str) -> Quota {
 }
 
 fn check_in_envelope(items: impl IntoIterator<Item = Item>) -> Box<Envelope> {
-    let mut envelope = envelope![];
+    // Only protocol 8 and later include dimensioned limits in the client limits.
+    let headers = r#"{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42","version":8}"#;
+    let mut envelope = Envelope::parse_bytes(headers.into()).unwrap();
     for item in items {
         envelope.add_item(item);
     }
@@ -1690,6 +1692,10 @@ fn test_dimensioned_limit_drops_only_matching_check_ins() {
     assert_eq!(kept_slugs(&envelope), vec![Some("cron2".to_owned())]);
     assert_eq!(client_limits.iter().collect::<Vec<_>>(), [&triggered]);
     assert_eq!(
+        crate::utils::format_rate_limits(&client_limits),
+        "60:monitor:project:slug_quota::slug=cron1"
+    );
+    assert_eq!(
         outcomes,
         BTreeMap::from([((Some("slug_quota".to_owned()), DataCategory::Monitor), 1)])
     );
@@ -1736,15 +1742,15 @@ fn test_zero_dimensioned_quota_drops_check_ins_with_dimensions() {
     // match check-ins without dimensions.
     assert_eq!(kept_slugs(&envelope), vec![None]);
     let mut dimensions: Vec<_> = client_limits
-        .iter()
-        .map(|limit| limit.dimensions.to_raw())
+        .into_iter()
+        .map(|limit| limit.dimensions)
         .collect();
     dimensions.sort();
     assert_eq!(
         dimensions,
         [
-            BTreeMap::from([(Dimension::CheckInSlug, "cron1".to_owned())]),
-            BTreeMap::from([(Dimension::CheckInSlug, "cron2".to_owned())]),
+            DimensionMap::from([(Dimension::CheckInSlug, "cron1")]),
+            DimensionMap::from([(Dimension::CheckInSlug, "cron2")]),
         ]
     );
     assert_eq!(
