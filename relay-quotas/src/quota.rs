@@ -266,13 +266,6 @@ impl DimensionMap {
         self.dimensions.contains_key(dim)
     }
 
-    /// Returns `true` if every dimension in `other` has the same value in this map.
-    pub fn is_superset_of(&self, other: &Self) -> bool {
-        other
-            .iter()
-            .all(|(dim, value)| self.get(dim) == Some(value))
-    }
-
     /// Returns a hashed value, using all and only the dimensions/values present in the supplied
     /// `set` and their corresponding value in this DimensionMap.  If `set` contains a
     /// dimension not present in this map, None is returned.
@@ -361,7 +354,9 @@ impl ItemScoping {
     /// Checks whether this item has every dimension of the supplied quota_dimensions, with the same
     /// value.  If quota_dimensions is empty, this returns true.
     pub(crate) fn satisfies_quota_dimensions(&self, quota_dimensions: &DimensionMap) -> bool {
-        self.dimensions.is_superset_of(quota_dimensions)
+        quota_dimensions
+            .iter()
+            .all(|(dim, value)| self.dimensions.get(dim) == Some(value))
     }
 
     /// Returns `true` if the rate limit namespace matches the namespace of the item.
