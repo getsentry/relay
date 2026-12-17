@@ -118,7 +118,6 @@ async fn handle(
     params: EnvelopeParams,
 ) -> axum::response::Result<impl IntoResponse> {
     let envelope = params.extract_envelope()?;
-
     let id = common::handle_envelope(&state, envelope)
         .await?
         .check_rate_limits()?;
