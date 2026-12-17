@@ -2,9 +2,10 @@ use std::fmt::Write;
 
 use relay_profiling::ProfileType;
 use relay_quotas::{
-    DataCategory, DimensionMap, QuotaScope, RateLimit, RateLimitScope, RateLimits, ReasonCode,
-    Scoping,
+    DataCategory, Dimension, DimensionMap, QuotaScope, RateLimit, RateLimitScope, RateLimits,
+    ReasonCode, Scoping,
 };
+use url::form_urlencoded;
 
 use crate::envelope::{AttachmentParentType, AttachmentType, Envelope, Item};
 use crate::integrations::Integration;
@@ -13,6 +14,8 @@ use crate::integrations::Integration;
 pub const RATE_LIMITS_HEADER: &str = "X-Sentry-Rate-Limits";
 
 /// Formats the `X-Sentry-Rate-Limits` header.
+///
+/// The optional sixth field is a URL-encoded query string keyed by item header names.
 pub fn format_rate_limits(rate_limits: &RateLimits) -> String {
     let mut header = String::new();
 
@@ -32,19 +35,57 @@ pub fn format_rate_limits(rate_limits: &RateLimits) -> String {
 
         write!(header, ":{}", rate_limit.scope.name()).ok();
 
+        let has_dimensions = !rate_limit.dimensions.is_empty();
         if let Some(ref reason_code) = rate_limit.reason_code {
             write!(header, ":{reason_code}").ok();
-        } else if !rate_limit.namespaces.is_empty() {
-            write!(header, ":").ok(); // delimits the empty reason code for namespaces
+        } else if !rate_limit.namespaces.is_empty() || has_dimensions {
+            header.push(':'); // Empty reason code.
         }
 
         for (index, namespace) in rate_limit.namespaces.iter().enumerate() {
             header.push(if index == 0 { ':' } else { ';' });
             write!(header, "{namespace}").ok();
         }
+
+        if has_dimensions {
+            if rate_limit.namespaces.is_empty() {
+                header.push(':'); // Empty namespaces.
+            }
+
+            header.push(':');
+            format_dimensions(&mut header, &rate_limit.dimensions);
+        }
     }
 
     header
+}
+
+fn format_dimensions(header: &mut String, dimensions: &DimensionMap) {
+    // Encode each pair so ':' and ',' inside values cannot split fields or limits.
+    let start = header.len();
+    let mut query = form_urlencoded::Serializer::for_suffix(header, start);
+    for (dimension, value) in dimensions.iter() {
+        let name = match dimension {
+            Dimension::CheckInEnvironment => "environment",
+            Dimension::CheckInSlug => "slug",
+            Dimension::Unknown => continue,
+        };
+        query.append_pair(name, &value.value);
+    }
+}
+
+fn parse_dimensions(query: &str) -> DimensionMap {
+    form_urlencoded::parse(query.as_bytes())
+        .map(|(name, value)| {
+            let dimension = match name.as_ref() {
+                "environment" => Dimension::CheckInEnvironment,
+                "slug" => Dimension::CheckInSlug,
+                // Dropping an unknown key would broaden the limit.
+                _ => Dimension::Unknown,
+            };
+            (dimension, value.into_owned())
+        })
+        .collect()
 }
 
 /// Parses the `X-Sentry-Rate-Limits` header.
@@ -88,15 +129,15 @@ pub fn parse_rate_limits(scoping: &Scoping, string: &str) -> RateLimits {
             .filter_map(|s| s.parse().ok())
             .collect();
 
+        let dimensions = components.next().map(parse_dimensions).unwrap_or_default();
+
         rate_limits.add(RateLimit {
             categories,
             scope,
             reason_code,
             retry_after,
             namespaces: namespace,
-            // The wire format cannot express dimensions, so a limit parsed from it is always
-            // a plain limit for the whole scope.
-            dimensions: DimensionMap::default(),
+            dimensions,
         });
     }
 
@@ -339,7 +380,7 @@ mod tests {
     use relay_base_schema::organization::OrganizationId;
     use relay_base_schema::project::{ProjectId, ProjectKey};
     use relay_metrics::MetricNamespace;
-    use relay_quotas::{DimensionMap, RetryAfter};
+    use relay_quotas::RetryAfter;
     use smallvec::smallvec;
 
     use super::*;
@@ -403,6 +444,47 @@ mod tests {
         let formatted = format_rate_limits(&rate_limits);
         let expected = "42:metric_bucket:organization:my_limit:transactions;spans, 42:metric_bucket:organization::spans";
         assert_eq!(formatted, expected);
+    }
+
+    #[test]
+    fn test_rate_limit_dimensions() {
+        let scoping = Scoping {
+            organization_id: OrganizationId::new(42),
+            project_id: ProjectId::new(21),
+            project_key: ProjectKey::parse("a94ae32be2584e0bbd7a4cbb95971fee").unwrap(),
+            key_id: Some(17),
+        };
+        let header = concat!(
+            "42:monitor:organization:::environment=prod%2C+a%26b%3D%2B%25&slug=nightly%3Abackup, ",
+            "60:monitor:project:slug_quota::slug=nightly, ",
+            "10:metric_bucket:key:my_limit:transactions;spans:environment=",
+        );
+
+        let limits = parse_rate_limits(&scoping, header);
+        assert_eq!(format_rate_limits(&limits), header);
+        let dimensions: Vec<_> = limits.into_iter().map(|limit| limit.dimensions).collect();
+        assert_eq!(
+            dimensions,
+            [
+                DimensionMap::from([
+                    (Dimension::CheckInEnvironment, "prod, a&b=+%"),
+                    (Dimension::CheckInSlug, "nightly:backup"),
+                ]),
+                DimensionMap::from([(Dimension::CheckInSlug, "nightly")]),
+                DimensionMap::from([(Dimension::CheckInEnvironment, "")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_unknown_dimension() {
+        assert_eq!(
+            parse_dimensions("slug=nightly&future=value"),
+            DimensionMap::from([
+                (Dimension::CheckInSlug, "nightly"),
+                (Dimension::Unknown, "value"),
+            ])
+        );
     }
 
     #[test]
