@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use relay_cogs::{AppFeature, FeatureWeights};
+use relay_dynamic_config::Feature;
 use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::protocol::{Event, Metrics};
 use relay_protocol::Annotated;
@@ -67,7 +68,7 @@ impl OutcomeError for Error {
 pub struct ErrorsProcessor {
     limiter: Arc<QuotaRateLimiter>,
     city_lookup: Option<CityLookup>,
-    _asn_lookup: Option<AsnLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl ErrorsProcessor {
@@ -80,7 +81,7 @@ impl ErrorsProcessor {
         Self {
             limiter,
             city_lookup,
-            _asn_lookup: asn_lookup,
+            asn_lookup,
         }
     }
 }
@@ -137,7 +138,14 @@ impl processing::Processor for ErrorsProcessor {
         process::process(&mut error, ctx)?;
 
         process::finalize(&mut error, ctx)?;
-        process::normalize(&mut error, self.city_lookup.as_ref(), ctx)?;
+        process::normalize(
+            &mut error,
+            self.city_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+            ctx,
+        )?;
 
         filter::filter(&error, ctx).reject(&error)?;
 
