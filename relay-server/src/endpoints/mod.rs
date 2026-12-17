@@ -37,6 +37,9 @@ use crate::middlewares;
 use crate::service::ServiceState;
 use crate::services::upload::UPLOAD_PATCH_PATH;
 
+/// Route of the envelope endpoint.
+pub(crate) const ENVELOPE_PATH: &str = "/api/{project_id}/envelope/";
+
 /// Size limit for internal batch endpoints.
 const BATCH_JSON_BODY_LIMIT: usize = 50_000_000; // 50 MB
 
@@ -98,7 +101,7 @@ fn public_routes_raw(config: &ConfigSnapshot) -> Router<ServiceState> {
         .route("/api/{project_id}/cron/{monitor_slug}/", monitor::route(config))
 
         .route("/api/{project_id}/store/", store::route(config))
-        .route("/api/{project_id}/envelope/", envelope::route(config))
+        .route(ENVELOPE_PATH, envelope::route(config))
         .route("/api/{project_id}/security/", security_report::route(config))
         .route("/api/{project_id}/csp-report/", security_report::route(config))
         // No mandatory trailing slash here because people already use it like this.

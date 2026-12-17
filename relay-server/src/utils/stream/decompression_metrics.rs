@@ -17,12 +17,15 @@ pub(crate) struct DecompressionMetrics(Arc<DecompressionRatio>);
 
 impl DecompressionMetrics {
     /// Creates counters and a report for a single decoded body or stream.
-    pub fn new(route: Cow<'static, str>, content_encoding: &'static str) -> Self {
+    ///
+    /// `sniffed` marks a content encoding detected from the body instead of the header.
+    pub fn new(route: Cow<'static, str>, content_encoding: &'static str, sniffed: bool) -> Self {
         Self(Arc::new(DecompressionRatio {
             encoded_size: Arc::new(AtomicU64::new(0)),
             decoded_size: Arc::new(AtomicU64::new(0)),
             route,
             content_encoding,
+            sniffed,
         }))
     }
 
@@ -51,6 +54,7 @@ struct DecompressionRatio {
     decoded_size: Arc<AtomicU64>,
     route: Cow<'static, str>,
     content_encoding: &'static str,
+    sniffed: bool,
 }
 
 impl Drop for DecompressionRatio {
@@ -61,6 +65,7 @@ impl Drop for DecompressionRatio {
                     / self.encoded_size.load(Ordering::Relaxed).max(1) as f64,
             route = self.route.as_ref(),
             content_encoding = self.content_encoding,
+            sniffed = if self.sniffed { "true" } else { "false" },
         );
     }
 }
@@ -229,7 +234,7 @@ mod tests {
                         Ok(Bytes::from_static(b" world"))
                     };
                     let source = futures::stream::iter([Ok(Bytes::from_static(b"hello")), last]);
-                    let metrics = DecompressionMetrics::new("/test".into(), "other");
+                    let metrics = DecompressionMetrics::new("/test".into(), "other", false);
                     let mut stream = if as_body {
                         let body = metrics.count_encoded(Body::from_stream(source));
                         metrics.count_decoded(body).into_data_stream().boxed()
@@ -267,7 +272,7 @@ mod tests {
             assert_eq!(
                 captures,
                 [format!(
-                    "requests.decompression_ratio:{ratio}|d|#route:/test,content_encoding:other"
+                    "requests.decompression_ratio:{ratio}|d|#route:/test,content_encoding:other,sniffed:false"
                 )],
                 "{case}"
             );
