@@ -12,6 +12,7 @@
 
 **Internal**:
 
+- Trace the processing of error events in Relay's own telemetry, with the event ID as trace ID. The new `logging.event_traces_sample_rate` option sets the sample rate. ([#0000](https://github.com/getsentry/relay/pull/0000))
 - Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
 
 ## 26.12.0

@@ -172,6 +172,20 @@ pub struct LogConfig {
     ///
     /// Defaults to `0.0` for release builds and `1.0` for local development builds.
     pub traces_sample_rate: f32,
+
+    /// Sets the sample rate for the traces of ingested events, see [`EVENT_TRACE_OP`](crate::EVENT_TRACE_OP).
+    ///
+    /// Defaults to `0.0`.
+    pub event_traces_sample_rate: f32,
+}
+
+/// Maps the trace ID of an event trace to a number in `[0, 1)` with six decimal places.
+///
+/// Sentry calculates the same number from the event ID, see `sentry.ingest.event_trace`.
+fn event_trace_sample_rand(trace_id: sentry::protocol::TraceId) -> f64 {
+    // The hex form of a trace ID always has 32 characters.
+    let prefix = u64::from_str_radix(&trace_id.to_string()[..8], 16).unwrap_or_default();
+    ((prefix * 1_000_000) >> 32) as f64 / 1_000_000.0
 }
 
 impl LogConfig {
@@ -191,6 +205,7 @@ impl Default for LogConfig {
             traces_sample_rate: 1.0,
             #[cfg(not(debug_assertions))]
             traces_sample_rate: 0.0,
+            event_traces_sample_rate: 0.0,
         }
     }
 }
@@ -327,6 +342,7 @@ pub unsafe fn init(config: &LogConfig, sentry: &SentryConfig) {
 
     if let Some(dsn) = sentry.enabled_dsn() {
         let traces_sample_rate = config.traces_sample_rate;
+        let event_traces_sample_rate = f64::from(config.event_traces_sample_rate);
         // We're explicitly setting a `traces_sampler` here to circumvent trace
         // propagation. A trace sampler that always just returns the constant
         // `traces_sample_rate` is equivalent to using the `traces_sample_rate`
@@ -338,7 +354,15 @@ pub unsafe fn init(config: &LogConfig, sentry: &SentryConfig) {
             .in_app_include(["relay"])
             .release(RELEASE)
             .attach_stacktrace(config.enable_backtraces)
-            .traces_sampler(move |_| traces_sample_rate);
+            .traces_sampler(move |ctx| {
+                if ctx.operation() != crate::EVENT_TRACE_OP {
+                    return traces_sample_rate;
+                }
+                match event_trace_sample_rand(ctx.trace_id()) < event_traces_sample_rate {
+                    true => 1.0,
+                    false => 0.0,
+                }
+            });
         options.dsn = Some(dsn.clone());
         options.environment = sentry.environment.clone();
         options.server_name = sentry.server_name.clone();
@@ -387,5 +411,20 @@ pub unsafe fn init(config: &LogConfig, sentry: &SentryConfig) {
 
         // Keep the client initialized. The client is flushed manually in `main`.
         std::mem::forget(guard);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_event_trace_sample_rand() {
+        let sample_rand = |trace_id: &str| event_trace_sample_rand(trace_id.parse().unwrap());
+
+        // The same values as in Sentry's tests for `sentry.ingest.event_trace`.
+        assert_eq!(sample_rand("1b10a621377c4c8782adba329379d61c"), 0.105722);
+        assert_eq!(sample_rand("00000000000000000000000000000000"), 0.0);
+        assert_eq!(sample_rand("ffffffffffffffffffffffffffffffff"), 0.999999);
     }
 }
