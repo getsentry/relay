@@ -5,6 +5,7 @@
 **Features**:
 
 - Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
+- Propagate dimensioned rate limits to clients through `X-Sentry-Rate-Limits` (requires protocol version 8). ([#6893](https://github.com/getsentry/relay/pull/6893))
 
 **Bug Fixes**:
 

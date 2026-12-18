@@ -472,6 +472,12 @@ impl Envelope {
         &self.headers.required_features
     }
 
+    /// Whether the SDK can interpret the `X-Sentry-Rate-Limits` response header with
+    /// rate limit dimensions.
+    pub fn supports_dimensioned_rate_limits(&self) -> bool {
+        self.meta().version() >= 8
+    }
+
     /// Add a feature requirement to this envelope.
     pub fn require_feature(&mut self, feature: Feature) {
         self.headers.required_features.push(feature)

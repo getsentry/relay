@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use relay_quotas::ReasonCode;
+use relay_quotas::{Dimension, ReasonCode};
+use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -85,6 +86,36 @@ pub enum ItemHeaderKey {
     /// The check-in slug.  This is not "sluggified"; it is accepted verbatim from a client or
     /// upstream relay.
     Slug,
+}
+
+impl ItemHeaderKey {
+    /// Turns a dimension key into an item header key.
+    ///
+    /// Every dimension needs a corresponding item header to enable fast-path rate limiting.
+    pub fn from_quota_dimension(dimension: Dimension) -> Option<Self> {
+        match dimension {
+            Dimension::CheckInEnvironment => Some(Self::Environment),
+            Dimension::CheckInSlug => Some(Self::Slug),
+            Dimension::Unknown => None,
+        }
+    }
+
+    /// Turns an item header key into a dimension key.
+    pub fn into_quota_dimension(self) -> Dimension {
+        match self {
+            Self::Environment => Dimension::CheckInEnvironment,
+            Self::Slug => Dimension::CheckInSlug,
+            _ => Dimension::Unknown,
+        }
+    }
+}
+
+impl std::str::FromStr for ItemHeaderKey {
+    type Err = serde::de::value::Error;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(name.into_deserializer())
+    }
 }
 
 /// The value of an item header.
