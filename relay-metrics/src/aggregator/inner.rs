@@ -376,7 +376,6 @@ impl Inner {
             "assigned partition does not match selected partition"
         );
 
-        let key_cost = key.cost() as u64;
         match slot.buckets.entry(key) {
             Entry::Occupied(occupied_entry) => {
                 let estimated_cost = match &value.value {
@@ -404,6 +403,7 @@ impl Inner {
                 slot.stats.incr_merges(namespace);
             }
             Entry::Vacant(vacant_entry) => {
+                let key_cost = vacant_entry.key().cost() as u64;
                 let reservation = slot.stats.reserve(
                     &mut self.stats,
                     project_key,
