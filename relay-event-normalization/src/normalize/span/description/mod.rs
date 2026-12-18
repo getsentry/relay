@@ -276,13 +276,15 @@ fn scrub_file(description: &str) -> Option<String> {
 /// assert_eq!(scrub_host(Host::Ipv4(Ipv4Addr::new(8, 8, 8, 8)), &[String::from("8.8.8.8")]), "8.8.8.8");
 /// ```
 pub fn scrub_host<'a>(host: Host<&'a str>, allow_list: &'a [String]) -> Cow<'a, str> {
-    let allow_list: Vec<_> = allow_list
-        .iter()
-        .map(|origin| origin.as_str().into())
-        .collect();
+    if !allow_list.is_empty() {
+        let allow_list: Vec<_> = allow_list
+            .iter()
+            .map(|origin| origin.as_str().into())
+            .collect();
 
-    if matches_any_origin(Some(host.to_string().as_str()), &allow_list) {
-        return host.to_string().into();
+        if matches_any_origin(Some(host.to_string().as_str()), &allow_list) {
+            return host.to_string().into();
+        }
     }
 
     match host {
