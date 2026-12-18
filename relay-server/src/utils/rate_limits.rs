@@ -73,7 +73,7 @@ fn format_dimensions(dimensions: &DimensionMap) -> Option<String> {
 
     let mut pairs = SmallVec::<[_; 2]>::new();
     for (&dimension, value) in dimensions.iter() {
-        let key = ItemHeaderKey::try_from(dimension).ok()?;
+        let key = ItemHeaderKey::from_quota_dimension(dimension)?;
         pairs.push((key, value.value.as_str()));
     }
 
@@ -87,7 +87,7 @@ fn parse_dimensions(query: &str) -> DimensionMap {
             // Dropping an unknown key would broaden the limit.
             let dimension = name
                 .parse::<ItemHeaderKey>()
-                .map(Dimension::from)
+                .map(ItemHeaderKey::into_quota_dimension)
                 .unwrap_or(Dimension::Unknown);
             (dimension, value.into_owned())
         })

@@ -88,33 +88,33 @@ pub enum ItemHeaderKey {
     Slug,
 }
 
+impl ItemHeaderKey {
+    /// Turns a dimension key into an item header key.
+    ///
+    /// Every dimension needs a corresponding item header to enable fast-path rate limiting.
+    pub fn from_quota_dimension(dimension: Dimension) -> Option<Self> {
+        match dimension {
+            Dimension::CheckInEnvironment => Some(Self::Environment),
+            Dimension::CheckInSlug => Some(Self::Slug),
+            Dimension::Unknown => None,
+        }
+    }
+
+    /// Turns an item header key into a dimension key.
+    pub fn into_quota_dimension(self) -> Dimension {
+        match self {
+            Self::Environment => Dimension::CheckInEnvironment,
+            Self::Slug => Dimension::CheckInSlug,
+            _ => Dimension::Unknown,
+        }
+    }
+}
+
 impl std::str::FromStr for ItemHeaderKey {
     type Err = serde::de::value::Error;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::deserialize(name.into_deserializer())
-    }
-}
-
-impl TryFrom<Dimension> for ItemHeaderKey {
-    type Error = Dimension;
-
-    fn try_from(dimension: Dimension) -> Result<Self, Self::Error> {
-        match dimension {
-            Dimension::CheckInEnvironment => Ok(Self::Environment),
-            Dimension::CheckInSlug => Ok(Self::Slug),
-            Dimension::Unknown => Err(dimension),
-        }
-    }
-}
-
-impl From<ItemHeaderKey> for Dimension {
-    fn from(key: ItemHeaderKey) -> Self {
-        match key {
-            ItemHeaderKey::Environment => Self::CheckInEnvironment,
-            ItemHeaderKey::Slug => Self::CheckInSlug,
-            _ => Self::Unknown,
-        }
     }
 }
 
