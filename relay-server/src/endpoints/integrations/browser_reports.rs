@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{MethodRouter, post};
 use relay_config::ConfigSnapshot;
-use relay_conventions::attributes::SENTRY__RELEASE;
+use relay_conventions::attributes::{SENTRY__ENVIRONMENT, SENTRY__RELEASE};
 use relay_dynamic_config::Feature;
 use serde::Deserialize;
 
@@ -16,6 +16,7 @@ use crate::service::ServiceState;
 #[derive(Debug, Deserialize)]
 struct BrowserReportQuery {
     sentry_release: Option<String>,
+    sentry_environment: Option<String>,
 }
 
 async fn handle(
@@ -35,9 +36,14 @@ async fn handle(
         .sentry_release
         .filter(|release| relay_event_normalization::validate_release(release).is_ok());
 
+    let environment = query
+        .sentry_environment
+        .filter(|env| relay_event_normalization::validate_environment(env).is_ok());
+
     let envelope = builder
         .with_type(LogsIntegration::BrowserReport)
         .with_header_opt(SENTRY__RELEASE, release)
+        .with_header_opt(SENTRY__ENVIRONMENT, environment)
         .with_required_feature(Feature::BrowserReportIngestion)
         .build();
 
