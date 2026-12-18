@@ -8,6 +8,7 @@ use utf16string::{LittleEndian, WStr};
 use crate::compiledconfig::RuleRef;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{ReplaceBehavior, get_regex_for_rule_type};
+use crate::selector::ScrubbingPii;
 use crate::{CompiledPiiConfig, JsonScrubError, JsonScrubVisitor, Redaction, transform, utils};
 
 /// The minimum length a string needs to be in a binary blob.
@@ -392,15 +393,15 @@ impl<'a> PiiAttachmentsProcessor<'a> {
         state: &ProcessingState<'_>,
         encodings: ScrubEncodings,
     ) -> bool {
-        let pii = state.pii();
-        if pii == Pii::False {
+        let Some(pii) = ScrubbingPii::from_pii(state.pii()) else {
             return false;
-        }
+        };
 
+        let path = state.path();
         let mut changed = false;
 
         for (selector, rules) in &self.compiled_config.applications {
-            if selector.matches_path(&state.path()) {
+            if selector.matches_path(&path, pii) {
                 for rule in rules {
                     // Note:
                     //
