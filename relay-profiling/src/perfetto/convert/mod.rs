@@ -1312,6 +1312,32 @@ mod tests {
     }
 
     #[test]
+    fn test_nonzero_load_bias_in_android_trace() {
+        let trace = include_bytes!("../../../tests/fixtures/android/perfetto/android.pftrace");
+        let (data, images) = convert(trace).unwrap();
+        let image = images
+            .iter()
+            .find(|image| {
+                image
+                    .code_file
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() == "system/lib64/libc++.so")
+            })
+            .unwrap();
+        let frame = data
+            .frames
+            .iter()
+            .find(|frame| {
+                frame.function.as_deref() == Some("_ZNSt3__118condition_variable10notify_oneEv")
+            })
+            .unwrap();
+        let pc = frame.instruction_addr.unwrap().0;
+        assert_eq!(pc, 0x0073_28f3_9a0c);
+        // Perfetto recorded this relative PC for libc++'s notify_one.
+        assert_eq!(pc - image.image_addr.unwrap().0, 0xb0a0c);
+    }
+
+    #[test]
     fn test_mapping_with_build_id() {
         // Raw 20-byte ELF build ID (as it appears in Perfetto traces).
         let build_id_raw: &[u8] = &[
@@ -1327,15 +1353,18 @@ mod tests {
                     true,
                     proto::InternedData {
                         function_names: vec![make_interned_string(1, b"native_func")],
-                        frames: vec![proto::Frame {
-                            iid: Some(1),
-                            function_name_id: Some(1),
-                            mapping_id: Some(1),
-                            rel_pc: Some(0x200),
-                        }],
+                        frames: [(1, 0x1234), (2, 0x200)]
+                            .into_iter()
+                            .map(|(iid, pc)| proto::Frame {
+                                iid: Some(iid),
+                                function_name_id: Some(1),
+                                mapping_id: Some(1),
+                                rel_pc: Some(pc),
+                            })
+                            .collect(),
                         callstacks: vec![proto::Callstack {
                             iid: Some(1),
-                            frame_ids: vec![1],
+                            frame_ids: vec![1, 2],
                         }],
                         mappings: vec![proto::Mapping {
                             iid: Some(1),
@@ -1358,7 +1387,9 @@ mod tests {
         let bytes = trace.encode_to_vec();
         let (data, images) = convert(&bytes).unwrap();
 
-        assert_eq!(data.frames.len(), 1);
+        assert_eq!(data.frames.len(), 2);
+        assert_eq!(data.frames[0].instruction_addr.unwrap().0, 0x7000_0234);
+        assert_eq!(data.frames[1].instruction_addr.unwrap().0, 0x6fff_f200);
         assert_eq!(images.len(), 1);
 
         insta::assert_json_snapshot!(images[0], @r###"
@@ -1366,11 +1397,70 @@ mod tests {
           "code_file": "libexample.so",
           "debug_id": "7f4a3eb0-885e-8d4c-a04b-05fa32cc4cbd",
           "type": "symbolic",
-          "image_addr": "0x70000000",
+          "image_addr": "0x6ffff000",
           "image_vmaddr": "0x1000",
-          "image_size": 65536
+          "image_size": 69632
         }
         "###);
+    }
+
+    #[test]
+    fn test_split_elf_mapping() {
+        // Two executable mappings of an ELF embedded at file offset 0x4000.
+        let mapping = |iid, offset: u64, end| proto::Mapping {
+            iid: Some(iid),
+            build_id: Some(20),
+            path_string_ids: vec![10],
+            start: Some(0x7000_0000 + offset),
+            end: Some(end),
+            load_bias: Some(0x8000),
+            start_offset: Some(0x4000),
+            exact_offset: Some(0x4000 + offset),
+        };
+        let frame = |iid, pc| proto::Frame {
+            iid: Some(iid),
+            mapping_id: Some(iid),
+            rel_pc: Some(pc),
+            ..Default::default()
+        };
+        let interned_data = |frame_ids| proto::InternedData {
+            mappings: vec![
+                mapping(1, 0x1000, 0x7000_2000),
+                mapping(2, 0x3000, 0x7000_5000),
+            ],
+            // Perfetto's relative PCs include the ELF load bias.
+            frames: vec![frame(1, 0x9100), frame(2, 0xb100)],
+            callstacks: vec![proto::Callstack {
+                iid: Some(1),
+                frame_ids,
+            }],
+            mapping_paths: vec![make_interned_string(10, b"libapp.so")],
+            build_ids: vec![make_interned_string(20, &[0x42; 20])],
+            ..Default::default()
+        };
+        for frame_ids in [vec![1, 2], vec![2, 1]] {
+            let interned = interned_data(frame_ids);
+            let trace = proto::Trace {
+                packet: vec![
+                    make_clock_snapshot_packet(),
+                    make_interned_data_packet(1, true, interned),
+                    make_perf_sample_packet(1_000_000_000, 1, 1, 1),
+                ],
+            };
+            let (data, images) = convert(&trace.encode_to_vec()).unwrap();
+            assert_eq!(images.len(), 1);
+            assert!(images[0].debug_id.is_some());
+            assert_eq!(images[0].image_addr.unwrap().0, 0x6fff_8000);
+            assert_eq!(images[0].image_vmaddr.unwrap().0, 0x8000);
+            assert_eq!(images[0].image_size, 0xd000);
+            let mut addresses: Vec<_> = data
+                .frames
+                .iter()
+                .map(|f| f.instruction_addr.unwrap().0)
+                .collect();
+            addresses.sort_unstable();
+            assert_eq!(addresses, [0x7000_1100, 0x7000_3100]);
+        }
     }
 
     #[test]
