@@ -80,14 +80,13 @@ where
 ///
 /// Returns [`Error::LimitExceeded`] if the value consumes too many operations.
 pub fn deserialize_json<'de, T>(
-    payload: &[u8],
+    payload: &'de [u8],
     max_ops: usize,
 ) -> Result<T, Error<serde_json::Error>>
 where
     T: serde_de::Deserialize<'de>,
 {
-    let mut de: serde_json::Deserializer<serde_json::de::IoRead<&[u8]>> =
-        serde_json::Deserializer::from_reader(payload);
+    let mut de = serde_json::Deserializer::from_slice(payload);
     let result = deserialize(&mut de, max_ops);
     let de_result: Result<(), serde_json::Error> = de.end();
 
