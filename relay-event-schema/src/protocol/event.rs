@@ -121,6 +121,7 @@ pub struct GroupingConfig {
 /// The sentry v7 event structure.
 #[derive(Clone, Debug, Default, PartialEq, Empty, FromValue, IntoValue, ProcessValue)]
 #[metastructure(process_func = "process_event", value_type = "Event")]
+#[metastructure(process_fields = "EventField")]
 pub struct Event {
     /// Unique identifier of this event.
     ///
