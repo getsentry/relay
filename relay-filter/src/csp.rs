@@ -13,22 +13,24 @@ where
     It: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let Some(csp) = csp else {
+        return false;
+    };
+
     // parse the sources for easy processing
     let disallowed_sources: Vec<SchemeDomainPort> = disallowed_sources
         .into_iter()
         .map(|origin| -> SchemeDomainPort { origin.as_ref().into() })
         .collect();
 
-    if let Some(csp) = csp {
-        if matches_any_origin(csp.blocked_uri.as_str(), &disallowed_sources) {
-            return true;
-        }
-        if matches_any_origin(csp.source_file.as_str(), &disallowed_sources) {
-            return true;
-        }
-        if matches_any_origin(csp.document_uri.as_str(), &disallowed_sources) {
-            return true;
-        }
+    if matches_any_origin(csp.blocked_uri.as_str(), &disallowed_sources) {
+        return true;
+    }
+    if matches_any_origin(csp.source_file.as_str(), &disallowed_sources) {
+        return true;
+    }
+    if matches_any_origin(csp.document_uri.as_str(), &disallowed_sources) {
+        return true;
     }
     false
 }
