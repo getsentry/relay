@@ -57,6 +57,10 @@ pub fn should_filter<F: Filterable>(
     item: &F,
     config: &ErrorMessagesFilterConfig,
 ) -> Result<(), FilterStatKey> {
+    if config.is_empty() {
+        return Ok(());
+    }
+
     if matches(item, &config.patterns) {
         Err(FilterStatKey::ErrorMessage)
     } else {
