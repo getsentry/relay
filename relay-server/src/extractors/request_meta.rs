@@ -18,6 +18,7 @@ use relay_base_schema::project::{ParseProjectKeyError, ProjectId, ProjectKey};
 use relay_common::{Auth, Dsn, ParseAuthError, ParseDsnError, Scheme};
 use relay_config::UpstreamDescriptor;
 use relay_event_normalization::{ClientHints, RawUserAgentInfo};
+use relay_event_schema::protocol::LATEST_PROTOCOL_VERSION;
 use relay_quotas::Scoping;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -361,7 +362,7 @@ impl RequestMeta {
         Self {
             dsn,
             client: Some(crate::constants::CLIENT.to_owned()),
-            version: default_version(), // TODO: raise this to the latest protocol version after version bump has been deployed.
+            version: LATEST_PROTOCOL_VERSION,
             origin: None,
             remote_addr: None,
             forwarded_for: "".to_owned(),
@@ -799,7 +800,7 @@ impl FromRequestParts<ServiceState> for RequestMeta {
 
         // For now, we only handle <= v8 and drop everything else
         let version = auth.version();
-        if version > relay_event_schema::protocol::PROTOCOL_VERSION {
+        if version > relay_event_schema::protocol::LATEST_PROTOCOL_VERSION {
             return Err(BadEventMeta::UnsupportedProtocolVersion(version));
         }
 

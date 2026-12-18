@@ -30,4 +30,4 @@ pub const DEFAULT_PROTOCOL_VERSION: u16 = 7;
 /// **Version History**:
 ///
 /// - 8: Propagate dimensioned rate limits via `X-Sentry-Rate-Limits`.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const LATEST_PROTOCOL_VERSION: u16 = 8;
