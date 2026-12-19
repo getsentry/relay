@@ -471,8 +471,15 @@ impl InnerProcessor {
     ) -> Self {
         let c = config.current();
 
+        let now = UnixTimestamp::now().as_secs();
+        let log_database = |database: &str, build: UnixTimestamp| {
+            let database_age_days = now.saturating_sub(build.as_secs()) / (24 * 60 * 60);
+            relay_log::info!(database, database_age_days, "Loaded GeoIP database");
+        };
+
         let city_lookup = c.city_path().and_then(|path| {
             CityLookup::open(path)
+                .inspect(|db| log_database("city", db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| {
                     relay_log::error!("failed to open GeoIP city db {path:?}: {err:?}")
@@ -481,27 +488,11 @@ impl InnerProcessor {
         });
         let asn_lookup = c.asn_path().and_then(|path| {
             AsnLookup::open(path)
+                .inspect(|db| log_database("asn", db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| relay_log::error!("failed to open ASN db {path:?}: {err:?}"))
                 .ok()
         });
-
-        let now = UnixTimestamp::now().as_secs();
-        let age_days = |build: UnixTimestamp| now.saturating_sub(build.as_secs()) / (24 * 60 * 60);
-        if let Some(build_epoch) = city_lookup.as_ref().map(CityLookup::build_epoch) {
-            relay_log::info!(
-                database = "city",
-                database_age_days = age_days(build_epoch),
-                "Loaded GeoIP city database (build: {build_epoch})"
-            );
-        }
-        if let Some(build_epoch) = asn_lookup.as_ref().map(AsnLookup::build_epoch) {
-            relay_log::info!(
-                database = "asn",
-                database_age_days = age_days(build_epoch),
-                "Loaded ASN database (build: {build_epoch})"
-            );
-        }
 
         let quota_limiter = Arc::new(QuotaRateLimiter::new(
             #[cfg(feature = "processing")]
