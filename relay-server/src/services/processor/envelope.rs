@@ -485,7 +485,7 @@ impl InnerProcessor {
 
         let city_lookup = c.city_path().and_then(|path| {
             CityLookup::open(path)
-                .inspect(|db| log_database("city", db.build_epoch()))
+                .inspect(|db| log_database(db.database_type(), db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| {
                     relay_log::error!("failed to open GeoIP city db {path:?}: {err:?}")
@@ -494,7 +494,7 @@ impl InnerProcessor {
         });
         let asn_lookup = c.asn_path().and_then(|path| {
             AsnLookup::open(path)
-                .inspect(|db| log_database("asn", db.build_epoch()))
+                .inspect(|db| log_database(db.database_type(), db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| relay_log::error!("failed to open ASN db {path:?}: {err:?}"))
                 .ok()
