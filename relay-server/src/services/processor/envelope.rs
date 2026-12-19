@@ -486,11 +486,21 @@ impl InnerProcessor {
                 .ok()
         });
 
+        let now = UnixTimestamp::now().as_secs();
+        let age_days = |build: UnixTimestamp| now.saturating_sub(build.as_secs()) / (24 * 60 * 60);
         if let Some(build_epoch) = city_lookup.as_ref().map(CityLookup::build_epoch) {
-            relay_log::info!("Loaded GeoIP city database (build: {build_epoch})");
+            relay_log::info!(
+                database = "city",
+                database_age_days = age_days(build_epoch),
+                "Loaded GeoIP city database (build: {build_epoch})"
+            );
         }
         if let Some(build_epoch) = asn_lookup.as_ref().map(AsnLookup::build_epoch) {
-            relay_log::info!("Loaded ASN database (build: {build_epoch})");
+            relay_log::info!(
+                database = "asn",
+                database_age_days = age_days(build_epoch),
+                "Loaded ASN database (build: {build_epoch})"
+            );
         }
 
         let quota_limiter = Arc::new(QuotaRateLimiter::new(
