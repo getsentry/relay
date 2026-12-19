@@ -473,8 +473,14 @@ impl InnerProcessor {
 
         let now = UnixTimestamp::now().as_secs();
         let log_database = |database: &str, build: UnixTimestamp| {
-            let database_age_days = now.saturating_sub(build.as_secs()) / (24 * 60 * 60);
-            relay_log::info!(database, database_age_days, "Loaded GeoIP database");
+            let build_epoch = build.as_secs();
+            let database_age_days = now.saturating_sub(build_epoch) / (24 * 60 * 60);
+            relay_log::info!(
+                database,
+                build_epoch,
+                database_age_days,
+                "Loaded GeoIP database"
+            );
         };
 
         let city_lookup = c.city_path().and_then(|path| {
