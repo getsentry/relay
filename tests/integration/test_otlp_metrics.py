@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone, timedelta
 
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
@@ -588,6 +589,58 @@ def test_otlp_metrics_downscaled_histogram(
     ]
 
 
+def test_otlp_metrics_max_histogram_buckets_option(mini_sentry, relay):
+    """The global config limits the amount of stored histogram buckets."""
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = [
+        "organizations:tracemetrics-ingestion",
+        "organizations:relay-otel-metrics-endpoint",
+    ]
+    mini_sentry.global_config["options"]["relay.otel-metrics.max-histogram-buckets"] = 4
+    relay = relay(mini_sentry)
+
+    ts_nanos = str(int(datetime.now(timezone.utc).timestamp() * 1e6) * 1000)
+
+    otel_metrics_payload = {
+        "resourceMetrics": [
+            {
+                "scopeMetrics": [
+                    {
+                        "metrics": [
+                            {
+                                "name": "http.server.duration",
+                                "histogram": {
+                                    "aggregationTemporality": 1,
+                                    "dataPoints": [
+                                        {
+                                            "timeUnixNano": ts_nanos,
+                                            "count": "8",
+                                            "bucketCounts": ["1"] * 8,
+                                            "explicitBounds": [
+                                                float(i) for i in range(1, 8)
+                                            ],
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    relay.send_otel_metrics(project_id, json=otel_metrics_payload)
+
+    envelope = mini_sentry.get_captured_envelope()
+    value = json.loads(envelope.items[0].payload.bytes.decode())["items"][0]["value"]
+
+    # The 8 buckets are merged in pairs into 4 buckets.
+    assert value["bucket_counts"] == [2, 2, 2, 2]
+    assert value["merge_shift"] == 1
+
+
 def test_otlp_metrics_invalid(mini_sentry, relay):
     project_id = 42
     project_config = mini_sentry.add_full_project_config(project_id)
@@ -754,7 +807,13 @@ def test_otlp_metrics_invalid(mini_sentry, relay):
         {
             "category": DataCategory.TRACE_METRIC,
             "outcome": Outcome.INVALID,
-            "quantity": 11,
+            "quantity": 4,
+            "reason": "cumulative_otlp_invalid",
+        },
+        {
+            "category": DataCategory.TRACE_METRIC,
+            "outcome": Outcome.INVALID,
+            "quantity": 7,
             "reason": "invalid_trace_metric",
         },
     ]
@@ -817,3 +876,68 @@ def test_otlp_metrics_ucum_units(mini_sentry, relay_with_processing, items_consu
         ]["stringValue"]
         for item in items
     } == {f"gauge.{i}": unit for i, unit in enumerate(units.values())}
+
+
+def test_otlp_metrics_invalid_aggregates(mini_sentry, relay):
+    """Histograms whose sum, min or max contradict their buckets get their own outcome."""
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["features"] = [
+        "organizations:tracemetrics-ingestion",
+        "organizations:relay-otel-metrics-endpoint",
+    ]
+    relay = relay(mini_sentry)
+
+    ts_nanos = str(int(datetime.now(timezone.utc).timestamp() * 1e6) * 1000)
+
+    def histogram(**point):
+        return {
+            "name": "http.server.duration",
+            "histogram": {
+                "aggregationTemporality": 1,
+                "dataPoints": [
+                    {
+                        "timeUnixNano": ts_nanos,
+                        "count": "2",
+                        "bucketCounts": ["0", "2", "0"],
+                        "explicitBounds": [1.0, 5.0],
+                        **point,
+                    }
+                ],
+            },
+        }
+
+    otel_metrics_payload = {
+        "resourceMetrics": [
+            {
+                "scopeMetrics": [
+                    {
+                        "metrics": [
+                            # The minimum is below the lowest bucket, the exemplar is dropped too.
+                            histogram(
+                                min=0.5,
+                                exemplars=[{"timeUnixNano": ts_nanos, "asDouble": 2.0}],
+                            ),
+                            # The maximum is above the highest bucket.
+                            histogram(max=10.0),
+                            # The sum is above the upper bounds of the buckets.
+                            histogram(sum=100.0),
+                            histogram(sum=6.0, min=2.0, max=4.0),
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    relay.send_otel_metrics(project_id, json=otel_metrics_payload)
+
+    assert mini_sentry.get_captured_envelope() == only_items("trace_metric")
+    assert mini_sentry.get_aggregated_outcomes() == [
+        {
+            "category": DataCategory.TRACE_METRIC,
+            "outcome": Outcome.INVALID,
+            "quantity": 4,
+            "reason": "invalid_otlp_aggregates",
+        },
+    ]

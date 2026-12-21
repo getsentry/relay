@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use either::Either;
 use relay_cogs::{AppFeature, FeatureWeights};
-use relay_event_normalization::GeoIpLookup;
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::Ingress;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::processor::ProcessingAction;
 use relay_event_schema::protocol::{SpanV2, span_v2};
 use relay_quotas::{DataCategory, RateLimits};
@@ -107,15 +108,21 @@ impl From<ScrubAttachmentError> for Error {
 /// A processor for Spans.
 pub struct SpansProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geo_lookup: GeoIpLookup,
+    city_lookup: Option<CityLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl SpansProcessor {
     /// Creates a new [`Self`].
-    pub fn new(limiter: Arc<QuotaRateLimiter>, geo_lookup: GeoIpLookup) -> Self {
+    pub fn new(
+        limiter: Arc<QuotaRateLimiter>,
+        city_lookup: Option<CityLookup>,
+        asn_lookup: Option<AsnLookup>,
+    ) -> Self {
         Self {
             limiter,
-            geo_lookup,
+            city_lookup,
+            asn_lookup,
         }
     }
 }
@@ -209,7 +216,14 @@ impl processing::Processor for SpansProcessor {
             Err(metrics) => return Ok(Output::metrics(metrics)),
         };
 
-        process::normalize(&mut spans, &self.geo_lookup, ctx);
+        process::normalize(
+            &mut spans,
+            self.city_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+            ctx,
+        );
         filter::filter(&mut spans, ctx);
         process::scrub(&mut spans, ctx);
         process::normalize_derived(&mut spans, ctx);

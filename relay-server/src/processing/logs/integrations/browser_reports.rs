@@ -1,7 +1,7 @@
 use crate::envelope::IntegrationItem;
 use relay_cogs::AppFeature;
 use relay_config::ByteSize;
-use relay_conventions::attributes::SENTRY__RELEASE;
+use relay_conventions::attributes::{SENTRY__ENVIRONMENT, SENTRY__RELEASE};
 use relay_event_schema::protocol::ourlog::container::{InferIp, InferUserAgent, IngestSettings};
 use relay_quotas::DataCategory;
 
@@ -82,6 +82,9 @@ fn expand(
     let payload = item.data().payload();
     let received_at = headers.meta().received_at();
     let release = headers.get_header(SENTRY__RELEASE).and_then(|h| h.as_str());
+    let environment = headers
+        .get_header(SENTRY__ENVIRONMENT)
+        .and_then(|h| h.as_str());
 
     let mut total_logs_size = 0;
     let mut logs = vec![];
@@ -112,7 +115,8 @@ fn expand(
         })?;
 
     for report in reports {
-        if let Some(log) = relay_ourlogs::browser_report_to_sentry_log(report, received_at, release)
+        if let Some(log) =
+            relay_ourlogs::browser_report_to_sentry_log(report, received_at, release, environment)
         {
             // <https://github.com/getsentry/relay/issues/6605>: This is only used to keep records in case serializing
             // the logs back into an envelope fails. Consider removing it.

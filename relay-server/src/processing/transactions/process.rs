@@ -1,6 +1,6 @@
 use crate::envelope::ProfileItem;
 use relay_base_schema::events::EventType;
-use relay_event_normalization::GeoIpLookup;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::protocol::Event;
 use relay_profiling::{ProfileError, ProfileType};
 use relay_protocol::Annotated;
@@ -156,7 +156,8 @@ pub fn prepare_data(
 pub fn normalize(
     work: Managed<Box<ExpandedTransaction>>,
     ctx: Context<'_>,
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) -> Result<Managed<Box<ExpandedTransaction>>, Rejected<Error>> {
     let project_id = work.scoping().project_id;
     work.try_map(|mut work, r| {
@@ -168,7 +169,8 @@ pub fn normalize(
             EventFullyNormalized(work.flags.fully_normalized),
             project_id,
             ctx,
-            geoip_lookup,
+            city_lookup,
+            asn_lookup,
         )?
         .0;
 

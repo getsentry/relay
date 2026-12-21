@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 26.12.1
+
+**Features**:
+
+- Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
+
+**Bug Fixes**:
+
+- Respect upstream IP redactions when resolving the user address and looking up City information for events and replays. ([#6880](https://github.com/getsentry/relay/pull/6880))
+
+**Internal**:
+
+- Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
+
+## 26.12.0
 
 **Breaking Changes**:
 
@@ -8,16 +22,19 @@
 
 **Features**:
 
+- Add `geoip.asn_path` for a local ASN database. The City database can be configured with `geoip.city_path` or the existing `geoip.path` key. ([#6759](https://github.com/getsentry/relay/pull/6759))
+- Compute the `score.*` attributes of `browser.web_vital.*` trace metrics sent by SDKs, using the project's performance score profiles. ([#6857](https://github.com/getsentry/relay/pull/6857))
 - Copy the LCP and INP subpart attributes, such as `browser.web_vital.lcp.resource_load_delay` and `browser.web_vital.inp.input_delay`, onto web vital metrics. ([#6740](https://github.com/getsentry/relay/pull/6740))
 - Add `event.item_bundle` attachment type. ([#6756](https://github.com/getsentry/relay/pull/6756))
+- Classify CUDA GPU core dumps (`.nvcudmp`) as `event.nv_cudmp` and split them off minidump uploads like `.nv-gpudmp`. ([#6819](https://github.com/getsentry/relay/pull/6819))
 - Scrub JWTs with default data scrubbing and add the `@jwt` rule. ([#6786](https://github.com/getsentry/relay/pull/6786))
 - Add `heroku.source` (`app` or `heroku`) to Heroku log drain logs, to tell app output and platform lines apart. ([#6717](https://github.com/getsentry/relay/pull/6717))
 - Stop emitting the `browser.web_vital.*.score` metrics. The score ratio stays on the web vital value metrics as the `score.ratio.<vital>` attribute. ([#6782](https://github.com/getsentry/relay/pull/6782))
 - Update sqlparser library to 0.64. ([#6729](https://github.com/getsentry/relay/pull/6729))
-- Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data.  ([#6777](https://github.com/getsentry/relay/pull/6777))
+- Graceful shutdown: Relay now shuts down as soon as possible, but may hang indefinitely if it is unable to process or forward data. ([#6777](https://github.com/getsentry/relay/pull/6777))
 - Add `limits.header_read_timeout` to set how long Relay keeps idle HTTP/1.1 connections open. ([#6795](https://github.com/getsentry/relay/pull/6795))
 - Allow generic inbound filters to filter on data type (error, span, log, etc.). ([#6809](https://github.com/getsentry/relay/pull/6809))
-- Add the OTLP `/v1/metrics` endpoint for trace metrics, supporting gauges, monotonic delta sums, cumulative non-monotonic sums and delta histograms. This is behind the `organizations:relay-otel-metrics-endpoint` feature. ([#6790](https://github.com/getsentry/relay/pull/6790))
+- Add the OTLP `/v1/metrics` endpoint for trace metrics, supporting gauges, monotonic delta sums, cumulative non-monotonic sums and delta histograms. This is behind the `organizations:relay-otel-metrics-endpoint` feature. ([#6790](https://github.com/getsentry/relay/pull/6790), [#6846](https://github.com/getsentry/relay/pull/6846))
 
 **Bug Fixes**:
 
@@ -30,9 +47,13 @@
 - Remove the `user.ip_address` attribute from spans, logs and trace metrics when IP address scrubbing is enabled, like for events. ([#6719](https://github.com/getsentry/relay/pull/6719))
 - Do not derive `sentry.user` for streamed spans from user attributes removed, replaced or masked by PII scrubbing. ([#6736](https://github.com/getsentry/relay/pull/6736))
 - Infer the client IP for a `user.ip_address` of `{{auto}}` on spans, logs and trace metrics, like for `client.address`. ([#6736](https://github.com/getsentry/relay/pull/6736))
+- Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))
+- Improve GeoIP enrichment for standalone spans and respect previously scrubbed addresses. ([#6841](https://github.com/getsentry/relay/pull/6841))
 - Skip structured SQL parsing for very large span descriptions. ([#6749](https://github.com/getsentry/relay/pull/6749))
 - Reject envelopes with an envelope header larger than 7 MiB or an item header larger than 10 KiB. ([#6812](https://github.com/getsentry/relay/pull/6812))
- - Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
+- Remove unknown span fields in processing mode. ([#6800](https://github.com/getsentry/relay/pull/6800))
+- Fallback to inlining attachments send to the `/minidump` endpoint if there is no objectstore configured. ([#6851](https://github.com/getsentry/relay/pull/6851))
+- Apply path-based PII rules to original strings stored in `_meta`. ([#6856](https://github.com/getsentry/relay/pull/6856))
 
 **Internal**:
 
@@ -48,12 +69,14 @@
 - Delay shutdown until kafka messages have been drained. ([#6700](https://github.com/getsentry/relay/pull/6700))
 - Improve performance for logs, spans and trace metrics by parsing a user agent only once when it repeats across items. ([#6677](https://github.com/getsentry/relay/pull/6677))
 - Use `multra` instead of `multer` for multipart parsing. ([#6723](https://github.com/getsentry/relay/pull/6723))
+- Update sentry-conventions to [0.38.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.38.0). Adds the `sentry.severity_text` and `sentry.severity_number` log attributes and the `websocket.namespace` and `websocket.event.name` attributes with a WebSocket span name convention, and deprecates `server.socket.address` in favor of `network.peer.address` and `messaging.message.system` in favor of `messaging.system`. ([#6839](https://github.com/getsentry/relay/pull/6839))
 - Update sentry-conventions to [0.37.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.37.0). Adds `sentry.user`, `page.server_rendering.age`, `client.as.number`, `client.as.organization`, `db.response.returned_rows`, `http.response.delivery_type`, and Elixir runtime metric attributes, deprecates `http.response_delivery_type`, moves the deprecated `gen_ai.request.messages`, `gen_ai.response.text`, and `gen_ai.response.tool_calls` attributes back from `transform` to `normalize`, and documents the chat-based `gen_ai.input.messages` shape and the `gen_ai.extract` and `gen_ai.decide` input and output shapes. ([#6728](https://github.com/getsentry/relay/pull/6728), [#6762](https://github.com/getsentry/relay/pull/6762), [#6774](https://github.com/getsentry/relay/pull/6774))
 - Increase the maximum depth of stack frame variables from 5 to 20. ([#6733](https://github.com/getsentry/relay/pull/6733), [#6805](https://github.com/getsentry/relay/pull/6805))
 - Bound all span expansions/deserializations. ([#6651](https://github.com/getsentry/relay/pull/6651))
 - Bounds all log expansions/deserializations. ([#6652](https://github.com/getsentry/relay/pull/6652))
 - Add dimensioned rate-limits to cache fast path. ([#6778](https://github.com/getsentry/relay/pull/6778))
 - Clean up expired dimension sets. ([#6797](https://github.com/getsentry/relay/pull/6797))
+- Store OTLP histograms in a typed trace metric value, which the store expands into the same attributes as before. ([#6847](https://github.com/getsentry/relay/pull/6847))
 - Skip sorting span attributes during trimming when all of them fit. ([#6814](https://github.com/getsentry/relay/pull/6814))
 
 ## 26.11.0

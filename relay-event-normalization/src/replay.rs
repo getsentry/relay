@@ -3,13 +3,13 @@
 use std::net::IpAddr as StdIpAddr;
 
 use relay_event_schema::processor::{self, ProcessingState, Processor};
-use relay_event_schema::protocol::{Contexts, IpAddr, Replay};
+use relay_event_schema::protocol::{Contexts, Replay};
 use relay_protocol::Annotated;
 
-use crate::event::normalize_user_geoinfo;
+use crate::client_ip::{ClientIpConfig, enrich_asn_tags, enrich_user_geo, process_user_ip};
 use crate::normalize::user_agent;
 use crate::user_agent::RawUserAgentInfo;
-use crate::{GeoIpLookup, trimming};
+use crate::{AsnLookup, CityLookup, trimming};
 
 /// Replay validation error.
 ///
@@ -80,16 +80,26 @@ pub fn normalize(
     replay: &mut Annotated<Replay>,
     client_ip: Option<StdIpAddr>,
     user_agent: &RawUserAgentInfo<&str>,
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) {
     let _ = processor::apply(replay, |replay_value, meta| {
         normalize_platform(replay_value);
-        normalize_ip_address(replay_value, client_ip);
-        normalize_user_geoinfo(
-            geoip_lookup,
+        let resolved = process_user_ip(
+            &mut replay_value.request,
             &mut replay_value.user,
-            client_ip.map(|ip| IpAddr(ip.to_string())).as_ref(),
+            ClientIpConfig {
+                platform: replay_value.platform.as_str(),
+                sdk: replay_value.sdk.value(),
+                client_ip,
+                infer_ip_address: true,
+                security_report: false,
+            },
         );
+        if let Some(ip) = resolved {
+            enrich_user_geo(&mut replay_value.user, ip, city_lookup);
+            enrich_asn_tags(&mut replay_value.tags, ip, asn_lookup);
+        }
         normalize_user_agent(replay_value, user_agent);
         normalize_type(replay_value);
         normalize_array_fields(replay_value);
@@ -119,16 +129,6 @@ fn normalize_array_fields(replay: &mut Replay) {
     if let Some(items) = replay.segment_names.value_mut() {
         items.truncate(100);
     }
-}
-
-fn normalize_ip_address(replay: &mut Replay, ip_address: Option<StdIpAddr>) {
-    crate::event::normalize_ip_addresses(
-        &mut replay.request,
-        &mut replay.user,
-        replay.platform.as_str(),
-        ip_address.map(|ip| IpAddr(ip.to_string())).as_ref(),
-        replay.sdk.value(),
-    );
 }
 
 fn normalize_user_agent(replay: &mut Replay, default_user_agent: &RawUserAgentInfo<&str>) {
@@ -260,12 +260,7 @@ mod tests {
         let payload = include_str!("../../tests/fixtures/replay.json");
 
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
-        normalize(
-            &mut replay,
-            None,
-            &RawUserAgentInfo::default(),
-            &GeoIpLookup::empty(),
-        );
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
 
         let contexts = get_value!(replay.contexts!);
         assert_eq!(
@@ -302,13 +297,8 @@ mod tests {
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
 
         // No user object and no ip-address was provided.
-        normalize(
-            &mut replay,
-            None,
-            &RawUserAgentInfo::default(),
-            &GeoIpLookup::empty(),
-        );
-        assert_eq!(get_value!(replay.user.geo), None);
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
+        assert!(get_value!(replay.user).is_none());
 
         // No user object but an ip-address was provided.
         let ip_address = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
@@ -316,7 +306,8 @@ mod tests {
             &mut replay,
             Some(ip_address),
             &RawUserAgentInfo::default(),
-            &GeoIpLookup::empty(),
+            None,
+            None,
         );
 
         let ipaddr = get_value!(replay.user!).ip_address.as_str();
@@ -325,7 +316,7 @@ mod tests {
 
     #[test]
     fn test_set_ip_address_missing_user_ip_address_and_geo() {
-        let lookup = GeoIpLookup::open("tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
+        let lookup = CityLookup::open("tests/fixtures/GeoIP2-Enterprise-Test.mmdb").unwrap();
         let ip_address = IpAddr::V4(Ipv4Addr::new(2, 125, 160, 216));
 
         // IP-Address set.
@@ -336,7 +327,8 @@ mod tests {
             &mut replay,
             Some(ip_address),
             &RawUserAgentInfo::default(),
-            &lookup,
+            Some(&lookup),
+            None,
         );
 
         let user = &replay.value().unwrap().user;
@@ -361,12 +353,7 @@ mod tests {
         let payload = include_str!("../../tests/fixtures/replay_failure_22_08_31.json");
 
         let mut replay: Annotated<Replay> = Annotated::from_json(payload).unwrap();
-        normalize(
-            &mut replay,
-            None,
-            &RawUserAgentInfo::default(),
-            &GeoIpLookup::empty(),
-        );
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
 
         let user = get_value!(replay.user!);
         assert_eq!(user.ip_address.as_str(), Some("127.1.1.1"));
@@ -496,12 +483,7 @@ mod tests {
         let json = format!(r#"{{"dist": "{}"}}"#, "0".repeat(100));
         let mut replay = Annotated::<Replay>::from_json(json.as_str()).unwrap();
 
-        normalize(
-            &mut replay,
-            None,
-            &RawUserAgentInfo::default(),
-            &GeoIpLookup::empty(),
-        );
+        normalize(&mut replay, None, &RawUserAgentInfo::default(), None, None);
         assert_annotated_snapshot!(replay, @r###"
         {
           "platform": "other",

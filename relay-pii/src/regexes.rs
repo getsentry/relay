@@ -99,8 +99,9 @@ pub fn get_regex_for_rule_type(
         RuleType::Email => smallvec![(v, EMAIL_REGEX.as_ref(), replace_match())],
         RuleType::Iban => smallvec![(v, IBAN_REGEX.as_ref(), replace_match())],
         RuleType::Ip => smallvec![
-            (v, IPV4_REGEX.as_ref(), replace_match()),
+            // Scrub IPv6 first so a dotted IPv4 tail is part of the same replacement or hash.
             (v, IPV6_REGEX.as_ref(), replace_group(1)),
+            (v, IPV4_REGEX.as_ref(), replace_match()),
         ],
         RuleType::Creditcard => smallvec![(v, CREDITCARD_REGEX.as_ref(), replace_match())],
         RuleType::Pemkey => smallvec![(v, PEM_KEY_REGEX.as_ref(), replace_group(1))],
@@ -154,6 +155,20 @@ macro_rules! ip {
     (v4s) => { "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)" };
     (v4a) => { concat!(ip!(v4s), "\\.", ip!(v4s), "\\.", ip!(v4s), "\\.", ip!(v4s)) };
     (v6s) => { "[0-9a-fA-F]{1,4}" };
+    (hextet_colon) => { concat!("(?:", ip!(v6s), ":)") };
+    // A dotted tail occupies two of the eight IPv6 groups. Before it there are
+    // either six explicit groups or at most five split around a single ::.
+    (v6_with_ipv4) => { concat!(
+        "(?:",
+        ip!(hextet_colon), "{6}|",
+        "::", ip!(hextet_colon), "{0,5}|",
+        ip!(hextet_colon), "{1,5}:|",
+        ip!(hextet_colon), "{1,4}:", ip!(hextet_colon), "|",
+        ip!(hextet_colon), "{1,3}:", ip!(hextet_colon), "{2}|",
+        ip!(hextet_colon), "{1,2}:", ip!(hextet_colon), "{3}|",
+        ip!(hextet_colon), ":", ip!(hextet_colon), "{4}",
+        ")", ip!(v4a)
+    ) };
 }
 
 macro_rules! regex {
@@ -273,6 +288,9 @@ regex!(
     IPV6_REGEX,
     concat!(
         "(?i)(?:[\\s]|[[:punct:]]|^)(",
+        // A dot is also a punctuation boundary. Try the entire mixed address first.
+        ip!(v6_with_ipv4),
+        "|",
         "(",
         ip!(v6s),
         ":){7}",
@@ -281,49 +299,43 @@ regex!(
         "(",
         ip!(v6s),
         ":){1,7}:|",
-        "(",
-        ip!(v6s),
-        ":){1,6}::",
-        ip!(v6s),
-        "|",
-        "(",
-        ip!(v6s),
-        ":){1,5}:(:",
-        ip!(v6s),
-        "){1,2}|",
-        "(",
-        ip!(v6s),
-        ":){1,4}:(:",
-        ip!(v6s),
-        "){1,3}|",
-        "(",
-        ip!(v6s),
-        ":){1,3}:(:",
-        ip!(v6s),
-        "){1,4}|",
-        "(",
-        ip!(v6s),
-        ":){1,2}:(:",
-        ip!(v6s),
-        "){1,5}|",
+        // Try the longest suffixes first. A colon also matches the punctuation boundary,
+        // so a shorter alternative could otherwise leave part of the address in the clear.
         ip!(v6s),
         ":((:",
         ip!(v6s),
         "){1,6})|",
-        ":((:",
-        ip!(v6s),
-        "){1,7}|:)|",
-        "fe80:(:",
-        ip!(v6s),
-        "){0,4}%[0-9a-zA-Z]{1,}",
-        "::(ffff(:0{1,4}){0,1}:){0,1}",
-        ip!(v4a),
-        "|",
         "(",
         ip!(v6s),
-        ":){1,4}:",
-        ip!(v4a),
-        ")([\\s]|[[:punct:]]|$)",
+        ":){1,2}(:",
+        ip!(v6s),
+        "){1,5}|",
+        "(",
+        ip!(v6s),
+        ":){1,3}(:",
+        ip!(v6s),
+        "){1,4}|",
+        "(",
+        ip!(v6s),
+        ":){1,4}(:",
+        ip!(v6s),
+        "){1,3}|",
+        "(",
+        ip!(v6s),
+        ":){1,5}(:",
+        ip!(v6s),
+        "){1,2}|",
+        "(",
+        ip!(v6s),
+        ":){1,6}:",
+        ip!(v6s),
+        "|",
+        ":((:",
+        ip!(v6s),
+        "){1,7}|:)",
+        // Leave the separator for the next address in a list. Underscore counts
+        // as punctuation here even though it is a regex word character.
+        r")(?:\b{end-half}|_)",
     )
 );
 

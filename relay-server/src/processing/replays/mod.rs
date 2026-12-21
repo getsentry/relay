@@ -3,8 +3,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use relay_cogs::{AppFeature, FeatureWeights};
-use relay_event_normalization::GeoIpLookup;
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_schema::processor::ProcessingAction;
 use relay_event_schema::protocol::Replay;
 use relay_filter::FilterStatKey;
@@ -129,15 +130,21 @@ impl From<RateLimits> for Error {
 /// A processor for Replays.
 pub struct ReplaysProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: GeoIpLookup,
+    city_lookup: Option<CityLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl ReplaysProcessor {
     /// Creates a new [`Self`].
-    pub fn new(limiter: Arc<QuotaRateLimiter>, geoip_lookup: GeoIpLookup) -> Self {
+    pub fn new(
+        limiter: Arc<QuotaRateLimiter>,
+        city_lookup: Option<CityLookup>,
+        asn_lookup: Option<AsnLookup>,
+    ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
+            asn_lookup,
         }
     }
 }
@@ -192,7 +199,14 @@ impl processing::Processor for ReplaysProcessor {
         let mut replay = process::expand(replays)?;
 
         validate::validate(&replay).reject(&replay)?;
-        process::normalize(&mut replay, &self.geoip_lookup, ctx)?;
+        process::normalize(
+            &mut replay,
+            self.city_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+            ctx,
+        )?;
         filter::filter(&replay, ctx).reject(&replay)?;
 
         let mut replay = self.limiter.enforce_quotas(replay, ctx).await?;

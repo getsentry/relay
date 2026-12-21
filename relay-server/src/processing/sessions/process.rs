@@ -3,7 +3,7 @@ use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
 use relay_event_normalization::ClockDriftProcessor;
-use relay_event_schema::protocol::{SessionAggregates, SessionAttributes, SessionUpdate};
+use relay_event_schema::protocol::{ParsedIp, SessionAggregates, SessionAttributes, SessionUpdate};
 
 use crate::managed::{Managed, RecordKeeper};
 use crate::metrics_extraction;
@@ -204,8 +204,9 @@ fn normalize_attributes(attrs: &mut SessionAttributes, ctx: &NormalizeContext<'_
         .take()
         .filter(|env| relay_event_normalization::validate_environment(env).is_ok());
 
-    if attrs.ip_address.as_ref().is_some_and(|ip| ip.is_auto()) {
-        attrs.ip_address = ctx.client_addr.map(Into::into);
+    match attrs.ip_address.as_ref().map(|ip| ip.parsed()) {
+        Some(ParsedIp::Auto) => attrs.ip_address = ctx.client_addr.map(Into::into),
+        Some(ParsedIp::Address(_) | ParsedIp::Replacement) | None => {}
     }
 
     Ok(())

@@ -2,7 +2,8 @@ use crate::envelope::{AttachmentItem, ProfileItem, TransactionItem};
 use std::sync::Arc;
 
 use relay_cogs::{AppFeature, FeatureWeights};
-use relay_event_normalization::GeoIpLookup;
+use relay_dynamic_config::Feature;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_quotas::RateLimits;
 
 use crate::managed::{Managed, ManagedEnvelope, OutcomeError, Rejected};
@@ -67,15 +68,21 @@ impl OutcomeError for Error {
 /// A processor for transactions.
 pub struct TransactionProcessor {
     limiter: Arc<QuotaRateLimiter>,
-    geoip_lookup: GeoIpLookup,
+    city_lookup: Option<CityLookup>,
+    asn_lookup: Option<AsnLookup>,
 }
 
 impl TransactionProcessor {
     /// Creates a new transaction processor.
-    pub fn new(limiter: Arc<QuotaRateLimiter>, geoip_lookup: GeoIpLookup) -> Self {
+    pub fn new(
+        limiter: Arc<QuotaRateLimiter>,
+        city_lookup: Option<CityLookup>,
+        asn_lookup: Option<AsnLookup>,
+    ) -> Self {
         Self {
             limiter,
-            geoip_lookup,
+            city_lookup,
+            asn_lookup,
         }
     }
 }
@@ -129,7 +136,14 @@ impl Processor for TransactionProcessor {
         process::prepare_data(&mut tx, &mut ctx)?;
 
         relay_log::trace!("Normalize transaction");
-        let mut tx = process::normalize(tx, ctx, &self.geoip_lookup)?;
+        let mut tx = process::normalize(
+            tx,
+            ctx,
+            self.city_lookup.as_ref(),
+            self.asn_lookup
+                .as_ref()
+                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+        )?;
 
         relay_log::trace!("Filter transaction");
         let filters_status = process::run_inbound_filters(&tx, ctx)?;

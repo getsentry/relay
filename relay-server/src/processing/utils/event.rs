@@ -11,7 +11,7 @@ use relay_base_schema::events::EventType;
 use relay_base_schema::project::ProjectId;
 use relay_config::ConfigSnapshot;
 use relay_config::NormalizationLevel;
-use relay_event_normalization::GeoIpLookup;
+use relay_event_normalization::{AsnLookup, CityLookup};
 use relay_event_normalization::{
     ClockDriftProcessor, normalize_event as normalize_event_inner, validate_event,
 };
@@ -20,7 +20,6 @@ use relay_event_normalization::{
     RawUserAgentInfo, TransactionNameConfig,
 };
 use relay_event_schema::processor::{self, ProcessingState};
-use relay_event_schema::protocol::IpAddr;
 use relay_event_schema::protocol::{Event, Metrics, OtelContext, RelayInfo};
 use relay_filter::FilterStatKey;
 use relay_metrics::MetricNamespace;
@@ -192,7 +191,8 @@ pub fn normalize(
     mut event_fully_normalized: EventFullyNormalized,
     project_id: ProjectId,
     ctx: Context,
-    geoip_lookup: &GeoIpLookup,
+    city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
 ) -> Result<EventFullyNormalized, ProcessingError> {
     if event.value().is_empty() {
         // NOTE(iker): only processing relays create events from
@@ -214,7 +214,6 @@ pub fn normalize(
     };
 
     let request_meta = headers.meta();
-    let client_ipaddr = request_meta.client_addr().map(IpAddr::from);
 
     // Inherit from spans, as transactions no longer produce metrics.
     let transaction_aggregator_config = ctx.config.aggregator_config_for(MetricNamespace::Spans);
@@ -254,7 +253,7 @@ pub fn normalize(
             key_id,
             protocol_version: Some(request_meta.version().to_string()),
             grouping_config: project_info.config.grouping_config.clone(),
-            client_ip: client_ipaddr.as_ref(),
+            client_ip: request_meta.client_addr(),
             // if the setting is enabled we do not want to infer the ip address
             infer_ip_address: !project_info
                 .config
@@ -285,7 +284,8 @@ pub fn normalize(
             remove_other: full_normalization,
             emit_event_errors: full_normalization,
             span_description_rules: project_info.config.span_description_rules.as_ref(),
-            geoip_lookup: Some(geoip_lookup),
+            city_lookup,
+            asn_lookup,
             ai_model_metadata,
             enable_trimming: true,
             measurements: Some(CombinedMeasurementsConfig::new(
