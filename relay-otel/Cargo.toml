@@ -4,7 +4,7 @@ authors = ["Sentry <oss@sentry.io>"]
 description = "OpenTelemetry to Sentry transformation utilities"
 homepage = "https://getsentry.github.io/relay/"
 repository = "https://github.com/getsentry/relay"
-version = "26.12.0"
+version = "26.12.1"
 edition = "2024"
 license-file = "../LICENSE"
 publish = false
@@ -18,7 +18,7 @@ chrono = { workspace = true }
 relay-base-schema = { workspace = true }
 relay-serialization = { workspace = true }
 opentelemetry-proto = { workspace = true, features = [
-    "gen-tonic",
+    "gen-tonic-messages",
     "with-serde",
     "trace",
     "file-descriptors",
@@ -38,7 +38,7 @@ prost = { workspace = true }
 [build-dependencies]
 proto-descriptors = { workspace = true }
 opentelemetry-proto = { workspace = true, features = [
-    "gen-tonic",
+    "gen-tonic-messages",
     "with-serde",
     "trace",
     "logs",

@@ -9,6 +9,29 @@ use smallvec::SmallVec;
 
 use relay_event_schema::processor::{Pii, ProcessingState, ValueType};
 
+/// Non-false [`Pii`] mode for selector matching.
+///
+/// Paths with [`Pii::False`] never match any selector, so callers convert via
+/// [`ScrubbingPii::from_pii`] once before matching.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrubbingPii {
+    /// Matches both general and specific selectors ([`Pii::True`]).
+    True,
+    /// Matches only specific selectors ([`Pii::Maybe`]).
+    Maybe,
+}
+
+impl ScrubbingPii {
+    /// Converts a [`Pii`] setting into a matching mode, returning `None` for [`Pii::False`].
+    pub fn from_pii(pii: Pii) -> Option<Self> {
+        match pii {
+            Pii::True => Some(Self::True),
+            Pii::Maybe => Some(Self::Maybe),
+            Pii::False => None,
+        }
+    }
+}
+
 /// Error for invalid PII selectors.
 #[derive(Debug, thiserror::Error)]
 pub enum InvalidSelectorError {
@@ -92,19 +115,22 @@ impl SelectorPathItem {
     ///
     /// `pii` is not the same as `state.attrs().pii`, but rather the PII flag of the state we're
     /// actually trying to match against. `i` is the position of the path item within the path.
-    pub(super) fn matches_state(&self, pii: Pii, i: usize, state: &ProcessingState<'_>) -> bool {
+    pub(super) fn matches_state(
+        &self,
+        pii: ScrubbingPii,
+        i: usize,
+        state: &ProcessingState<'_>,
+    ) -> bool {
         match (self, pii) {
-            (_, Pii::False) => false,
-
             // necessary because of array indices
             (SelectorPathItem::Wildcard, _) => true,
 
             // a deep wildcard is too sweeping to be specific
-            (SelectorPathItem::DeepWildcard, Pii::True) => true,
-            (SelectorPathItem::DeepWildcard, Pii::Maybe) => false,
+            (SelectorPathItem::DeepWildcard, ScrubbingPii::True) => true,
+            (SelectorPathItem::DeepWildcard, ScrubbingPii::Maybe) => false,
 
-            (SelectorPathItem::Type(ty), Pii::True) => state.value_type().contains(*ty),
-            (SelectorPathItem::Type(ty), Pii::Maybe) => {
+            (SelectorPathItem::Type(ty), ScrubbingPii::True) => state.value_type().contains(*ty),
+            (SelectorPathItem::Type(ty), ScrubbingPii::Maybe) => {
                 state.value_type().contains(*ty)
                     && match ty {
                         // Basic value types cannot be part of a specific path
@@ -193,16 +219,11 @@ impl SelectorSpec {
         handle_selector(selector)
     }
 
-    /// Checks if a path matches given selector.
+    /// Checks if a path matches given selector for an already-computed [`ScrubbingPii`] mode.
     ///
     /// This walks both the selector and the path starting at the end and towards the root
     /// to determine if the selector matches the current path.
-    pub fn matches_path(&self, path: &Path) -> bool {
-        let pii = path.pii();
-        if pii == Pii::False {
-            return false;
-        }
-
+    pub fn matches_path(&self, path: &Path, pii: ScrubbingPii) -> bool {
         match *self {
             SelectorSpec::Path(ref path_items) => {
                 // fastest path: the selector is deeper than the current structure.
@@ -255,9 +276,9 @@ impl SelectorSpec {
                     .all(|(state, (i, selector_path))| selector_path.matches_state(pii, i, state))
                     && selector_iter.next().is_none()
             }
-            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path(path)),
-            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path(path)),
-            SelectorSpec::Not(ref x) => !x.matches_path(path),
+            SelectorSpec::And(ref xs) => xs.iter().all(|x| x.matches_path(path, pii)),
+            SelectorSpec::Or(ref xs) => xs.iter().any(|x| x.matches_path(path, pii)),
+            SelectorSpec::Not(ref x) => !x.matches_path(path, pii),
         }
     }
 }
@@ -496,12 +517,14 @@ mod tests {
     macro_rules! assert_matches_raw {
         ($state:expr, $selector:expr, $expected:expr) => {{
             let selector: SelectorSpec = $selector.parse().unwrap();
-            let actual = selector.matches_path(&$state.path());
+            let path = $state.path();
+            let actual = ScrubbingPii::from_pii(path.pii())
+                .is_some_and(|pii| selector.matches_path(&path, pii));
             assert!(
                 actual == $expected,
                 "Matched {} against {}, expected {:?}, actually {:?}",
                 $selector,
-                $state.path(),
+                path,
                 $expected,
                 actual
             );

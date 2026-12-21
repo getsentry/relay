@@ -5,7 +5,8 @@ use relay_config::ByteSize;
 use relay_conventions::attributes::{SENTRY__SEGMENT__ID, SENTRY__USER};
 use relay_event_normalization::eap::{Ingress, Pipeline};
 use relay_event_normalization::{
-    CityLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
+    AsnLookup, CityLookup, RemoveOtherProcessor, RequiredMode, SchemaProcessor, eap,
+    enrich_span_city_and_asn,
 };
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{Attributes, Span, SpanId, SpanV2, user_identifier};
@@ -224,26 +225,41 @@ fn parse_and_validate_span_attachment(
     Ok((associated_span_id, expanded_attachment))
 }
 
+/// Normalization state shared by all spans in one envelope.
+struct BatchNormalization {
+    ingress: Option<Ingress>,
+    settings: Settings,
+    user_agent: eap::UserAgentNormalizer,
+}
+
+impl BatchNormalization {
+    fn new(headers: &EnvelopeHeaders, ingress: Option<Ingress>, settings: Settings) -> Self {
+        Self {
+            ingress,
+            settings,
+            user_agent: utils::normalize::user_agent(headers.meta(), settings.infer_user_agent),
+        }
+    }
+}
+
 /// Normalizes individual spans.
 pub fn normalize(
     spans: &mut Managed<ExpandedSpans>,
     city_lookup: Option<&CityLookup>,
+    asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) {
-    let settings = spans.settings;
-    let user_agent = utils::normalize::user_agent(spans.headers.meta(), settings.infer_user_agent);
-    let ingress = spans.ingress.clone();
+    let batch = BatchNormalization::new(&spans.headers, spans.ingress.clone(), spans.settings);
 
     spans.retain_with_context(
         |spans| (&mut spans.spans, &spans.headers),
         |span, headers, _| {
             normalize_span(
                 &mut span.span,
-                ingress.as_ref(),
-                settings,
                 headers,
+                &batch,
                 city_lookup,
-                &user_agent,
+                asn_lookup,
                 ctx,
             )
             .inspect_err(|err| {
@@ -255,11 +271,10 @@ pub fn normalize(
 
 fn normalize_span(
     span: &mut Annotated<SpanV2>,
-    ingress: Option<&Ingress>,
-    settings: Settings,
     headers: &EnvelopeHeaders,
+    batch: &BatchNormalization,
     city_lookup: Option<&CityLookup>,
-    user_agent: &eap::UserAgentNormalizer,
+    asn_lookup: Option<&AsnLookup>,
     ctx: Context<'_>,
 ) -> Result<()> {
     let meta = headers.meta();
@@ -286,22 +301,20 @@ fn normalize_span(
         // available.
         validate_segment_id(&span.attributes)?;
         eap::normalize_sentry_op(&mut span.attributes);
-        if settings.clear_web_vital_segment_info {
+        if batch.settings.clear_web_vital_segment_info {
             eap::normalize_web_vital_span_segment(span);
         }
-        if settings.normalize_segment_name {
+        if batch.settings.normalize_segment_name {
             eap::normalize_segment_name(&mut span.attributes, tx_name_rules);
         }
         eap::normalize_span_category(&mut span.attributes);
         eap::normalize_received(&mut span.attributes, meta.received_at());
         eap::normalize_client_address(&mut span.attributes, meta.client_addr());
-        if settings.infer_ip {
+        if batch.settings.infer_ip {
             eap::normalize_inject_client_address(&mut span.attributes, meta.client_addr());
         }
-        user_agent.normalize(&mut span.attributes);
-        if let Some(city_lookup) = city_lookup {
-            eap::normalize_user_geo(&mut span.attributes, |ip| city_lookup.lookup(ip));
-        }
+        batch.user_agent.normalize(&mut span.attributes);
+        enrich_span_city_and_asn(&mut span.attributes, city_lookup, asn_lookup);
         eap::normalize_dsc(&mut span.attributes, &span.is_segment, headers.dsc());
         eap::normalize_trace_status(&mut span.attributes, &span.is_segment, &span.status);
         if ctx.is_processing() {
@@ -317,7 +330,11 @@ fn normalize_span(
             &mut span.attributes,
             headers.dsc().and_then(|dsc| dsc.sample_rate),
         );
-        eap::normalize_pipeline_attributes(&mut span.attributes, ingress, Some(&Pipeline::SpanV2));
+        eap::normalize_pipeline_attributes(
+            &mut span.attributes,
+            batch.ingress.as_ref(),
+            Some(&Pipeline::SpanV2),
+        );
     };
 
     // Remove unknown / untrusted fields.
@@ -520,8 +537,8 @@ mod tests {
         headers: &EnvelopeHeaders,
         ctx: Context<'_>,
     ) -> Result<()> {
-        let user_agent = utils::normalize::user_agent(headers.meta(), settings.infer_user_agent);
-        super::normalize_span(span, ingress, settings, headers, None, &user_agent, ctx)
+        let batch = BatchNormalization::new(headers, ingress.cloned(), settings);
+        super::normalize_span(span, headers, &batch, None, None, ctx)
     }
 
     #[test]

@@ -662,11 +662,18 @@ def test_csp_browser_report_from_safari_converted_to_logs(mini_sentry, relay):
 
 
 @pytest.mark.parametrize(
-    "release, expected",
+    "environment, environment_expected",
+    [("prod", "prod"), (".", None)],
+    ids=["valid", "invalid"],
+)
+@pytest.mark.parametrize(
+    "release, release_expected",
     [("frontend@1.2.3", "frontend@1.2.3"), ("a" * 201, None)],
     ids=["valid", "too_long"],
 )
-def test_browser_report_release(mini_sentry, relay, release, expected):
+def test_browser_report_release_env(
+    mini_sentry, relay, release, release_expected, environment, environment_expected
+):
     project_id = 42
     project_config = mini_sentry.add_full_project_config(project_id)
     project_config["config"]["features"] = [
@@ -691,17 +698,25 @@ def test_browser_report_release(mini_sentry, relay, release, expected):
                 },
             }
         ],
-        params={"sentry_release": release},
+        params={"sentry_release": release, "sentry_environment": environment},
     )
 
     envelope = mini_sentry.get_captured_envelope()
     (log,) = json.loads(envelope.items[0].payload.bytes)["items"]
-    if expected is None:
+    if release_expected is None:
         assert "sentry.release" not in log["attributes"]
     else:
         assert log["attributes"]["sentry.release"] == {
             "type": "string",
-            "value": expected,
+            "value": release_expected,
+        }
+
+    if environment_expected is None:
+        assert "sentry.environment" not in log["attributes"]
+    else:
+        assert log["attributes"]["sentry.environment"] == {
+            "type": "string",
+            "value": environment_expected,
         }
 
 

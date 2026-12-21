@@ -4,6 +4,11 @@ use smallvec::SmallVec;
 
 use crate::traits::{IntoValue, SkipSerialization};
 
+#[inline]
+fn u64_decimal_len(v: u64) -> usize {
+    if v == 0 { 1 } else { v.ilog10() as usize + 1 }
+}
+
 /// Estimates the size in bytes this would be in JSON.
 pub fn estimate_size<T: IntoValue>(value: Option<&T>) -> usize {
     let mut ser = SizeEstimatingSerializer::new();
@@ -107,7 +112,8 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_i64(self, v: i64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        let len = u64_decimal_len(v.unsigned_abs()) + usize::from(v < 0);
+        self.count_size(len);
         Ok(())
     }
 
@@ -128,7 +134,7 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_u64(self, v: u64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        self.count_size(u64_decimal_len(v));
         Ok(())
     }
 
@@ -139,7 +145,8 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<(), Error> {
-        self.count_size(v.to_string().len());
+        let mut buf = ryu::Buffer::new();
+        self.count_size(buf.format(v).len());
         Ok(())
     }
 
@@ -156,6 +163,10 @@ impl ser::Serializer for &mut SizeEstimatingSerializer {
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<(), Error> {
+        if self.flat {
+            self.count_size(2);
+            return Ok(());
+        }
         use serde::ser::SerializeSeq;
         let mut seq = self.serialize_seq(Some(v.len()))?;
         for byte in v {
@@ -294,6 +305,9 @@ impl ser::SerializeSeq for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_comma_sep();
         value.serialize(&mut **self)
     }
@@ -314,12 +328,16 @@ impl ser::SerializeTuple for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_comma_sep();
         value.serialize(&mut **self)
     }
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -334,12 +352,16 @@ impl ser::SerializeTupleStruct for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_comma_sep();
         value.serialize(&mut **self)
     }
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -372,6 +394,9 @@ impl ser::SerializeMap for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_comma_sep();
         key.serialize(&mut **self)
     }
@@ -380,6 +405,9 @@ impl ser::SerializeMap for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_size(1);
         value.serialize(&mut **self)
     }
@@ -400,6 +428,9 @@ impl ser::SerializeStruct for &mut SizeEstimatingSerializer {
     where
         T: ?Sized + Serialize,
     {
+        if self.flat {
+            return Ok(());
+        }
         self.count_comma_sep();
         self.count_size(2);
         key.serialize(&mut **self)?;
@@ -408,6 +439,7 @@ impl ser::SerializeStruct for &mut SizeEstimatingSerializer {
 
     #[inline(always)]
     fn end(self) -> Result<(), Error> {
+        self.pop();
         self.count_size(1);
         Ok(())
     }
@@ -453,5 +485,103 @@ mod tests {
         let json = r#"[-17,"foobar",true]"#;
         let value = Annotated::<Array<Value>>::from_json(json).unwrap();
         assert_eq!(estimate_size_flat(value.value()), 2);
+
+        let obj_json = r#"{"a":[1,2,3],"b":{"c":"hello"}}"#;
+        let obj = Annotated::<Object<Value>>::from_json(obj_json).unwrap();
+        assert_eq!(estimate_size_flat(obj.value()), 2);
+    }
+
+    #[test]
+    fn test_estimate_size_flat_does_not_recurse() {
+        use crate::traits::Empty;
+
+        #[derive(Debug)]
+        struct PanicOnSerialize;
+
+        impl Empty for PanicOnSerialize {
+            fn is_empty(&self) -> bool {
+                false
+            }
+        }
+
+        impl IntoValue for PanicOnSerialize {
+            fn into_value(self) -> Value {
+                unreachable!()
+            }
+
+            fn serialize_payload<S>(
+                &self,
+                _s: S,
+                _behavior: SkipSerialization,
+            ) -> Result<S::Ok, S::Error>
+            where
+                Self: Sized,
+                S: serde::Serializer,
+            {
+                panic!("estimate_size_flat must not recurse into container children");
+            }
+        }
+
+        let arr: Array<PanicOnSerialize> = vec![Annotated::new(PanicOnSerialize)];
+        assert_eq!(estimate_size_flat(Some(&arr)), 2);
+
+        let mut obj: Object<PanicOnSerialize> = Object::new();
+        obj.insert("k".to_owned(), Annotated::new(PanicOnSerialize));
+        assert_eq!(estimate_size_flat(Some(&obj)), 2);
+    }
+
+    #[test]
+    fn test_estimate_size_integers() {
+        for v in [i64::MIN, -100, -10, -1, 0, 1, 9, 10, 99, i64::MAX] {
+            assert_eq!(estimate_size(Some(&v)), v.to_string().len());
+            assert_eq!(estimate_size_flat(Some(&v)), v.to_string().len());
+        }
+        for v in [0u64, 1, 9, 10, 99, 1_000_000, u64::MAX] {
+            assert_eq!(estimate_size(Some(&v)), v.to_string().len());
+            assert_eq!(estimate_size_flat(Some(&v)), v.to_string().len());
+        }
+    }
+
+    #[test]
+    fn test_estimate_size_flat_serde_containers() {
+        #[derive(Serialize)]
+        struct Pair(u8, u8);
+
+        #[derive(Serialize)]
+        struct Point {
+            x: u8,
+            y: u8,
+        }
+
+        fn flat_size(value: impl Serialize) -> usize {
+            let mut ser = SizeEstimatingSerializer::new();
+            ser.flat = true;
+            value.serialize(&mut ser).unwrap();
+            ser.size()
+        }
+
+        assert_eq!(flat_size((1, 2)), 2);
+        assert_eq!(flat_size(Pair(1, 2)), 2);
+        assert_eq!(flat_size(Point { x: 1, y: 2 }), 2);
+    }
+
+    #[test]
+    fn test_estimate_size_floats() {
+        for v in [
+            0.0f64,
+            -0.0,
+            1.0,
+            -42.5,
+            1700000000.123,
+            f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let mut buf = ryu::Buffer::new();
+            let expected = buf.format(v).len();
+            assert_eq!(estimate_size(Some(&v)), expected);
+            assert_eq!(estimate_size_flat(Some(&v)), expected);
+        }
     }
 }

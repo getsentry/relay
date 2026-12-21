@@ -19,6 +19,7 @@ use crate::config::RuleType;
 use crate::redactions::Redaction;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
+use crate::selector::ScrubbingPii;
 use crate::utils;
 
 /// Only a single hash covering the entire field can supply a fallback ID.
@@ -92,21 +93,23 @@ impl<'a> PiiProcessor<'a> {
         state: &ProcessingState<'_>,
         mut value: Option<&mut String>,
     ) -> ProcessingResult {
-        let pii = state.pii();
-        if pii == Pii::False {
+        let Some(pii) = ScrubbingPii::from_pii(state.pii()) else {
             return Ok(());
-        }
+        };
 
+        let path = state.path();
+        let key = path.key();
         let mut cached_search_string = None;
+
         for (selector, rules) in self.compiled_config.applications.iter() {
-            if selector.matches_path(&state.path()) {
+            if selector.matches_path(&path, pii) {
                 #[allow(clippy::needless_option_as_deref)]
                 for rule in rules {
                     let reborrowed_value = value.as_deref_mut();
                     apply_rule_to_value(
                         meta,
                         rule,
-                        state.path().key(),
+                        key,
                         reborrowed_value,
                         &mut cached_search_string,
                     )?;
@@ -2566,5 +2569,42 @@ mod tests {
             },
         )
         "###);
+    }
+
+    #[test]
+    fn test_apply_all_rules_computes_pii_once() {
+        use relay_event_schema::processor::Pii;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn counting_pii(_: &ProcessingState) -> Pii {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Pii::True
+        }
+
+        let config: PiiConfig = serde_json::from_value(json!({
+            "applications": {
+                "(a | b | c | d | e | (f & !g) | $string)": ["@ip:replace"]
+            }
+        }))
+        .unwrap();
+        let mut processor = PiiProcessor::new(config.compiled());
+
+        let attrs = FieldAttrs::new().pii_dynamic(counting_pii);
+        let root = ProcessingState::root();
+        let state = root.enter_borrowed(
+            "db.system",
+            Some(Cow::Borrowed(&attrs)),
+            Some(ValueType::String),
+        );
+
+        let mut value = "192.0.2.1".to_owned();
+        let mut meta = Meta::default();
+        CALLS.store(0, Ordering::Relaxed);
+        processor
+            .process_string(&mut value, &mut meta, &state)
+            .unwrap();
+        assert_eq!(value, "[ip]");
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
 }

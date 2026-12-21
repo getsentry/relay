@@ -6,6 +6,16 @@
 
 - Use only whole IP hashes for fallback user IDs and skip empty or redacted span identities. Apply scrubbing rules to newly derived span users and avoid hashing inherited location tags twice. ([#6886](https://github.com/getsentry/relay/pull/6886))
 
+## 26.12.1
+
+**Features**:
+
+- Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
+
+**Bug Fixes**:
+
+- Respect upstream IP redactions when resolving the user address and looking up City information for events and replays. ([#6880](https://github.com/getsentry/relay/pull/6880))
+
 **Internal**:
 
 - Use `zlib-rs` instead of `miniz_oxide` as the `flate2` compression backend. ([#6862](https://github.com/getsentry/relay/pull/6862))
