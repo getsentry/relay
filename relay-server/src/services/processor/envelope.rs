@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use relay_base_schema::project::{ProjectId, ProjectKey};
 use relay_cogs::{AppFeature, Cogs, FeatureWeights, ResourceId, Token};
 use relay_common::time::UnixTimestamp;
@@ -471,13 +471,19 @@ impl InnerProcessor {
     ) -> Self {
         let c = config.current();
 
-        let now = UnixTimestamp::now().as_secs();
+        let now = Utc::now();
         let log_database = |database: &str, build: UnixTimestamp| {
-            let build_epoch = build.as_secs();
-            let database_age_days = now.saturating_sub(build_epoch) / (24 * 60 * 60);
+            let (build_date, database_age_days) = match build.as_datetime() {
+                Some(date) => (
+                    date.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    (now - date).num_days().max(0),
+                ),
+                // An unsigned epoch beyond Chrono's range is in the future.
+                None => (build.as_secs().to_string(), 0),
+            };
             relay_log::info!(
                 database,
-                build_epoch,
+                build_date,
                 database_age_days,
                 "Loaded GeoIP database"
             );
