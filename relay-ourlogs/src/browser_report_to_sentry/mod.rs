@@ -92,8 +92,9 @@ pub fn browser_report_to_sentry_log(
     report: BrowserReport,
     received_at: DateTime<Utc>,
     release: Option<&str>,
+    environment: Option<&str>,
 ) -> Option<OurLog> {
-    create_log_with_trace_id(report, received_at, release, None)
+    create_log_with_trace_id(report, received_at, release, environment, None)
 }
 
 /// Creates a [`OurLog`] from the provided [`BrowserReport`] with an optional trace ID.
@@ -102,6 +103,7 @@ fn create_log_with_trace_id(
     report: BrowserReport,
     received_at: DateTime<Utc>,
     release: Option<&str>,
+    environment: Option<&str>,
     trace_id: Option<TraceId>,
 ) -> Option<OurLog> {
     let BrowserReport {
@@ -126,6 +128,9 @@ fn create_log_with_trace_id(
     add_string_attribute!(attributes, URL__FULL, url);
     if let Some(release) = release {
         add_string_attribute!(attributes, SENTRY__RELEASE, release);
+    }
+    if let Some(environment) = environment {
+        add_string_attribute!(attributes, SENTRY__ENVIRONMENT, environment);
     }
 
     let log = match body {
@@ -254,7 +259,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(&Annotated::new(log), @r#"
         {
@@ -370,7 +376,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "825d2fca3bcd40d390a0b39fe7102e90".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log),
@@ -446,7 +453,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -520,7 +528,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -598,7 +607,8 @@ mod tests {
         }"#).unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -699,7 +709,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -775,7 +786,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -854,7 +866,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -944,7 +957,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -1017,7 +1031,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -1086,7 +1101,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -1156,7 +1172,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -1225,7 +1242,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "de4e189601a342c6bee991645300852e".parse().unwrap();
-        let log = create_log_with_trace_id(report, received_at, None, Some(trace_id)).unwrap();
+        let log =
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).unwrap();
 
         assert_annotated_snapshot!(
             &Annotated::new(log), @r#"
@@ -1289,6 +1307,8 @@ mod tests {
         .unwrap();
 
         let trace_id: TraceId = "825d2fca3bcd40d390a0b39fe7102e90".parse().unwrap();
-        assert!(create_log_with_trace_id(report, received_at, None, Some(trace_id)).is_none());
+        assert!(
+            create_log_with_trace_id(report, received_at, None, None, Some(trace_id)).is_none()
+        );
     }
 }

@@ -2,7 +2,7 @@
 name = "relay-server-derive"
 authors = ["Sentry <oss@sentry.io>"]
 description = "Compile-time declarations for Relay server processing"
-version = "26.12.0"
+version = "26.12.1"
 edition = "2024"
 license-file = "../LICENSE.md"
 publish = false

@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use relay_event_schema::processor::{
-    self, Pii, ProcessValue, ProcessingResult, ProcessingState, Processor, ValueType,
+    self, ProcessValue, ProcessingResult, ProcessingState, Processor, ValueType,
 };
 use relay_event_schema::protocol::{AsPair, PairList};
 use relay_protocol::{Annotated, Meta, Value};
 use serde::Serialize;
 
-use crate::selector::{SelectorPathItem, SelectorSpec};
+use crate::selector::{ScrubbingPii, SelectorPathItem, SelectorSpec};
 use crate::utils;
 
 /// Metadata about a selector found in the event
@@ -33,15 +33,16 @@ impl Processor for GenerateSelectorsProcessor {
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
         // The following skip-conditions are in sync with what the PiiProcessor does.
-        if state.value_type().contains(ValueType::Boolean)
-            || value.is_none()
-            || state.pii() == Pii::False
-        {
+        if state.value_type().contains(ValueType::Boolean) || value.is_none() {
             return Ok(());
         }
+        let Some(pii) = ScrubbingPii::from_pii(state.pii()) else {
+            return Ok(());
+        };
 
+        let state_path = state.path();
         let mut insert_path = |path: SelectorSpec| {
-            if path.matches_path(&state.path()) {
+            if path.matches_path(&state_path, pii) {
                 let mut string_value = None;
                 if let Some(value) = value
                     && let Value::String(s) = value.clone().into_value()
