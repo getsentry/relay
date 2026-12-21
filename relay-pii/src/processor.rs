@@ -285,9 +285,15 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        // A removed ID has metadata and must stay removed. Never identify users by
-        // a hash of a shared marker such as {{auto}}.
-        let can_promote = user.id.is_empty()
+        // IP hashes are not valid IP addresses and are discarded during
+        // renormalization and IP indexing. Preserve a hash of the entire address
+        // as a fallback user ID so affected-user counts remain accurate when
+        // no other usable identifier survives scrubbing.
+        //
+        // Check eligibility before scrubbing so we never restore a removed ID
+        // or promote a hash of a placeholder such as {{auto}}.
+        // See https://github.com/getsentry/relay/pull/692.
+        let eligible_for_ip_fallback = user.id.is_empty()
             && match user.ip_address.value().map(IpAddr::parsed) {
                 Some(ParsedIp::Address(_)) => true,
                 Some(ParsedIp::Auto | ParsedIp::Replacement) | None => false,
@@ -295,7 +301,7 @@ impl Processor for PiiProcessor<'_> {
 
         user.process_child_values(self, state)?;
 
-        if !can_promote
+        if !eligible_for_ip_fallback
             || !user.id.is_empty()
             || user_identifier(&user.username).is_some()
             || user_identifier(&user.email).is_some()
@@ -310,8 +316,6 @@ impl Processor for PiiProcessor<'_> {
             ParsedIp::Replacement => {}
         }
 
-        // IP validation discards non-IP text. Only a hash of the entire address
-        // is useful as a fallback for affected-user counts.
         let full_hash = is_full_hash(user.ip_address.meta(), ip.as_str());
         let replacement = mem::take(&mut user.ip_address);
         user.ip_address
