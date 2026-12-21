@@ -4,29 +4,30 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use futures::StreamExt;
 use tower::ServiceExt;
 use tower_http::decompression::{DecompressionBody, RequestDecompression};
 
-use crate::endpoints::ENVELOPE_PATH;
 use crate::middlewares::metrics;
 use crate::utils::DecompressionMetrics;
 
+/// Query parameter that declares the content encoding of the request body.
+///
+/// Browsers cannot send `Content-Encoding` without a CORS preflight, so they can declare the
+/// encoding in the query string instead, like the authentication parameters.
+const COMPRESSION_PARAM: &str = "sentry_compression";
+
 /// Decompresses request bodies and records the ratio of bytes read after and before decompression.
 ///
-/// Envelope requests without a `Content-Encoding` header are decompressed if their body starts
-/// with a gzip or zstd magic number, see [`sniff_encoding`].
+/// The encoding comes from the `Content-Encoding` header, or from the [`COMPRESSION_PARAM`] query
+/// parameter if the header is missing.
 ///
 /// Use this with [`axum::middleware::from_fn`].
 pub async fn decompress(mut request: Request, next: Next) -> Response {
+    apply_compression_param(&mut request);
     let matched_path = request.extract_parts::<MatchedPath>().await;
     let route = matched_path.as_ref().map_or("unknown", |m| m.as_str());
-    let mut sniffed = false;
-    if route == ENVELOPE_PATH && !request.headers().contains_key(header::CONTENT_ENCODING) {
-        (request, sniffed) = sniff_encoding(request).await;
-    }
     let content_encoding = metrics::content_encoding_tag(&request);
-    let metrics = DecompressionMetrics::new(route.to_owned().into(), content_encoding, sniffed);
+    let metrics = DecompressionMetrics::new(route.to_owned().into(), content_encoding);
     let request = request.map(|body| metrics.count_encoded(body));
     let decompression =
         RequestDecompression::new(next.map_request(|request: Request<DecompressionBody<_>>| {
@@ -36,30 +37,28 @@ pub async fn decompress(mut request: Request, next: Next) -> Response {
     response.map(Body::new)
 }
 
-/// Sets `Content-Encoding` from the magic number at the start of the body.
+/// Sets `Content-Encoding` from [`COMPRESSION_PARAM`] if the request has no such header.
 ///
-/// Browsers cannot send `Content-Encoding` without a CORS preflight, so SDKs may send compressed
-/// envelopes without it. An envelope starts with its JSON header, so a gzip or zstd magic number
-/// cannot be part of a plain envelope. Brotli has no magic number and is not detected.
-///
-/// Only the first chunk of the body is inspected. Returns `true` if an encoding was detected.
-async fn sniff_encoding(request: Request) -> (Request, bool) {
-    let (mut parts, body) = request.into_parts();
-    let mut stream = body.into_data_stream();
-    let first = stream.next().await;
-
-    let encoding = match &first {
-        Some(Ok(chunk)) if chunk.starts_with(&[0x1f, 0x8b]) => Some("gzip"),
-        Some(Ok(chunk)) if chunk.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => Some("zstd"),
-        _ => None,
-    };
-    if let Some(encoding) = encoding {
-        let value = HeaderValue::from_static(encoding);
-        parts.headers.insert(header::CONTENT_ENCODING, value);
+/// The value is used like a header value, so unsupported encodings are rejected the same way.
+fn apply_compression_param(request: &mut Request) {
+    if request.headers().contains_key(header::CONTENT_ENCODING) {
+        return;
     }
 
-    let body = Body::from_stream(futures::stream::iter(first).chain(stream));
-    (Request::from_parts(parts, body), encoding.is_some())
+    let Some(query) = request.uri().query() else {
+        return;
+    };
+    let value = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == COMPRESSION_PARAM)
+        .map(|(_, value)| value)
+        .filter(|value| !should_ignore_encoding(value.as_bytes()))
+        .and_then(|value| HeaderValue::from_str(&value).ok());
+
+    if let Some(value) = value {
+        request
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, value);
+    }
 }
 
 /// Map request middleware that removes empty content encoding headers.
@@ -98,7 +97,6 @@ mod tests {
     const ENVELOPE: &[u8] =
         b"{\"event_id\":\"9ec79c33ec9942ab8353589fcb2e04dc\"}\n{\"type\":\"event\"}\n{}\n";
     const LIMIT: usize = 1000;
-    const STORE_PATH: &str = "/api/{project_id}/store/";
 
     fn gzip(data: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -110,128 +108,74 @@ mod tests {
         zstd::encode_all(data, 0).unwrap()
     }
 
-    /// Sends a request through [`decompress`] and returns the status, the body the handler read,
-    /// and the captured metrics.
-    fn send(path: &str, encoding: Option<&str>, body: Vec<u8>) -> (StatusCode, Bytes, Vec<String>) {
-        let echo =
-            || post(|body: Bytes| async move { body }).route_layer(DefaultBodyLimit::max(LIMIT));
+    /// Sends a request through [`decompress`] and returns the status and the body the handler read.
+    async fn send(query: &str, encoding: Option<&str>, body: Vec<u8>) -> (StatusCode, Bytes) {
         let app = Router::new()
-            .route(ENVELOPE_PATH, echo())
-            .route(STORE_PATH, echo())
+            .route(
+                "/api/{project_id}/envelope/",
+                post(|body: Bytes| async move { body }).route_layer(DefaultBodyLimit::max(LIMIT)),
+            )
             .layer(axum::middleware::from_fn(decompress));
 
-        let mut request = Request::post(path.replace("{project_id}", "42"));
+        let mut request = Request::post(format!("/api/42/envelope/?{query}"));
         if let Some(encoding) = encoding {
             request = request.header(header::CONTENT_ENCODING, encoding);
         }
         let request = request.body(Body::from(body)).unwrap();
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let mut result = None;
-        let captures = relay_statsd::with_capturing_test_client(|| {
-            runtime.block_on(async {
-                let response = app.oneshot(request).await.unwrap();
-                let status = response.status();
-                let body = response.into_body().collect().await.unwrap().to_bytes();
-                result = Some((status, body));
-            })
-        });
-        let (status, body) = result.unwrap();
-        (status, body, captures)
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, body)
     }
 
-    fn ratio_tags(captures: &[String]) -> Vec<&str> {
-        captures
-            .iter()
-            .filter_map(|metric| metric.strip_prefix("requests.decompression_ratio:"))
-            .filter_map(|metric| metric.split_once("|#").map(|(_, tags)| tags))
-            .collect()
+    #[tokio::test]
+    async fn decompresses_with_param() {
+        for (param, body) in [("gzip", gzip(ENVELOPE)), ("zstd", zstd(ENVELOPE))] {
+            let query = format!("sentry_key=abc&{COMPRESSION_PARAM}={param}");
+            assert_eq!(
+                send(&query, None, body).await,
+                (StatusCode::OK, ENVELOPE.into())
+            );
+        }
     }
 
-    #[test]
-    fn sniffs_gzip_envelope() {
-        let (status, body, captures) = send(ENVELOPE_PATH, None, gzip(ENVELOPE));
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, ENVELOPE);
-        assert_eq!(
-            ratio_tags(&captures),
-            ["route:/api/{project_id}/envelope/,content_encoding:gzip,sniffed:true"]
-        );
+    #[tokio::test]
+    async fn passes_plain_body_without_param() {
+        let result = send("sentry_key=abc", None, ENVELOPE.to_vec()).await;
+        assert_eq!(result, (StatusCode::OK, ENVELOPE.into()));
     }
 
-    #[test]
-    fn sniffs_zstd_envelope() {
-        let (status, body, captures) = send(ENVELOPE_PATH, None, zstd(ENVELOPE));
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, ENVELOPE);
-        assert_eq!(
-            ratio_tags(&captures),
-            ["route:/api/{project_id}/envelope/,content_encoding:zstd,sniffed:true"]
-        );
+    #[tokio::test]
+    async fn prefers_header_over_param() {
+        let compressed = gzip(ENVELOPE);
+        let query = format!("{COMPRESSION_PARAM}=gzip");
+        let result = send(&query, Some("identity"), compressed.clone()).await;
+        assert_eq!(result, (StatusCode::OK, compressed.into()));
     }
 
-    #[test]
-    fn passes_plain_envelope() {
-        let (status, body, captures) = send(ENVELOPE_PATH, None, ENVELOPE.to_vec());
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, ENVELOPE);
-        assert_eq!(
-            ratio_tags(&captures),
-            ["route:/api/{project_id}/envelope/,content_encoding:other,sniffed:false"]
-        );
+    #[tokio::test]
+    async fn rejects_unsupported_param() {
+        let query = format!("{COMPRESSION_PARAM}=lz4");
+        let (status, _) = send(&query, None, ENVELOPE.to_vec()).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
-    #[test]
-    fn passes_empty_envelope() {
-        let (status, body, _) = send(ENVELOPE_PATH, None, Vec::new());
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.is_empty());
-    }
-
-    #[test]
-    fn rejects_invalid_sniffed_body() {
+    #[tokio::test]
+    async fn rejects_invalid_body() {
         let mut truncated = gzip(ENVELOPE);
         truncated.truncate(truncated.len() / 2);
-        let mut garbage = vec![0x1f, 0x8b];
-        garbage.extend_from_slice(b"not gzip");
-        let mut zstd_truncated = zstd(ENVELOPE);
-        zstd_truncated.truncate(zstd_truncated.len() / 2);
-
-        for body in [truncated, garbage, zstd_truncated] {
-            let (status, _, _) = send(ENVELOPE_PATH, None, body);
+        let query = format!("{COMPRESSION_PARAM}=gzip");
+        for body in [truncated, ENVELOPE.to_vec()] {
+            let (status, _) = send(&query, None, body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
     }
 
-    #[test]
-    fn enforces_limit_on_sniffed_body() {
-        let large = vec![b'{'; LIMIT + 1];
-        for body in [gzip(&large), zstd(&large)] {
-            let (status, _, _) = send(ENVELOPE_PATH, None, body);
-            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-        }
-    }
-
-    #[test]
-    fn keeps_explicit_encoding() {
-        // An explicit header wins, even if the body looks compressed.
-        let compressed = gzip(ENVELOPE);
-        let (status, body, captures) = send(ENVELOPE_PATH, Some("identity"), compressed.clone());
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, compressed);
-        assert_eq!(
-            ratio_tags(&captures),
-            ["route:/api/{project_id}/envelope/,content_encoding:other,sniffed:false"]
-        );
-    }
-
-    #[test]
-    fn sniffs_only_envelope_route() {
-        let compressed = gzip(ENVELOPE);
-        let (status, body, _) = send(STORE_PATH, None, compressed.clone());
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, compressed);
+    #[tokio::test]
+    async fn enforces_limit_with_param() {
+        let query = format!("{COMPRESSION_PARAM}=gzip");
+        let (status, _) = send(&query, None, gzip(&[b'{'; LIMIT + 1])).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

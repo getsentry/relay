@@ -1380,7 +1380,7 @@ fn decode_body(
     let content_encoding = compression
         .and_then(|codec| codec.encoding().name())
         .unwrap_or("other");
-    let metrics = DecompressionMetrics::new(UPLOAD_PATCH_PATH.into(), content_encoding, false);
+    let metrics = DecompressionMetrics::new(UPLOAD_PATCH_PATH.into(), content_encoding);
     let stream = metrics.count_encoded(stream);
     let Some(compression) = compression else {
         return metrics.count_decoded(stream).boxed();
@@ -1451,7 +1451,7 @@ mod tests {
                 .and_then(|codec| codec.encoding().name())
                 .unwrap_or("other");
             let expected: Vec<_> = ratio.into_iter().map(|ratio| {
-                format!("requests.decompression_ratio:{ratio}|d|#route:{UPLOAD_PATCH_PATH},content_encoding:{encoding},sniffed:false")
+                format!("requests.decompression_ratio:{ratio}|d|#route:{UPLOAD_PATCH_PATH},content_encoding:{encoding}")
             }).collect();
             assert_eq!(captures, expected);
         }

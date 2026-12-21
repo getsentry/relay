@@ -250,7 +250,7 @@ def test_zipbomb_content_encoding(mini_sentry, relay, route):
     assert response.status_code == 413
 
 
-def test_zipbomb_envelope_without_content_encoding(mini_sentry, relay):
+def test_zipbomb_envelope_compression_param(mini_sentry, relay):
     project_id = 42
     mini_sentry.add_basic_project_config(project_id)
     mini_sentry.allow_chunked = True
@@ -259,7 +259,8 @@ def test_zipbomb_envelope_without_content_encoding(mini_sentry, relay):
     path = f"{os.path.dirname(__file__)}/fixtures/10GB.gz"
     with open(path, "rb") as f:
         response = relay.post(
-            f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}",
+            f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}"
+            "&sentry_compression=gzip",
             headers={"content-type": "text/plain;charset=UTF-8"},
             data=f,
         )
@@ -267,10 +268,9 @@ def test_zipbomb_envelope_without_content_encoding(mini_sentry, relay):
     assert response.status_code == 413
 
 
-@pytest.mark.parametrize(
-    "compress", [gzip.compress, zstandard.compress], ids=["gzip", "zstd"]
-)
-def test_envelope_compression_without_content_encoding(mini_sentry, relay, compress):
+@pytest.mark.parametrize("encoding", ["gzip", "zstd"])
+def test_envelope_compression_param(mini_sentry, relay, encoding):
+    compress = {"gzip": gzip.compress, "zstd": zstandard.compress}[encoding]
     project_id = 42
     mini_sentry.add_basic_project_config(project_id)
     relay = relay(mini_sentry)
@@ -278,9 +278,10 @@ def test_envelope_compression_without_content_encoding(mini_sentry, relay, compr
     envelope = Envelope()
     envelope.add_event({"message": "hello world"})
 
-    # Browsers send compressed envelopes without `Content-Encoding` to avoid a CORS preflight.
+    # Browsers declare the encoding in the query string to avoid a CORS preflight.
     response = relay.post(
-        f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}",
+        f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}"
+        f"&sentry_compression={encoding}",
         headers={"content-type": "text/plain;charset=UTF-8"},
         data=compress(envelope.serialize()),
     )

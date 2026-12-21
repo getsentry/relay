@@ -351,8 +351,6 @@ pub enum RelayDistributions {
     /// This metric is tagged with:
     /// - `route`: The matched route pattern.
     /// - `content_encoding`: The request's content encoding.
-    /// - `sniffed`: Whether the content encoding was detected from the body, because the
-    ///   request had no `Content-Encoding` header.
     DecompressionRatio,
 }
 
