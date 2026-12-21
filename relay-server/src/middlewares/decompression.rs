@@ -14,6 +14,9 @@ use crate::utils::DecompressionMetrics;
 ///
 /// Browsers cannot send `Content-Encoding` without a CORS preflight, so they can declare the
 /// encoding in the query string instead, like the authentication parameters.
+///
+/// Only use it together with query-string authentication. Relay treats every `sentry_` query
+/// parameter as authentication, so combining it with the `X-Sentry-Auth` header is rejected.
 const COMPRESSION_PARAM: &str = "sentry_compression";
 
 /// Decompresses request bodies and records the ratio of bytes read after and before decompression.
