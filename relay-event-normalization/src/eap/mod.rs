@@ -377,22 +377,23 @@ pub fn normalize_inject_client_address(
 ///
 /// Run after PII scrubbing. Keep an existing [`SENTRY__USER`] only if it still identifies
 /// a user. A redacted identity must stay redacted even when other identifiers are available.
-///
-/// Returns only a newly derived attribute so the caller can apply its destination rules.
-pub fn normalize_sentry_user(
-    attributes: &mut Annotated<Attributes>,
-) -> Option<&mut Annotated<Attribute>> {
-    let attributes = attributes.value_mut().as_mut()?;
+pub fn normalize_sentry_user(attributes: &mut Annotated<Attributes>) {
+    let Some(attributes) = attributes.value_mut() else {
+        return;
+    };
 
     if let Some(Annotated(attribute, meta)) = attributes.0.get_mut(SENTRY__USER) {
-        let user = &mut attribute.as_mut()?.value.value;
+        let Some(attribute) = attribute else {
+            return;
+        };
+        let user = &mut attribute.value.value;
         if user_identifier(user).is_some() {
-            return None;
+            return;
         }
         // Only a blank, unmarked destination can be filled from another identifier.
         if !meta.is_empty() || !user.is_empty() {
             user.set_value(None);
-            return None;
+            return;
         }
         attributes.remove(SENTRY__USER);
     }
@@ -409,9 +410,11 @@ pub fn normalize_sentry_user(
         get(USER__NAME).as_deref(),
         get(USER__EMAIL).as_deref(),
         get(USER__IP_ADDRESS).as_deref(),
-    )?;
-    attributes.insert(SENTRY__USER, user);
-    attributes.0.get_mut(SENTRY__USER)
+    );
+
+    if let Some(user) = user {
+        attributes.insert(SENTRY__USER, user);
+    }
 }
 
 /// Normalizes the dynamic sampling context into [`Attributes`].

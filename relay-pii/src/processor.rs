@@ -5,12 +5,12 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use relay_event_schema::processor::{
-    self, Chunk, FieldAttrs, Pii, ProcessValue, ProcessingAction, ProcessingResult,
-    ProcessingState, Processor, ValueType, process_value,
+    self, Chunk, FieldAttrs, ProcessValue, ProcessingAction, ProcessingResult, ProcessingState,
+    Processor, ValueType, process_value,
 };
 use relay_event_schema::protocol::{
-    AsPair, Attribute, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext,
-    User, user_identifier,
+    AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
+    user_identifier,
 };
 use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
@@ -66,25 +66,6 @@ impl<'a> PiiProcessor<'a> {
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
         self
-    }
-
-    /// Legacy rules address an attribute by its key, skipping the intermediate value field.
-    pub fn process_attribute_value(
-        &mut self,
-        key: &str,
-        attribute: &mut Attribute,
-        state: &ProcessingState<'_>,
-    ) -> ProcessingResult {
-        let attrs = FieldAttrs::new()
-            .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
-        let value = &mut attribute.value.value;
-        let entered = state.enter_borrowed(
-            key,
-            Some(Cow::Borrowed(&attrs)),
-            ValueType::for_field(value),
-        );
-        process_value(value, self, &entered)?;
-        self.process_other(&mut attribute.other, state)
     }
 
     fn apply_all_rules(
@@ -272,7 +253,19 @@ impl Processor for PiiProcessor<'_> {
                         continue;
                     };
 
-                    self.process_attribute_value(key, attribute, state)?;
+                    // We need some manual state management here because we're bypassing all the
+                    // intermediate structures and pointing at the value directly. This essentially
+                    // mimics the attributes and value type that the metastructure derivation would
+                    // produce for the attribute vaue.
+                    let attrs = FieldAttrs::new()
+                        .pii_dynamic(relay_event_schema::protocol::attribute_pii_from_conventions);
+                    let inner_value = &mut attribute.value.value;
+                    let inner_value_type = ValueType::for_field(inner_value);
+                    let entered =
+                        state.enter_borrowed(key, Some(Cow::Borrowed(&attrs)), inner_value_type);
+
+                    processor::process_value(inner_value, self, &entered)?;
+                    self.process_other(&mut attribute.other, state)?;
                 }
                 Ok(())
             }
@@ -323,11 +316,6 @@ impl Processor for PiiProcessor<'_> {
             .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
         if full_hash {
             user.id = replacement.map_value(|ip| ip.into_inner().into());
-            // The original traversal saw an empty ID. Apply its rules to the new value.
-            let attrs = FieldAttrs::new().pii(Pii::True);
-            let id_state =
-                state.enter_borrowed("id", Some(Cow::Borrowed(&attrs)), [ValueType::String]);
-            process_value(&mut user.id, self, &id_state)?;
         }
         Ok(())
     }
@@ -1760,19 +1748,14 @@ mod tests {
             "$user.ip_address": ["@ip:hash"],
             "$user.id": ["@anything:remove"],
         }});
-        for input in [
-            json!({"ip_address": "127.0.0.1"}),
-            json!({"ip_address": "127.0.0.1", "id": "sdk-id"}),
-        ] {
-            let user = scrub_user(input, config.clone());
-            assert!(user.id.value().is_none());
-            assert!(
-                user.id
-                    .meta()
-                    .iter_remarks()
-                    .any(|r| r.ty == RemarkType::Removed)
-            );
-        }
+        let user = scrub_user(json!({"ip_address": "127.0.0.1", "id": "sdk-id"}), config);
+        assert!(user.id.value().is_none());
+        assert!(
+            user.id
+                .meta()
+                .iter_remarks()
+                .any(|r| r.ty == RemarkType::Removed)
+        );
     }
 
     #[test]
