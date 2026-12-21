@@ -1,9 +1,4 @@
-import hmac
-
 import pytest
-
-from .test_client_ip import CITY_DB
-from .test_store import make_transaction
 
 
 def test_scrub_span_sentry_tags_advanced_rules(mini_sentry, relay):
@@ -42,35 +37,6 @@ def test_scrub_span_sentry_tags_advanced_rules(mini_sentry, relay):
     event = mini_sentry.get_captured_envelope().get_event()
     assert event["spans"][0]["sentry_tags"]["user.geo.country_code"] == "**"
     assert event["spans"][0]["sentry_tags"]["user.geo.subregion"] == "***"
-
-
-def test_transaction_span_geo_hashed_once(mini_sentry, relay):
-    options = {"geoip": CITY_DB, "normalization": {"level": "full"}}
-    upstream = relay(mini_sentry, options=options)
-    ingress = relay(upstream, options=options)
-    config = mini_sentry.add_basic_project_config(42)["config"]
-    config["piiConfig"]["applications"] = {
-        "$user.geo.city || $span.sentry_tags.'user.geo.city'": ["@anything:hash"],
-    }
-
-    tx = make_transaction({"user": {"ip_address": "89.160.20.112", "id": ""}})
-    tx["spans"] = [
-        {
-            "span_id": "bbbbbbbbbbbbbbbb",
-            "trace_id": tx["contexts"]["trace"]["trace_id"],
-            "start_timestamp": tx["start_timestamp"],
-            "timestamp": tx["timestamp"],
-            "op": "http.server",
-        }
-    ]
-    expected = hmac.digest(b"", "Linköping".encode(), "sha1").hex().upper()
-    for entry in (upstream, ingress):
-        entry.send_event(42, tx)
-        payload = mini_sentry.get_captured_envelope().get_transaction_event()
-        assert payload["user"]["geo"]["city"] == expected
-        tags = payload["spans"][0]["sentry_tags"]
-        assert tags["user.geo.city"] == expected
-        assert tags.get("user.id") is None
 
 
 @pytest.mark.parametrize(

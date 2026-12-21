@@ -4,7 +4,7 @@
 
 **Bug Fixes**:
 
-- Use only whole IP hashes for fallback user IDs and skip empty or redacted span identities. Apply scrubbing rules to newly derived span users and avoid hashing inherited location tags twice. ([#6886](https://github.com/getsentry/relay/pull/6886))
+- Use only complete IP hashes for fallback user IDs. Skip empty or redacted identifiers on v2 spans and apply scrubbing rules to newly derived `sentry.user` values. ([#6886](https://github.com/getsentry/relay/pull/6886))
 
 ## 26.12.1
 
