@@ -1,11 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Features**:
+
+- Accept the request body's content encoding in the `sentry_compression` query parameter when there is no `Content-Encoding` header. This lets browser SDKs compress requests without a CORS preflight. ([#6895](https://github.com/getsentry/relay/pull/6895))
+
 ## 26.12.1
 
 **Features**:
 
 - Look up the client ASN number and organization for events, spans and replays when the project enables `projects:relay-client-asn-lookup` and Relay has a local ASN database. ([#6881](https://github.com/getsentry/relay/pull/6881))
-- Accept the request body's content encoding in the `sentry_compression` query parameter when there is no `Content-Encoding` header. This lets browser SDKs compress requests without a CORS preflight. ([#6895](https://github.com/getsentry/relay/pull/6895))
 
 **Bug Fixes**:
 
