@@ -22,17 +22,6 @@ use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
 use crate::selector::ScrubbingPii;
 use crate::utils;
 
-/// Only a single hash covering the entire field can supply a fallback ID.
-fn is_full_hash(meta: &Meta, value: &str) -> bool {
-    let mut changes = meta
-        .iter_remarks()
-        .filter(|r| r.ty != RemarkType::Annotated);
-    changes
-        .next()
-        .is_some_and(|r| r.ty == RemarkType::Pseudonymized && r.range == Some((0, value.len())))
-        && changes.next().is_none()
-}
-
 /// Controls how scrubbing rules are applied to attributes.
 #[derive(Debug, Clone, Copy)]
 pub enum AttributeMode {
@@ -278,10 +267,9 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        // IP hashes are not valid IP addresses and are discarded during
-        // renormalization and IP indexing. Preserve a hash of the entire address
-        // as a fallback user ID so affected-user counts remain accurate when
-        // no other usable identifier survives scrubbing.
+        // Hashing all or part of an IP makes it invalid for IP indexing and
+        // renormalization. Preserve the result as a fallback user ID so affected-user
+        // counts remain accurate when no other usable identifier survives scrubbing.
         //
         // Check eligibility before scrubbing so we never restore a removed ID
         // or promote a hash of a placeholder such as {{auto}}.
@@ -309,12 +297,11 @@ impl Processor for PiiProcessor<'_> {
             ParsedIp::Replacement => {}
         }
 
-        let full_hash = is_full_hash(user.ip_address.meta(), ip.as_str());
         let replacement = mem::take(&mut user.ip_address);
         user.ip_address
             .meta_mut()
             .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
-        if full_hash {
+        if user_identifier(&replacement).is_some() {
             user.id = replacement.map_value(|ip| ip.into_inner().into());
         }
         Ok(())
@@ -1698,6 +1685,22 @@ mod tests {
     }
 
     #[test]
+    fn test_ip_address_partial_hashing() {
+        let config = json!({
+            "rules": {"last-octet": {
+                "type": "pattern",
+                "pattern": "[0-9]+$",
+                "redaction": {"method": "hash"}
+            }},
+            "applications": {"$user.ip_address": ["last-octet"]}
+        });
+        let user = scrub_user(json!({"ip_address": "192.0.2.42"}), config);
+        let expected = format!("192.0.2.{}", utils::hash_value(b"42"));
+        assert_eq!(user.id.as_str(), Some(expected.as_str()));
+        assert!(user.ip_address.value().is_none());
+    }
+
+    #[test]
     fn test_ip_address_hashing_respects_scrubbed_email() {
         for (rule, expected) in [
             ("@email:replace", Some(LOOPBACK_HASH)),
@@ -1764,15 +1767,8 @@ mod tests {
         let user = scrub_user(json!({"ip_address": "{{auto}}"}), config);
         assert!(user.id.value().is_none());
 
-        for rule in ["@ip:mask", "@ip:replace", "last-octet"] {
-            let config = json!({
-                "rules": {"last-octet": {
-                    "type": "pattern",
-                    "pattern": "[0-9]+$",
-                    "redaction": {"method": "hash"}
-                }},
-                "applications": {"$user.ip_address": [rule]}
-            });
+        for rule in ["@ip:mask", "@ip:replace"] {
+            let config = json!({"applications": {"$user.ip_address": [rule]}});
             let user = scrub_user(json!({"ip_address": "192.0.2.42"}), config);
             assert!(user.id.value().is_none(), "{rule}");
             assert!(user.ip_address.value().is_none(), "{rule}");
