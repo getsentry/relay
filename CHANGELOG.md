@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Features**:
+
+- Accept the request body's content encoding in the `sentry_compression` query parameter when there is no `Content-Encoding` header. This lets browser SDKs compress requests without a CORS preflight. ([#6895](https://github.com/getsentry/relay/pull/6895))
+
 ## 26.12.1
 
 **Features**:

@@ -6,7 +6,9 @@ import tempfile
 import pytest
 import signal
 import zlib
+import zstandard
 from requests import HTTPError
+from sentry_sdk.envelope import Envelope
 
 
 @pytest.mark.parametrize("backend", ["memory", "disk"])
@@ -246,6 +248,47 @@ def test_zipbomb_content_encoding(mini_sentry, relay, route):
         )
 
     assert response.status_code == 413
+
+
+def test_zipbomb_envelope_compression_param(mini_sentry, relay):
+    project_id = 42
+    mini_sentry.add_basic_project_config(project_id)
+    mini_sentry.allow_chunked = True
+    relay = relay(mini_sentry, options={"limits": {"max_envelope_size": "20MB"}})
+
+    path = f"{os.path.dirname(__file__)}/fixtures/10GB.gz"
+    with open(path, "rb") as f:
+        response = relay.post(
+            f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}"
+            "&sentry_compression=gzip",
+            headers={"content-type": "text/plain;charset=UTF-8"},
+            data=f,
+        )
+
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "zstd"])
+def test_envelope_compression_param(mini_sentry, relay, encoding):
+    compress = {"gzip": gzip.compress, "zstd": zstandard.compress}[encoding]
+    project_id = 42
+    mini_sentry.add_basic_project_config(project_id)
+    relay = relay(mini_sentry)
+
+    envelope = Envelope()
+    envelope.add_event({"message": "hello world"})
+
+    # Browsers declare the encoding in the query string to avoid a CORS preflight.
+    response = relay.post(
+        f"/api/{project_id}/envelope/?sentry_key={mini_sentry.get_dsn_public_key(project_id)}"
+        f"&sentry_compression={encoding}",
+        headers={"content-type": "text/plain;charset=UTF-8"},
+        data=compress(envelope.serialize()),
+    )
+    response.raise_for_status()
+
+    event = mini_sentry.get_captured_envelope().get_event()
+    assert event["logentry"]["formatted"] == "hello world"
 
 
 @pytest.mark.parametrize("content_encoding", ["gzip", "deflate", "identity", ""])
