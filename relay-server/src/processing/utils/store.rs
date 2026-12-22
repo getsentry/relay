@@ -2,7 +2,9 @@ use std::array::TryFromSliceError;
 use std::collections::HashMap;
 
 use chrono::Utc;
-use relay_conventions::attributes::{SENTRY__CLIENT_SAMPLE_RATE, SENTRY__SERVER_SAMPLE_RATE};
+use relay_conventions::attributes::{
+    GEN_AI__CONVERSATION__ID, SENTRY__CLIENT_SAMPLE_RATE, SENTRY__SERVER_SAMPLE_RATE, SESSION__ID,
+};
 use relay_event_schema::protocol::Attributes;
 use relay_protocol::{Annotated, IntoValue, MetaTree, Value};
 
@@ -219,6 +221,25 @@ fn extract_sample_rate(attributes: &Attributes, key: &str) -> Option<f64> {
         .and_then(|value| value.as_f64())
         .filter(|v| *v > 0.0)
         .filter(|v| *v <= 1.0)
+}
+
+/// Extracts the conversation ID from trace attributes.
+///
+/// EAP resolves `gen_ai.conversation.id` to a dedicated column, which is only populated from
+/// [`TraceItem::conversation_id`](sentry_protos::snuba::v1::TraceItem::conversation_id).
+pub fn extract_conversation_id(attributes: &Attributes) -> Option<String> {
+    let id = attributes.get_value(GEN_AI__CONVERSATION__ID)?.as_str()?;
+    Some(id.to_owned())
+}
+
+/// Extracts the session ID from trace attributes, if it is a valid UUID.
+///
+/// EAP stores session IDs in a dedicated UUID column, which is only populated from
+/// [`TraceItem::session_id`](sentry_protos::snuba::v1::TraceItem::session_id).
+pub fn extract_session_id(attributes: &Attributes) -> Option<String> {
+    let id = attributes.get_value(SESSION__ID)?.as_str()?;
+    Uuid::parse_str(id).ok()?;
+    Some(id.to_owned())
 }
 
 /// Massages a UUID into the format that EAP expects.

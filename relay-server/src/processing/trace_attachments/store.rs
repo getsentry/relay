@@ -10,8 +10,8 @@ use crate::managed::{Counted, Managed, Quantities, Rejected};
 use crate::processing::Retention;
 use crate::processing::trace_attachments::types::ExpandedAttachment;
 use crate::processing::utils::store::{
-    extract_client_sample_rate, extract_meta_attributes, proto_timestamp,
-    quantities_to_trace_item_outcomes, uuid_to_item_id,
+    extract_client_sample_rate, extract_conversation_id, extract_meta_attributes,
+    extract_session_id, proto_timestamp, quantities_to_trace_item_outcomes, uuid_to_item_id,
 };
 use crate::services::objectstore::StoreTraceAttachment;
 use crate::services::outcome::{DiscardReason, Outcome};
@@ -99,6 +99,8 @@ fn attachment_to_trace_item(
     let attributes = attributes.into_value().unwrap_or_default();
 
     let client_sample_rate = extract_client_sample_rate(&attributes).unwrap_or(1.0);
+    let conversation_id = extract_conversation_id(&attributes).unwrap_or_default();
+    let session_id = extract_session_id(&attributes).unwrap_or_default();
 
     let trace_item = TraceItem {
         organization_id: ctx.scoping.organization_id.value(),
@@ -110,11 +112,12 @@ fn attachment_to_trace_item(
         attributes: convert_attributes(annotated_meta, attributes, fields),
         client_sample_rate,
         server_sample_rate: ctx.server_sample_rate.unwrap_or(1.0),
+        conversation_id,
+        session_id,
         retention_days: ctx.retention.standard as u32,
         received: Some(proto_timestamp(ctx.received_at)),
         downsampled_retention_days: ctx.retention.downsampled as u32,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
     };
     Some(trace_item)
 }
@@ -195,4 +198,56 @@ fn convert_attributes(
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use relay_base_schema::organization::OrganizationId;
+    use relay_base_schema::project::ProjectId;
+    use relay_protocol::FromValue;
+
+    use super::*;
+
+    #[test]
+    fn test_attachment_conversation_and_session_id() {
+        let meta = TraceAttachmentMeta::from_value(
+            serde_json::json!({
+                "trace_id": "5b8efff798038103d269b633813fc60c",
+                "attachment_id": "0193ec7f25d07e4a9b1c6f2d8e3a4b5c",
+                "timestamp": 946684800.0,
+                "content_type": "text/plain",
+                "attributes": {
+                    "gen_ai.conversation.id": {
+                        "value": "conversation-123",
+                        "type": "string"
+                    },
+                    "session.id": {
+                        "value": "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34",
+                        "type": "string"
+                    }
+                }
+            })
+            .into(),
+        );
+        let ctx = Context {
+            received_at: DateTime::from_timestamp(1, 0).unwrap(),
+            scoping: Scoping {
+                organization_id: OrganizationId::new(1),
+                project_id: ProjectId::new(42),
+                project_key: "12333333333333333333333333333333".parse().unwrap(),
+                key_id: Some(3),
+            },
+            retention: Retention {
+                standard: 42,
+                downsampled: 43,
+            },
+            server_sample_rate: None,
+            span_id: None,
+        };
+
+        let item = attachment_to_trace_item(meta, Quantities::new(), ctx).unwrap();
+
+        assert_eq!(item.conversation_id, "conversation-123");
+        assert_eq!(item.session_id, "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34");
+    }
 }

@@ -21,8 +21,9 @@ use crate::processing::trace_metrics::utils::{
 use crate::processing::trace_metrics::{Error, Result};
 use crate::processing::trace_metrics::{store, utils};
 use crate::processing::utils::store::{
-    extract_client_sample_rate, extract_meta_attributes, extract_server_sample_rate,
-    quantities_to_trace_item_outcomes, uuid_to_item_id,
+    extract_client_sample_rate, extract_conversation_id, extract_meta_attributes,
+    extract_server_sample_rate, extract_session_id, quantities_to_trace_item_outcomes,
+    uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -110,6 +111,9 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         .unwrap_or(1.0);
     let server_sample_rate = derived_sample_rates.server.unwrap_or(1.0);
 
+    let conversation_id = extract_conversation_id(&attrs).unwrap_or_default();
+    let session_id = extract_session_id(&attrs).unwrap_or_default();
+
     let trace_item = TraceItem {
         item_type: TraceItemType::Metric.into(),
         organization_id: ctx.scoping.organization_id.value(),
@@ -123,8 +127,9 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         attributes: attributes(meta, attrs, fields),
         client_sample_rate,
         server_sample_rate,
+        conversation_id,
+        session_id,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -440,6 +445,32 @@ mod tests {
         assert!(attributes.contains_key("sentry.value"));
         assert!(attributes.contains_key("http.method"));
         assert!(attributes.contains_key("http.status_code"));
+    }
+
+    #[test]
+    fn test_trace_metric_conversation_and_session_id() {
+        let metric = trace_metric!({
+            "timestamp": 946684800.0,
+            "trace_id": "5B8EFFF798038103D269B633813FC60C",
+            "name": "gen_ai.client.token.usage",
+            "type": "distribution",
+            "value": 123.45,
+            "attributes": {
+                "gen_ai.conversation.id": {
+                    "value": "conversation-123",
+                    "type": "string"
+                },
+                "session.id": {
+                    "value": "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34",
+                    "type": "string"
+                }
+            }
+        });
+
+        let item = convert(metric, &test_context()).unwrap().trace_item;
+
+        assert_eq!(item.conversation_id, "conversation-123");
+        assert_eq!(item.session_id, "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34");
     }
 
     #[test]
