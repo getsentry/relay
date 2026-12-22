@@ -96,13 +96,9 @@ pub fn expand(
     let mut logs = vec![];
     for report in reports {
         if let Some(log) = nel::create_log(report.0, received_at) {
-            let data_size = relay_ourlogs::calculate_size(&log);
             let memory_size = relay_ourlogs::calculate_memory_size(&log);
 
-            records.add([
-                (DataCategory::LogItem, 1),
-                (DataCategory::LogByte, data_size as usize),
-            ]);
+            records.modify_by(DataCategory::LogItem, 1);
 
             total_logs_size += memory_size as usize;
 
