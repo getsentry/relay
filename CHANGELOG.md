@@ -4,7 +4,7 @@
 
 **Bug Fixes**:
 
-- Use `gen_ai.function_id` as a fallback for `gen_ai.agent.name` on streamed spans, as Relay already does for transactions. ([#0000](https://github.com/getsentry/relay/pull/0000))
+- Use `gen_ai.function_id` as a fallback for `gen_ai.agent.name` on streamed spans, as Relay already does for transactions. ([#6911](https://github.com/getsentry/relay/pull/6911))
 
 ## 26.12.1
 
