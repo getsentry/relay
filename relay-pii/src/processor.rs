@@ -10,8 +10,9 @@ use relay_event_schema::processor::{
 };
 use relay_event_schema::protocol::{
     AsPair, Event, IpAddr, NativeImagePath, PairList, ParsedIp, Replay, ResponseContext, User,
+    user_identifier,
 };
-use relay_protocol::{Annotated, Array, Meta, Remark, RemarkType, Value};
+use relay_protocol::{Annotated, Array, Empty, Meta, Remark, RemarkType, Value};
 
 use crate::compiledconfig::{CompiledPiiConfig, RuleRef};
 use crate::config::RuleType;
@@ -266,39 +267,43 @@ impl Processor for PiiProcessor<'_> {
         _meta: &mut Meta,
         state: &ProcessingState<'_>,
     ) -> ProcessingResult {
-        let before = user.ip_address.value().map(IpAddr::parsed);
+        // Hashing all or part of an IP makes it invalid for IP indexing and
+        // renormalization. Preserve the result as a fallback user ID so affected-user
+        // counts remain accurate when no other usable identifier survives scrubbing.
+        //
+        // Check eligibility before scrubbing so we never restore a removed ID
+        // or promote a hash of a placeholder such as {{auto}}.
+        // See https://github.com/getsentry/relay/pull/692.
+        let eligible_for_ip_fallback = user.id.is_empty()
+            && match user.ip_address.value().map(IpAddr::parsed) {
+                Some(ParsedIp::Address(_)) => true,
+                Some(ParsedIp::Auto | ParsedIp::Replacement) | None => false,
+            };
 
-        // Recurse into the user and does PII processing on fields.
         user.process_child_values(self, state)?;
 
-        let has_other_fields = user.id.value().is_some()
-            || user.username.value().is_some()
-            || user.email.value().is_some();
-
-        let after = user.ip_address.value().map(IpAddr::parsed);
-
-        // If the IP address has become invalid as part of PII processing, we move it into the user
-        // ID. That ensures people can do IP hashing and still have a correct users-affected count.
-        //
-        // Right now both Snuba and EventUser discard unparseable IPs for indexing, and we assume
-        // we want to keep it that way.
-        //
-        // If there are any other fields set that take priority over the IP for uniquely
-        // identifying a user (has_other_fields), we do not want to do anything. The value will be
-        // wiped out in renormalization anyway.
-        let replaced = match (before, after) {
-            (Some(ParsedIp::Address(_) | ParsedIp::Auto), Some(ParsedIp::Replacement)) => true,
-            (Some(ParsedIp::Replacement) | None, _)
-            | (_, Some(ParsedIp::Address(_) | ParsedIp::Auto) | None) => false,
+        if !eligible_for_ip_fallback
+            || !user.id.is_empty()
+            || user_identifier(&user.username).is_some()
+            || user_identifier(&user.email).is_some()
+        {
+            return Ok(());
+        }
+        let Some(ip) = user.ip_address.value() else {
+            return Ok(());
         };
-        if !has_other_fields && replaced {
-            user.id = mem::take(&mut user.ip_address).map_value(|ip| ip.into_inner().into());
-            user.ip_address.meta_mut().add_remark(Remark::new(
-                RemarkType::Removed,
-                "pii:ip_address".to_owned(),
-            ));
+        match ip.parsed() {
+            ParsedIp::Address(_) | ParsedIp::Auto => return Ok(()),
+            ParsedIp::Replacement => {}
         }
 
+        let replacement = mem::take(&mut user.ip_address);
+        user.ip_address
+            .meta_mut()
+            .add_remark(Remark::new(RemarkType::Removed, "pii:ip_address"));
+        if user_identifier(&replacement).is_some() {
+            user.id = replacement.map_value(|ip| ip.into_inner().into());
+        }
         Ok(())
     }
 
@@ -1653,74 +1658,121 @@ mod tests {
         "#);
     }
 
-    #[test]
-    fn test_ip_address_hashing() {
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user.ip_address": ["@ip:hash"]
-                }
-            }
-            "#,
-        )
-        .unwrap();
+    const LOOPBACK_HASH: &str = "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741";
 
+    fn scrub_user(input: serde_json::Value, config: serde_json::Value) -> User {
+        let config: PiiConfig = serde_json::from_value(config).unwrap();
         let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
+            user: Annotated::from_json(&input.to_string()).unwrap(),
             ..Default::default()
         });
-
         let mut processor = PiiProcessor::new(config.compiled());
         process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
+        event.into_value().unwrap().user.into_value().unwrap()
+    }
 
-        let user = event.value().unwrap().user.value().unwrap();
+    #[test]
+    fn test_ip_address_hashing() {
+        let config = json!({"applications": {"$user.ip_address": ["@ip:hash"]}});
+        for input in [
+            json!({"ip_address": "127.0.0.1"}),
+            json!({"ip_address": "127.0.0.1", "id": "", "username": "", "email": ""}),
+        ] {
+            let user = scrub_user(input, config.clone());
+            assert!(user.ip_address.value().is_none());
+            assert_eq!(user.id.as_str(), Some(LOOPBACK_HASH));
+        }
+    }
 
+    #[test]
+    fn test_ip_address_partial_hashing() {
+        let config = json!({
+            "rules": {"last-octet": {
+                "type": "pattern",
+                "pattern": "[0-9]+$",
+                "redaction": {"method": "hash"}
+            }},
+            "applications": {"$user.ip_address": ["last-octet"]}
+        });
+        let user = scrub_user(json!({"ip_address": "192.0.2.42"}), config);
+        let expected = format!("192.0.2.{}", utils::hash_value(b"42"));
+        assert_eq!(user.id.as_str(), Some(expected.as_str()));
         assert!(user.ip_address.value().is_none());
+    }
 
-        assert_eq!(
-            user.id.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
+    #[test]
+    fn test_ip_address_hashing_respects_scrubbed_email() {
+        for (rule, expected) in [
+            ("@email:replace", Some(LOOPBACK_HASH)),
+            ("@email:hash", None),
+        ] {
+            let config = json!({"applications": {
+                "$user.ip_address": ["@ip:hash"],
+                "$user.email": [rule],
+            }});
+            let user = scrub_user(
+                json!({"ip_address": "127.0.0.1", "email": "alice@example.org"}),
+                config,
+            );
+            assert_eq!(user.id.as_str(), expected, "{rule}");
+        }
+    }
+
+    #[test]
+    fn test_ip_address_hashing_preserves_existing_and_removed_ids() {
+        let config = json!({"applications": {"$user.ip_address": ["@ip:hash"]}});
+        let user = scrub_user(
+            json!({"ip_address": "127.0.0.1", "id": "123"}),
+            config.clone(),
+        );
+        assert_eq!(user.id.as_str(), Some("123"));
+        assert_eq!(user.ip_address.as_str(), Some(LOOPBACK_HASH));
+
+        // A previous Relay removed this ID.
+        let user = scrub_user(
+            json!({
+                "ip_address": "127.0.0.1",
+                "id": null, "_meta": {"id": {"": {"rem": [["@anything:remove", "x"]]}}}
+            }),
+            config,
+        );
+        assert!(user.id.value().is_none());
+        assert!(
+            user.id
+                .meta()
+                .iter_remarks()
+                .any(|r| r.ty == RemarkType::Removed)
         );
     }
 
     #[test]
-    fn test_ip_address_hashing_does_not_overwrite_id() {
-        let config = serde_json::from_str::<PiiConfig>(
-            r#"
-            {
-                "applications": {
-                    "$user.ip_address": ["@ip:hash"]
-                }
-            }
-            "#,
-        )
-        .unwrap();
-
-        let mut event = Annotated::new(Event {
-            user: Annotated::new(User {
-                id: Annotated::new("123".to_owned().into()),
-                ip_address: Annotated::new(IpAddr::parse("127.0.0.1").unwrap()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
-
-        let mut processor = PiiProcessor::new(config.compiled());
-        process_value(&mut event, &mut processor, ProcessingState::root()).unwrap();
-
-        let user = event.value().unwrap().user.value().unwrap();
-
-        // This will get wiped out in renormalization though
-        assert_eq!(
-            user.ip_address.value().unwrap().as_str(),
-            "AE12FE3B5F129B5CC4CDD2B136B7B7947C4D2741"
+    fn test_ip_address_hashing_respects_user_id_removal() {
+        let config = json!({"applications": {
+            "$user.ip_address": ["@ip:hash"],
+            "$user.id": ["@anything:remove"],
+        }});
+        let user = scrub_user(json!({"ip_address": "127.0.0.1", "id": "sdk-id"}), config);
+        assert!(user.id.value().is_none());
+        assert!(
+            user.id
+                .meta()
+                .iter_remarks()
+                .any(|r| r.ty == RemarkType::Removed)
         );
+    }
 
-        assert_eq!(user.id.value().unwrap().as_str(), "123");
+    #[test]
+    fn test_ip_address_replacements_do_not_supply_ids() {
+        let config = json!({"applications": {"$user.ip_address": ["@anything:hash"]}});
+        let user = scrub_user(json!({"ip_address": "{{auto}}"}), config);
+        assert!(user.id.value().is_none());
+
+        for rule in ["@ip:mask", "@ip:replace"] {
+            let config = json!({"applications": {"$user.ip_address": [rule]}});
+            let user = scrub_user(json!({"ip_address": "192.0.2.42"}), config);
+            assert!(user.id.value().is_none(), "{rule}");
+            assert!(user.ip_address.value().is_none(), "{rule}");
+        }
     }
 
     #[test]
