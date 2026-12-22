@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::envelope::WithHeader;
 use crate::processing::logs::{Error, Result};
 use crate::processing::utils::store::{
-    extract_conversation_id, extract_meta_attributes, extract_session_id, proto_timestamp,
-    quantities_to_trace_item_outcomes, uuid_to_item_id,
+    base_trace_item, extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes,
+    uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -64,8 +64,7 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         payload_size_bytes,
     };
 
-    let conversation_id = extract_conversation_id(&attrs).unwrap_or_default();
-    let session_id = extract_session_id(&attrs).unwrap_or_default();
+    let base = base_trace_item(&attrs);
 
     let trace_item = TraceItem {
         item_type: TraceItemType::Log.into(),
@@ -80,9 +79,8 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         attributes: attributes(meta, attrs, fields),
         client_sample_rate: 1.0,
         server_sample_rate: 1.0,
-        conversation_id,
-        session_id,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..base
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -250,31 +248,6 @@ mod tests {
         // The IDs also stay available as regular attributes.
         assert!(item.attributes.contains_key("gen_ai.conversation.id"));
         assert!(item.attributes.contains_key("session.id"));
-    }
-
-    #[test]
-    fn test_log_invalid_conversation_and_session_id() {
-        let log = ourlog!({
-            "timestamp": 946684800.0,
-            "level": "info",
-            "trace_id": "5B8EFFF798038103D269B633813FC60C",
-            "body": "Example log record",
-            "attributes": {
-                "gen_ai.conversation.id": {
-                    "value": 123,
-                    "type": "integer"
-                },
-                "session.id": {
-                    "value": "not-a-uuid",
-                    "type": "string"
-                }
-            }
-        });
-
-        let item = convert(log, &test_context()).unwrap().trace_item;
-
-        assert_eq!(item.conversation_id, "");
-        assert_eq!(item.session_id, "");
     }
 
     #[test]

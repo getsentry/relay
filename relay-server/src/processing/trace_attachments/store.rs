@@ -10,8 +10,8 @@ use crate::managed::{Counted, Managed, Quantities, Rejected};
 use crate::processing::Retention;
 use crate::processing::trace_attachments::types::ExpandedAttachment;
 use crate::processing::utils::store::{
-    extract_client_sample_rate, extract_conversation_id, extract_meta_attributes,
-    extract_session_id, proto_timestamp, quantities_to_trace_item_outcomes, uuid_to_item_id,
+    base_trace_item, extract_client_sample_rate, extract_meta_attributes, proto_timestamp,
+    quantities_to_trace_item_outcomes, uuid_to_item_id,
 };
 use crate::services::objectstore::StoreTraceAttachment;
 use crate::services::outcome::{DiscardReason, Outcome};
@@ -99,8 +99,7 @@ fn attachment_to_trace_item(
     let attributes = attributes.into_value().unwrap_or_default();
 
     let client_sample_rate = extract_client_sample_rate(&attributes).unwrap_or(1.0);
-    let conversation_id = extract_conversation_id(&attributes).unwrap_or_default();
-    let session_id = extract_session_id(&attributes).unwrap_or_default();
+    let base = base_trace_item(&attributes);
 
     let trace_item = TraceItem {
         organization_id: ctx.scoping.organization_id.value(),
@@ -112,12 +111,11 @@ fn attachment_to_trace_item(
         attributes: convert_attributes(annotated_meta, attributes, fields),
         client_sample_rate,
         server_sample_rate: ctx.server_sample_rate.unwrap_or(1.0),
-        conversation_id,
-        session_id,
         retention_days: ctx.retention.standard as u32,
         received: Some(proto_timestamp(ctx.received_at)),
         downsampled_retention_days: ctx.retention.downsampled as u32,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..base
     };
     Some(trace_item)
 }

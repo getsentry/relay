@@ -9,7 +9,9 @@ use relay_event_schema::protocol::Attributes;
 use relay_protocol::{Annotated, IntoValue, MetaTree, Value};
 
 use relay_quotas::Scoping;
-use sentry_protos::snuba::v1::{AnyValue, ArrayValue, CategoryCount, Outcomes, any_value};
+use sentry_protos::snuba::v1::{
+    AnyValue, ArrayValue, CategoryCount, Outcomes, TraceItem, any_value,
+};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -223,23 +225,25 @@ fn extract_sample_rate(attributes: &Attributes, key: &str) -> Option<f64> {
         .filter(|v| *v <= 1.0)
 }
 
-/// Extracts the conversation ID from trace attributes.
+/// Creates a base [`TraceItem`] with all fields which are promoted from attributes.
 ///
-/// EAP resolves `gen_ai.conversation.id` to a dedicated column, which is only populated from
-/// [`TraceItem::conversation_id`](sentry_protos::snuba::v1::TraceItem::conversation_id).
-pub fn extract_conversation_id(attributes: &Attributes) -> Option<String> {
-    let id = attributes.get_value(GEN_AI__CONVERSATION__ID)?.as_str()?;
-    Some(id.to_owned())
-}
+/// EAP stores some attributes in dedicated columns, which are only populated from the
+/// corresponding top-level fields of the [`TraceItem`]. Items with attributes should be built on
+/// top of this base instead of [`TraceItem::default`], to populate these columns consistently.
+pub fn base_trace_item(attributes: &Attributes) -> TraceItem {
+    let get_str = |key| attributes.get_value(key).and_then(|value| value.as_str());
 
-/// Extracts the session ID from trace attributes, if it is a valid UUID.
-///
-/// EAP stores session IDs in a dedicated UUID column, which is only populated from
-/// [`TraceItem::session_id`](sentry_protos::snuba::v1::TraceItem::session_id).
-pub fn extract_session_id(attributes: &Attributes) -> Option<String> {
-    let id = attributes.get_value(SESSION__ID)?.as_str()?;
-    Uuid::parse_str(id).ok()?;
-    Some(id.to_owned())
+    TraceItem {
+        conversation_id: get_str(GEN_AI__CONVERSATION__ID)
+            .unwrap_or_default()
+            .to_owned(),
+        // Stored in a UUID column, anything else cannot be represented.
+        session_id: get_str(SESSION__ID)
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .unwrap_or_default()
+            .to_owned(),
+        ..Default::default()
+    }
 }
 
 /// Massages a UUID into the format that EAP expects.
@@ -268,5 +272,38 @@ pub fn quantities_to_trace_item_outcomes(q: Quantities, scoping: Scoping) -> Out
     Outcomes {
         category_count,
         key_id: scoping.key_id.unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_base_trace_item() {
+        let mut attributes = Attributes::new();
+        attributes.insert(GEN_AI__CONVERSATION__ID, "conversation-123".to_owned());
+        attributes.insert(
+            SESSION__ID,
+            "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34".to_owned(),
+        );
+
+        assert_eq!(
+            base_trace_item(&attributes),
+            TraceItem {
+                conversation_id: "conversation-123".to_owned(),
+                session_id: "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34".to_owned(),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn test_base_trace_item_invalid_values() {
+        let mut attributes = Attributes::new();
+        attributes.insert(GEN_AI__CONVERSATION__ID, 123i64);
+        attributes.insert(SESSION__ID, "not-a-uuid".to_owned());
+
+        assert_eq!(base_trace_item(&attributes), TraceItem::default());
     }
 }

@@ -21,9 +21,8 @@ use crate::processing::trace_metrics::utils::{
 use crate::processing::trace_metrics::{Error, Result};
 use crate::processing::trace_metrics::{store, utils};
 use crate::processing::utils::store::{
-    extract_client_sample_rate, extract_conversation_id, extract_meta_attributes,
-    extract_server_sample_rate, extract_session_id, quantities_to_trace_item_outcomes,
-    uuid_to_item_id,
+    base_trace_item, extract_client_sample_rate, extract_meta_attributes,
+    extract_server_sample_rate, quantities_to_trace_item_outcomes, uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -111,8 +110,7 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         .unwrap_or(1.0);
     let server_sample_rate = derived_sample_rates.server.unwrap_or(1.0);
 
-    let conversation_id = extract_conversation_id(&attrs).unwrap_or_default();
-    let session_id = extract_session_id(&attrs).unwrap_or_default();
+    let base = base_trace_item(&attrs);
 
     let trace_item = TraceItem {
         item_type: TraceItemType::Metric.into(),
@@ -127,9 +125,8 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         attributes: attributes(meta, attrs, fields),
         client_sample_rate,
         server_sample_rate,
-        conversation_id,
-        session_id,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
+        ..base
     };
 
     Ok(StoreTraceItem { trace_item })
