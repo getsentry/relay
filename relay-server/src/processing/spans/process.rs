@@ -383,7 +383,9 @@ fn normalize_span_derived(
         }
         eap::normalize_sentry_description(&mut span.attributes, &span.name);
         eap::normalize_sentry_user(&mut span.attributes);
-        eap::normalize_ai_agent_name(&mut span.attributes);
+        if ctx.is_processing() {
+            eap::normalize_ai_agent_name(&mut span.attributes);
+        }
     }
 
     // Set a max_bytes value on the root state if it's defined in the project config.
