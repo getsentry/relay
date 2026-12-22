@@ -39,6 +39,29 @@ pub fn normalize_ai(
     normalize_tool_call_result_size(attributes);
 }
 
+/// Defaults the [`GEN_AI__AGENT__NAME`] of AI items to the [`GEN_AI__FUNCTION_ID`].
+///
+/// Some SDK integrations, like the Vercel AI SDK, only send a function id.
+///
+/// This must run after PII scrubbing. Otherwise, a function id which is scrubbed by the project
+/// would still be stored as the agent name.
+pub fn normalize_ai_agent_name(attributes: &mut Annotated<Attributes>) {
+    let Some(attributes) = attributes.value_mut() else {
+        return;
+    };
+
+    if !is_ai_item(attributes) || attributes.contains_key(GEN_AI__AGENT__NAME) {
+        return;
+    }
+
+    if let Some(function_id) = attributes
+        .get_value(GEN_AI__FUNCTION_ID)
+        .and_then(|v| v.as_str())
+    {
+        attributes.insert(GEN_AI__AGENT__NAME, function_id.to_owned());
+    }
+}
+
 /// Returns whether the item is should have AI normalizations applied.
 fn is_ai_item(attributes: &mut Attributes) -> bool {
     // The product indicator whether we consider an item to be an EAP item.
@@ -321,6 +344,33 @@ mod tests {
                 },
             )]),
         }
+    }
+
+    fn agent_name(mut attributes: Annotated<Attributes>) -> Option<String> {
+        normalize_ai_agent_name(&mut attributes);
+        let name = attributes.value()?.get_value(GEN_AI__AGENT__NAME)?;
+        name.as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn test_agent_name_defaults_to_function_id() {
+        for operation in ["invoke_agent", "generate_content", "execute_tool"] {
+            let name = agent_name(Annotated::new(attributes! {
+                "gen_ai.operation.name" => operation.to_owned(),
+                "gen_ai.function_id" => "billing-agent".to_owned(),
+            }));
+            assert_eq!(name.as_deref(), Some("billing-agent"), "{operation}");
+        }
+    }
+
+    #[test]
+    fn test_agent_name_is_not_overwritten_by_function_id() {
+        let name = agent_name(Annotated::new(attributes! {
+            "gen_ai.operation.name" => "invoke_agent".to_owned(),
+            "gen_ai.agent.name" => "billing-agent".to_owned(),
+            "gen_ai.function_id" => "run-42".to_owned(),
+        }));
+        assert_eq!(name.as_deref(), Some("billing-agent"));
     }
 
     #[test]

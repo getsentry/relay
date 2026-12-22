@@ -1,10 +1,12 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
 from sentry_relay.consts import DataCategory
 
 from .asserts import matches_any, time_within_delta
 from .consts import Outcome
+from .test_spansv2 import envelope_with_spans
 
 
 def test_ai_spans_example_transaction(
@@ -1403,3 +1405,59 @@ def test_ai_spans_example_transaction(
             "quantity": 10,
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "pii_applications, expected_name",
+    [
+        pytest.param({}, "weather-chat", id="default"),
+        pytest.param(
+            {"attributes.'gen_ai.function_id'.value": ["@anything:mask"]},
+            "************",
+            id="scrubbed",
+        ),
+    ],
+)
+def test_ai_streamed_span_agent_name_from_function_id(
+    mini_sentry,
+    relay_with_processing,
+    spans_consumer,
+    pii_applications,
+    expected_name,
+):
+    spans_consumer = spans_consumer()
+    relay = relay_with_processing()
+
+    project_id = 42
+    project_config = mini_sentry.add_full_project_config(project_id)
+    project_config["config"]["piiConfig"]["applications"] = pii_applications
+
+    ts = datetime.now(timezone.utc).timestamp()
+    trace_id = "5b8efff798038103d269b633813fc60c"
+    envelope = envelope_with_spans(
+        {
+            "start_timestamp": ts,
+            "end_timestamp": ts + 0.5,
+            "trace_id": trace_id,
+            "span_id": "eee19b7ec3c1b175",
+            "is_segment": True,
+            "name": "invoke_agent weather-chat",
+            "status": "ok",
+            "attributes": {
+                "sentry.op": {"value": "gen_ai.invoke_agent", "type": "string"},
+                "gen_ai.operation.name": {"value": "invoke_agent", "type": "string"},
+                "gen_ai.function_id": {"value": "weather-chat", "type": "string"},
+            },
+        },
+        trace_info={
+            "trace_id": trace_id,
+            "public_key": project_config["publicKeys"][0]["publicKey"],
+        },
+    )
+    relay.send_envelope(project_id, envelope)
+
+    attributes = spans_consumer.get_span()["attributes"]
+    assert attributes["gen_ai.agent.name"] == {
+        "type": "string",
+        "value": expected_name,
+    }
