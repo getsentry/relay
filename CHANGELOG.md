@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Internal**:
+
+- Update sentry-conventions to [0.39.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.39.0). Adds the `app.start_phase` attribute, and infers span names and descriptions for `middleware` spans. ([#6915](https://github.com/getsentry/relay/pull/6915))
+
 ## 26.12.2
 
 - No documented changes.
