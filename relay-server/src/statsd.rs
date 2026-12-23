@@ -772,6 +772,24 @@ pub enum RelayCounters {
     ///  - `sdk`: The name of the Sentry SDK sending the envelope. This tag is only set for
     ///    Sentry's SDKs and defaults to "proprietary".
     EnvelopeItemBytes,
+    /// Number of request body bytes read before decompression.
+    ///
+    /// Together with `requests.decoded_bytes`, this gives a byte-weighted compression ratio.
+    ///
+    /// This metric is tagged with:
+    ///  - `route`: The matched route pattern.
+    ///  - `content_encoding`: The request's content encoding.
+    ///  - `sdk`: The name of the Sentry SDK sending the request. This tag is only set for
+    ///    Sentry's SDKs and defaults to "other".
+    RequestEncodedBytes,
+    /// Number of request body bytes read after decompression.
+    ///
+    /// This metric is tagged with:
+    ///  - `route`: The matched route pattern.
+    ///  - `content_encoding`: The request's content encoding.
+    ///  - `sdk`: The name of the Sentry SDK sending the request. This tag is only set for
+    ///    Sentry's SDKs and defaults to "other".
+    RequestDecodedBytes,
     /// Number of envelopes rejected because of size limits.
     ///
     /// This metric is tagged with:
@@ -1063,6 +1081,8 @@ impl CounterMetric for RelayCounters {
             RelayCounters::EnvelopeRejected => "event.rejected",
             RelayCounters::EnvelopeItems => "event.items",
             RelayCounters::EnvelopeItemBytes => "event.item_bytes",
+            RelayCounters::RequestEncodedBytes => "requests.encoded_bytes",
+            RelayCounters::RequestDecodedBytes => "requests.decoded_bytes",
             RelayCounters::EnvelopeSizeLimited => "envelope.rejected.size",
             RelayCounters::BufferTryPop => "buffer.try_pop",
             RelayCounters::BufferProjectChangedEvent => "buffer.project_changed_event",
