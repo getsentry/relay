@@ -330,7 +330,10 @@ impl<'a> AttachmentStrategy for MinidumpAttachmentStrategy<'a> {
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_GPUDUMP_SUFFIX) => {
                 return AttachmentType::NvGpuDump;
             }
-            Some(name) if name.ends_with(constants::ATTACHMENT_NV_CUDA_DUMP_SUFFIX) => {
+            Some(name)
+                if name.ends_with(constants::ATTACHMENT_NV_CUDA_DUMP_SUFFIX)
+                    || name.ends_with(constants::ATTACHMENT_NV_CUDA_DUMP_GZ_SUFFIX) =>
+            {
                 return AttachmentType::NvCudaDump;
             }
             Some(name) if name.ends_with(constants::ATTACHMENT_NV_DBG_SUFFIX) => {
