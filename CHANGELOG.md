@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Bug Fixes**:
+
+- Set the conversation ID on logs, trace metrics and trace attachments, so that filtering by `gen_ai.conversation.id` finds them. ([#6909](https://github.com/getsentry/relay/pull/6909))
+
 ## 26.12.2
 
 - No documented changes.

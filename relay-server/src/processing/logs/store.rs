@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::envelope::WithHeader;
 use crate::processing::logs::{Error, Result};
 use crate::processing::utils::store::{
-    extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes, uuid_to_item_id,
+    base_trace_item, extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes,
+    uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -63,6 +64,8 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         payload_size_bytes,
     };
 
+    let base = base_trace_item(&attrs);
+
     let trace_item = TraceItem {
         item_type: TraceItemType::Log.into(),
         organization_id: ctx.scoping.organization_id.value(),
@@ -77,7 +80,7 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         client_sample_rate: 1.0,
         server_sample_rate: 1.0,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
+        ..base
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -217,6 +220,28 @@ mod tests {
                 downsampled: 43,
             },
         }
+    }
+
+    #[test]
+    fn test_log_conversation_id() {
+        let log = ourlog!({
+            "timestamp": 946684800.0,
+            "level": "info",
+            "trace_id": "5B8EFFF798038103D269B633813FC60C",
+            "body": "Example log record",
+            "attributes": {
+                "gen_ai.conversation.id": {
+                    "value": "conversation-123",
+                    "type": "string"
+                }
+            }
+        });
+
+        let item = convert(log, &test_context()).unwrap().trace_item;
+
+        assert_eq!(item.conversation_id, "conversation-123");
+        // The ID also stays available as a regular attribute.
+        assert!(item.attributes.contains_key("gen_ai.conversation.id"));
     }
 
     #[test]

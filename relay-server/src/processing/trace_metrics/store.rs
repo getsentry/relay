@@ -21,8 +21,8 @@ use crate::processing::trace_metrics::utils::{
 use crate::processing::trace_metrics::{Error, Result};
 use crate::processing::trace_metrics::{store, utils};
 use crate::processing::utils::store::{
-    extract_client_sample_rate, extract_meta_attributes, extract_server_sample_rate,
-    quantities_to_trace_item_outcomes, uuid_to_item_id,
+    base_trace_item, extract_client_sample_rate, extract_meta_attributes,
+    extract_server_sample_rate, quantities_to_trace_item_outcomes, uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -110,6 +110,8 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         .unwrap_or(1.0);
     let server_sample_rate = derived_sample_rates.server.unwrap_or(1.0);
 
+    let base = base_trace_item(&attrs);
+
     let trace_item = TraceItem {
         item_type: TraceItemType::Metric.into(),
         organization_id: ctx.scoping.organization_id.value(),
@@ -124,7 +126,7 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         client_sample_rate,
         server_sample_rate,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
+        ..base
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -440,6 +442,27 @@ mod tests {
         assert!(attributes.contains_key("sentry.value"));
         assert!(attributes.contains_key("http.method"));
         assert!(attributes.contains_key("http.status_code"));
+    }
+
+    #[test]
+    fn test_trace_metric_conversation_id() {
+        let metric = trace_metric!({
+            "timestamp": 946684800.0,
+            "trace_id": "5B8EFFF798038103D269B633813FC60C",
+            "name": "gen_ai.client.token.usage",
+            "type": "distribution",
+            "value": 123.45,
+            "attributes": {
+                "gen_ai.conversation.id": {
+                    "value": "conversation-123",
+                    "type": "string"
+                }
+            }
+        });
+
+        let item = convert(metric, &test_context()).unwrap().trace_item;
+
+        assert_eq!(item.conversation_id, "conversation-123");
     }
 
     #[test]
