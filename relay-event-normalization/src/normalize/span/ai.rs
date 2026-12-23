@@ -1,7 +1,9 @@
 //! AI cost calculation.
 
-use crate::eap::AttributesLike;
-use crate::statsd::{Counters, map_origin_to_integration, platform_tag};
+use std::time::Duration;
+
+use crate::eap::{AttributesLike, SpanFields, is_ai_item, normalize_ai};
+use crate::statsd::Counters;
 use crate::{ModelCostV2, ModelMetadata};
 use relay_conventions::attributes::*;
 use relay_event_schema::protocol::{
@@ -31,11 +33,14 @@ pub struct UsedTokens {
 }
 
 impl UsedTokens {
-    /// Extracts [`UsedTokens`] from [`SpanData`] attributes.
-    pub fn from_span_data(data: &SpanData) -> Self {
+    /// Extracts [`UsedTokens`] from span attributes.
+    pub fn from_attributes(attributes: &impl AttributesLike) -> Self {
         macro_rules! get_value {
             ($e:expr) => {
-                data.get_value($e).and_then(|v| v.as_f64()).unwrap_or(0.0)
+                attributes
+                    .get_value($e)
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
             };
         }
 
@@ -222,67 +227,6 @@ pub fn has_valid_total_cost(attributes: &impl AttributesLike) -> bool {
         .is_some()
 }
 
-/// Calculates the cost of an AI model based on the model cost and the tokens used.
-/// Calculated cost is in US dollars.
-fn extract_ai_model_cost_data(
-    model_cost: Option<&ModelCostV2>,
-    data: &mut SpanData,
-    origin: Option<&str>,
-    platform: Option<&str>,
-) {
-    // Preserve existing total cost instead of recalculating and overwriting it.
-    if has_valid_total_cost(data) {
-        return;
-    }
-
-    let integration = map_origin_to_integration(origin);
-    let platform = platform_tag(platform);
-
-    let Some(model_cost) = model_cost else {
-        relay_statsd::metric!(
-            counter(Counters::GenAiCostCalculationResult) += 1,
-            result = "calculation_no_model_cost_available",
-            integration = integration,
-            platform = platform,
-        );
-        return;
-    };
-
-    let used_tokens = UsedTokens::from_span_data(&*data);
-    let Some(costs) = calculate_costs(model_cost, used_tokens, integration, platform) else {
-        return;
-    };
-
-    data.other
-        .entry(GEN_AI__COST__TOTAL_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.total()).into());
-
-    // Set individual cost components
-    data.other
-        .entry(GEN_AI__COST__INPUT_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.input).into());
-    data.other
-        .entry(GEN_AI__COST__CACHE_READ__INPUT_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.cache_read_input).into());
-    data.other
-        .entry(GEN_AI__COST__CACHE_CREATION__INPUT_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.cache_creation_input).into());
-
-    data.other
-        .entry(GEN_AI__COST__OUTPUT_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.output).into());
-
-    data.other
-        .entry(GEN_AI__COST__REASONING__OUTPUT_TOKENS.to_owned())
-        .or_default()
-        .set_value(Value::F64(costs.reasoning_output).into());
-}
-
 /// Maps AI-related measurements (legacy) to span data.
 fn map_ai_measurements_to_data(data: &mut SpanData, measurements: Option<&Measurements>) {
     let set_field_from_measurement = |target_field: &mut Annotated<Value>,
@@ -315,100 +259,6 @@ fn map_ai_measurements_to_data(data: &mut SpanData, measurements: Option<&Measur
     );
 }
 
-fn set_total_tokens(data: &mut SpanData) {
-    // It might be that 'total_tokens' is not set in which case we need to calculate it
-    if data.get_value(GEN_AI__USAGE__TOTAL_TOKENS).is_none() {
-        let input_tokens = data
-            .get_value(GEN_AI__USAGE__INPUT_TOKENS)
-            .and_then(Value::as_f64);
-        let output_tokens = data
-            .get_value(GEN_AI__USAGE__OUTPUT_TOKENS)
-            .and_then(Value::as_f64);
-
-        if input_tokens.is_none() && output_tokens.is_none() {
-            // don't set total_tokens if there are no input nor output tokens
-            return;
-        }
-
-        data.other
-            .entry(GEN_AI__USAGE__TOTAL_TOKENS.to_owned())
-            .or_default()
-            .set_value(
-                Value::F64(input_tokens.unwrap_or(0.0) + output_tokens.unwrap_or(0.0)).into(),
-            );
-    }
-}
-
-/// Sets the context window size and utilization for the model.
-fn extract_context_utilization(data: &mut SpanData, model_metadata: &ModelMetadata) {
-    let model_id = data.get_str(GEN_AI__RESPONSE__MODEL);
-
-    let context_size = model_id.and_then(|id| model_metadata.context_size(id));
-
-    let Some(context_size) = context_size else {
-        return;
-    };
-
-    data.other
-        .entry(GEN_AI__CONTEXT__WINDOW_SIZE.to_owned())
-        .or_default()
-        .set_value(Value::U64(context_size).into());
-
-    let total_tokens = data
-        .get_value(GEN_AI__USAGE__TOTAL_TOKENS)
-        .and_then(Value::as_f64);
-
-    if let Some(total_tokens) = total_tokens {
-        data.other
-            .entry(GEN_AI__CONTEXT__UTILIZATION.to_owned())
-            .or_default()
-            .set_value(Value::F64(total_tokens / context_size as f64).into());
-    }
-}
-
-/// Extract the additional data into the span
-fn extract_ai_data(
-    data: &mut SpanData,
-    duration: f64,
-    model_metadata: &ModelMetadata,
-    origin: Option<&str>,
-    platform: Option<&str>,
-) {
-    // Extracts the response tokens per second
-    if data
-        .get_value(GEN_AI__RESPONSE__TOKENS_PER_SECOND)
-        .is_none()
-        && duration > 0.0
-        && let Some(output_tokens) = data
-            .get_value(GEN_AI__USAGE__OUTPUT_TOKENS)
-            .and_then(Value::as_f64)
-    {
-        data.other
-            .entry(GEN_AI__RESPONSE__TOKENS_PER_SECOND.to_owned())
-            .or_default()
-            .set_value(Value::F64(output_tokens / (duration / 1000.0)).into());
-    }
-
-    extract_context_utilization(data, model_metadata);
-
-    // Extracts the total cost of the AI model used
-    if let Some(model_id) = data.get_str(GEN_AI__RESPONSE__MODEL) {
-        extract_ai_model_cost_data(
-            model_metadata.cost_per_token(model_id),
-            data,
-            origin,
-            platform,
-        )
-    } else {
-        relay_statsd::metric!(
-            counter(Counters::GenAiCostCalculationResult) += 1,
-            result = "calculation_no_model_id_available",
-            integration = map_origin_to_integration(origin),
-            platform = platform_tag(platform),
-        );
-    }
-}
-
 /// Enrich the AI span data
 fn enrich_ai_span_data(
     span_data: &mut Annotated<SpanData>,
@@ -419,72 +269,21 @@ fn enrich_ai_span_data(
     origin: Option<&str>,
     platform: Option<&str>,
 ) {
-    if !is_ai_span(span_data, span_op.value()) {
+    let fields = SpanFields {
+        op: span_op.as_str(),
+        origin,
+        platform,
+    };
+
+    if !is_ai_item(span_data.value().unwrap_or(&SpanData::default()), fields.op) {
         return;
     }
 
     let data = span_data.get_or_insert_with(SpanData::default);
-
     map_ai_measurements_to_data(data, measurements.value());
 
-    set_total_tokens(data);
-
-    // Default response model to request model if not set.
-    if data.get_value(GEN_AI__RESPONSE__MODEL).is_none()
-        && let Some(request_model) = data.get_value(GEN_AI__REQUEST__MODEL).cloned()
-    {
-        data.other
-            .entry(GEN_AI__RESPONSE__MODEL.to_owned())
-            .or_default()
-            .set_value(Some(request_model));
-    }
-
-    // Default agent name to function_id if not set.
-    if data.get_value(GEN_AI__AGENT__NAME).is_none()
-        && let Some(function_id) = data.get_value(GEN_AI__FUNCTION_ID).cloned()
-    {
-        data.other
-            .entry(GEN_AI__AGENT__NAME.to_owned())
-            .or_default()
-            .set_value(Some(function_id));
-    }
-
-    if let Some(model_metadata) = model_metadata {
-        extract_ai_data(data, duration, model_metadata, origin, platform);
-    } else {
-        relay_statsd::metric!(
-            counter(Counters::GenAiCostCalculationResult) += 1,
-            result = "calculation_no_model_cost_available",
-            integration = map_origin_to_integration(origin),
-            platform = platform_tag(platform),
-        );
-    }
-
-    let ai_op_type = data
-        .get_str(GEN_AI__OPERATION__NAME)
-        .or(span_op.value().map(String::as_str))
-        .and_then(infer_ai_operation_type)
-        .unwrap_or_else(|| default_ai_operation_type(data));
-
-    data.other
-        .entry(GEN_AI__OPERATION__TYPE.to_owned())
-        .or_default()
-        .set_value(Some(Value::String(ai_op_type.to_owned())));
-
-    // Preserve sizes measured by the SDK before truncating its output.
-    if ai_op_type == "tool"
-        && !matches!(
-            data.get_value(GEN_AI__TOOL__CALL__RESULT__SIZE),
-            Some(Value::U64(_)) | Some(Value::I64(0..))
-        )
-        && let Some(result) = data.get_str(GEN_AI__TOOL__CALL__RESULT)
-    {
-        let size = result.len() as u64;
-        data.other
-            .entry(GEN_AI__TOOL__CALL__RESULT__SIZE.to_owned())
-            .or_default()
-            .set_value(Some(Value::U64(size)));
-    }
+    let duration = Duration::try_from_secs_f64(duration / 1000.0).ok();
+    normalize_ai(span_data, fields, duration, model_metadata);
 }
 
 /// Enrich the AI span data
@@ -550,21 +349,6 @@ pub fn enrich_ai_event_data(event: &mut Event, model_metadata: Option<&ModelMeta
     }
 }
 
-/// Returns true if the span is an AI span.
-/// AI spans are spans with either a gen_ai.operation.name attribute or op starting with "ai."
-/// (legacy) or "gen_ai." (new).
-fn is_ai_span(span_data: &Annotated<SpanData>, span_op: Option<&OperationType>) -> bool {
-    let has_ai_op = span_data
-        .value()
-        .and_then(|data| data.get_value(GEN_AI__OPERATION__NAME))
-        .is_some();
-
-    let is_ai_span_op =
-        span_op.is_some_and(|op| op.starts_with("ai.") || op.starts_with("gen_ai."));
-
-    has_ai_op || is_ai_span_op
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -623,7 +407,7 @@ mod tests {
                 attributes.insert(GEN_AI__TOOL__CALL__RESULT__SIZE, i64::from(size));
             }
             let mut attributes = Annotated::new(attributes);
-            crate::eap::normalize_ai(&mut attributes, None, None);
+            normalize_ai(&mut attributes, SpanFields::default(), None, None);
             assert_eq!(
                 attributes
                     .value()
@@ -657,7 +441,7 @@ mod tests {
                 input_cached_per_token: 1.0,
                 input_cache_write_per_token: 1.0,
             },
-            UsedTokens::from_span_data(&SpanData::default()),
+            UsedTokens::from_attributes(&SpanData::default()),
             "test",
             "test",
         );
@@ -841,7 +625,7 @@ mod tests {
             ),
         ]);
 
-        let tokens = UsedTokens::from_span_data(&span_data);
+        let tokens = UsedTokens::from_attributes(&span_data);
 
         // Verify cache_write_tokens defaults to 0.0
         assert_eq!(tokens.input_cache_write_tokens, 0.0);
@@ -1050,40 +834,6 @@ mod tests {
         "#);
     }
 
-    /// Test that an AI span is detected from a gen_ai.operation.name attribute.
-    #[test]
-    fn test_is_ai_span_from_gen_ai_operation_name() {
-        let mut span_data = Annotated::default();
-        span_data
-            .get_or_insert_with(SpanData::default)
-            .other
-            .insert(
-                GEN_AI__OPERATION__NAME.to_owned(),
-                Annotated::new(Value::String("chat".into())),
-            );
-        assert!(is_ai_span(&span_data, None));
-    }
-
-    /// Test that an AI span is detected from a span.op starting with "ai.".
-    #[test]
-    fn test_is_ai_span_from_span_op_ai() {
-        let span_op: OperationType = "ai.chat".into();
-        assert!(is_ai_span(&Annotated::default(), Some(&span_op)));
-    }
-
-    /// Test that an AI span is detected from a span.op starting with "gen_ai.".
-    #[test]
-    fn test_is_ai_span_from_span_op_gen_ai() {
-        let span_op: OperationType = "gen_ai.chat".into();
-        assert!(is_ai_span(&Annotated::default(), Some(&span_op)));
-    }
-
-    /// Test that a non-AI span is detected.
-    #[test]
-    fn test_is_ai_span_negative() {
-        assert!(!is_ai_span(&Annotated::default(), None));
-    }
-
     /// Test enrich_ai_event_data with invoke_agent in trace context and a chat child span.
     #[test]
     fn test_enrich_ai_event_data_invoke_agent_trace_with_chat_span() {
@@ -1136,6 +886,7 @@ mod tests {
               "data": {
                 "gen_ai.operation.name": "gen_ai.invoke_agent",
                 "gen_ai.operation.type": "agent",
+                "gen_ai.response.tokens_per_second": 66.66666666666667,
                 "gen_ai.usage.input_tokens": 500,
                 "gen_ai.usage.output_tokens": 200,
                 "gen_ai.usage.total_tokens": 700.0
@@ -1152,6 +903,7 @@ mod tests {
               "data": {
                 "gen_ai.operation.name": "chat",
                 "gen_ai.operation.type": "other",
+                "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100,
                 "gen_ai.usage.output_tokens": 50,
                 "gen_ai.usage.total_tokens": 150.0
@@ -1232,6 +984,7 @@ mod tests {
               "data": {
                 "gen_ai.operation.name": "invoke_agent",
                 "gen_ai.operation.type": "agent",
+                "gen_ai.response.tokens_per_second": 100.0,
                 "gen_ai.usage.input_tokens": 500,
                 "gen_ai.usage.output_tokens": 200,
                 "gen_ai.usage.total_tokens": 700.0
@@ -1246,6 +999,7 @@ mod tests {
               "data": {
                 "gen_ai.operation.name": "chat",
                 "gen_ai.operation.type": "other",
+                "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100,
                 "gen_ai.usage.output_tokens": 50,
                 "gen_ai.usage.total_tokens": 150.0
@@ -1323,6 +1077,7 @@ mod tests {
               "parent_span_id": "1234567890123456",
               "data": {
                 "gen_ai.operation.type": "agent",
+                "gen_ai.response.tokens_per_second": 100.0,
                 "gen_ai.usage.input_tokens": 500.0,
                 "gen_ai.usage.output_tokens": 200.0,
                 "gen_ai.usage.total_tokens": 700.0
@@ -1344,6 +1099,7 @@ mod tests {
               "parent_span_id": "1234567890123457",
               "data": {
                 "gen_ai.operation.type": "other",
+                "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100.0,
                 "gen_ai.usage.output_tokens": 50.0,
                 "gen_ai.usage.total_tokens": 150.0

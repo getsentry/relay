@@ -35,6 +35,11 @@ pub trait AttributesLike {
         self.as_object_mut().insert(key, value);
     }
 
+    /// Inserts an attribute without metadata into the collection.
+    fn insert_value(&mut self, key: &str, value: impl Into<Self::Value>) {
+        self.insert(key.to_owned(), Annotated::new(value.into()));
+    }
+
     /// Removes a `key` from the attribute collection returning its value.
     fn remove(&mut self, key: &str) -> Option<Annotated<Self::Value>> {
         self.as_object_mut().remove(key)

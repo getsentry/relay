@@ -33,7 +33,8 @@ pub mod trace_metric;
 mod trimming;
 mod user_agent;
 
-pub use self::ai::normalize_ai;
+pub(crate) use self::ai::is_ai_item;
+pub use self::ai::{SpanFields, normalize_ai};
 pub use self::attribute_like::AttributesLike;
 pub use self::mobile::{normalize_mobile_attributes, normalize_mobile_measurements};
 pub use self::trimming::TrimmingProcessor;
