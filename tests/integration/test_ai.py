@@ -1435,7 +1435,11 @@ def test_ai_agent_name_defaults_to_scrubbed_function_id(
                     "trace_id": trace_id,
                     "span_id": "657cf984a6a4e59b",
                     "op": "gen_ai.invoke_agent",
-                    "data": {"gen_ai.function_id": "my-agent"},
+                    "data": {
+                        "gen_ai.operation.name": "invoke_agent",
+                        "gen_ai.function_id": "my-agent",
+                        "ai.pipeline.name": "generateText",
+                    },
                 }
             },
         },
@@ -1463,7 +1467,13 @@ def test_ai_agent_name_defaults_to_scrubbed_function_id(
     )
 
     names = {
-        span["span_id"]: span["attributes"]["gen_ai.agent.name"]["value"]
+        span["span_id"]: (
+            span["name"],
+            span["attributes"]["gen_ai.agent.name"]["value"],
+        )
         for span in spans_consumer.get_spans(n=2)
     }
-    assert names == {"657cf984a6a4e59b": "********", "13e7c1ffd66981f0": "********"}
+    assert names == {
+        "657cf984a6a4e59b": ("invoke_agent ********", "********"),
+        "13e7c1ffd66981f0": ("invoke_agent", "********"),
+    }
