@@ -112,6 +112,15 @@ pub struct BudgetVec<T> {
     inner: Vec<T>,
 }
 
+impl BudgetVec<DebugImage> {
+    /// Keeps the larger of the current image size and `size`.
+    pub fn extend_image_size(&mut self, index: usize, size: u64) {
+        if let Some(image) = self.inner.get_mut(index) {
+            image.image_size = image.image_size.max(size);
+        }
+    }
+}
+
 impl<T> BudgetVec<T> {
     /// Returns the inner [`Vec`].
     pub fn into_inner(self) -> Vec<T> {
