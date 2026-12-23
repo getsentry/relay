@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_attachment_conversation_and_session_id() {
+    fn test_attachment_conversation_id() {
         let meta = TraceAttachmentMeta::from_value(
             serde_json::json!({
                 "trace_id": "5b8efff798038103d269b633813fc60c",
@@ -217,10 +217,6 @@ mod tests {
                 "attributes": {
                     "gen_ai.conversation.id": {
                         "value": "conversation-123",
-                        "type": "string"
-                    },
-                    "session.id": {
-                        "value": "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34",
                         "type": "string"
                     }
                 }
@@ -246,6 +242,5 @@ mod tests {
         let item = attachment_to_trace_item(meta, Quantities::new(), ctx).unwrap();
 
         assert_eq!(item.conversation_id, "conversation-123");
-        assert_eq!(item.session_id, "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34");
     }
 }

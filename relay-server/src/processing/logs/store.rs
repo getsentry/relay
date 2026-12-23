@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn test_log_conversation_and_session_id() {
+    fn test_log_conversation_id() {
         let log = ourlog!({
             "timestamp": 946684800.0,
             "level": "info",
@@ -233,10 +233,6 @@ mod tests {
                 "gen_ai.conversation.id": {
                     "value": "conversation-123",
                     "type": "string"
-                },
-                "session.id": {
-                    "value": "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34",
-                    "type": "string"
                 }
             }
         });
@@ -244,10 +240,8 @@ mod tests {
         let item = convert(log, &test_context()).unwrap().trace_item;
 
         assert_eq!(item.conversation_id, "conversation-123");
-        assert_eq!(item.session_id, "3f8a1c52-9d7e-4b60-8c1f-2e5d7a9b0c34");
-        // The IDs also stay available as regular attributes.
+        // The ID also stays available as a regular attribute.
         assert!(item.attributes.contains_key("gen_ai.conversation.id"));
-        assert!(item.attributes.contains_key("session.id"));
     }
 
     #[test]
