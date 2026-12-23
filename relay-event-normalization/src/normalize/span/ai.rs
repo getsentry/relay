@@ -439,16 +439,6 @@ fn enrich_ai_span_data(
             .set_value(Some(request_model));
     }
 
-    // Default agent name to function_id if not set.
-    if data.get_value(GEN_AI__AGENT__NAME).is_none()
-        && let Some(function_id) = data.get_value(GEN_AI__FUNCTION_ID).cloned()
-    {
-        data.other
-            .entry(GEN_AI__AGENT__NAME.to_owned())
-            .or_default()
-            .set_value(Some(function_id));
-    }
-
     if let Some(model_metadata) = model_metadata {
         extract_ai_data(data, duration, model_metadata, origin, platform);
     } else {
@@ -1009,43 +999,6 @@ mod tests {
           "gen_ai.operation.type": "ai_client",
           "gen_ai.request.model": "gpt-4",
           "gen_ai.response.model": "gpt-4-abcd"
-        }
-        "#);
-    }
-
-    /// Test that gen_ai.agent.name is defaulted from gen_ai.function_id.
-    #[test]
-    fn test_default_agent_name_from_function_id() {
-        let mut span = ai_span_with_data(json!({
-            "gen_ai.function_id": "my-agent",
-        }));
-
-        enrich_ai_span(&mut span, None);
-
-        assert_annotated_snapshot!(&span.data, @r#"
-        {
-          "gen_ai.agent.name": "my-agent",
-          "gen_ai.function_id": "my-agent",
-          "gen_ai.operation.type": "other"
-        }
-        "#);
-    }
-
-    /// Test that gen_ai.agent.name is not overridden when already set.
-    #[test]
-    fn test_default_agent_name_not_overridden() {
-        let mut span = ai_span_with_data(json!({
-            "gen_ai.function_id": "my-function",
-            "gen_ai.agent.name": "my-agent",
-        }));
-
-        enrich_ai_span(&mut span, None);
-
-        assert_annotated_snapshot!(&span.data, @r#"
-        {
-          "gen_ai.agent.name": "my-agent",
-          "gen_ai.function_id": "my-function",
-          "gen_ai.operation.type": "other"
         }
         "#);
     }

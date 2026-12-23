@@ -33,7 +33,7 @@ pub mod trace_metric;
 mod trimming;
 mod user_agent;
 
-pub use self::ai::normalize_ai;
+pub use self::ai::{normalize_ai, normalize_ai_agent_name};
 pub use self::attribute_like::AttributesLike;
 pub use self::mobile::{normalize_mobile_attributes, normalize_mobile_measurements};
 pub use self::trimming::TrimmingProcessor;

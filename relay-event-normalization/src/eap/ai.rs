@@ -39,6 +39,23 @@ pub fn normalize_ai(
     normalize_tool_call_result_size(attributes);
 }
 
+/// Defaults the [`GEN_AI__AGENT__NAME`] attribute to the [`GEN_AI__FUNCTION_ID`] if it is missing.
+///
+/// This must run after PII scrubbing, otherwise a scrubbed function id leaks into the agent name.
+pub fn normalize_ai_agent_name(attributes: &mut Annotated<Attributes>) {
+    let Some(attributes) = attributes.value_mut() else {
+        return;
+    };
+
+    if !is_ai_item(attributes) || attributes.contains_key(GEN_AI__AGENT__NAME) {
+        return;
+    }
+
+    if let Some(function_id) = extract_string_value(attributes, GEN_AI__FUNCTION_ID) {
+        attributes.insert(GEN_AI__AGENT__NAME, function_id.to_owned());
+    }
+}
+
 /// Returns whether the item is should have AI normalizations applied.
 fn is_ai_item(attributes: &mut Attributes) -> bool {
     // The product indicator whether we consider an item to be an EAP item.
@@ -321,6 +338,20 @@ mod tests {
                 },
             )]),
         }
+    }
+
+    #[test]
+    fn test_normalize_ai_agent_name_does_not_overwrite() {
+        let mut attributes = Annotated::new(attributes! {
+            "gen_ai.operation.name" => "invoke_agent".to_owned(),
+            "gen_ai.agent.name" => "my-agent".to_owned(),
+            "gen_ai.function_id" => "my-function".to_owned(),
+        });
+
+        normalize_ai_agent_name(&mut attributes);
+
+        let name = attributes.value().unwrap().get_value(GEN_AI__AGENT__NAME);
+        assert_eq!(name.and_then(|v| v.as_str()), Some("my-agent"));
     }
 
     #[test]

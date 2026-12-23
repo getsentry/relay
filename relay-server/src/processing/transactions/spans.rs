@@ -120,6 +120,7 @@ fn make_span_item(
         // If so, apply them to the converted span so all attributes follow the same rules.
         let mut span = relay_spans::span_v1_to_span_v2(span, true);
 
+        relay_event_normalization::eap::normalize_ai_agent_name(&mut span.attributes);
         relay_event_normalization::eap::normalize_pipeline_attributes(
             &mut span.attributes,
             Some(&Ingress::Legacy),
