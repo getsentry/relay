@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**Bug Fixes**:
+
+- Use `gen_ai.function_id` as a fallback for `gen_ai.agent.name` and keep the total tokens sent by the SDK on streamed spans. ([#6914](https://github.com/getsentry/relay/pull/6914))
+
+**Internal**:
+
+- Use the same AI normalizations for transactions and streamed spans. ([#6914](https://github.com/getsentry/relay/pull/6914))
+
 ## 26.12.2
 
 - No documented changes.

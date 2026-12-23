@@ -31,8 +31,13 @@ pub trait AttributesLike {
     }
 
     /// Inserts an attribute with the given value into the collection.
-    fn insert(&mut self, key: String, value: Annotated<Self::Value>) {
-        self.as_object_mut().insert(key, value);
+    fn insert<V: Into<Self::Value>>(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<Annotated<V>>,
+    ) {
+        self.as_object_mut()
+            .insert(key.into(), value.into().map_value(Into::into));
     }
 
     /// Removes a `key` from the attribute collection returning its value.
