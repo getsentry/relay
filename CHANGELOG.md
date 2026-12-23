@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Features**:
+
+- Classify gzipped CUDA GPU core dumps (`.nvcudmp.gz`) as `event.nv_cudmp` and split them off minidump and Unreal uploads, like `.nvcudmp`. ([#6913](https://github.com/getsentry/relay/pull/6913))
+
 ## 26.12.2
 
 - No documented changes.
