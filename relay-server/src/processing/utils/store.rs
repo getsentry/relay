@@ -304,6 +304,36 @@ mod tests {
         attributes.insert(GEN_AI__CONVERSATION__ID, 123i64);
         attributes.insert(SESSION__ID, "not-a-uuid".to_owned());
 
-        assert_eq!(base_trace_item(&attributes), TraceItem::default());
+        assert_eq!(
+            base_trace_item(&attributes),
+            TraceItem {
+                organization_id: 0,
+                project_id: 0,
+                trace_id: String::new(),
+                item_id: Vec::new(),
+                item_type: 0,
+                timestamp: None,
+                attributes: HashMap::new(),
+                client_sample_rate: 0.0,
+                server_sample_rate: 0.0,
+                conversation_id: String::new(),
+                session_id: String::new(),
+                retention_days: 0,
+                received: None,
+                downsampled_retention_days: 0,
+                outcomes: None,
+            }
+        );
+    }
+
+    #[test]
+    fn test_base_trace_item_missing_attributes() {
+        let mut attributes = Attributes::new();
+        attributes.insert("foo", "bar".to_owned());
+
+        let item = base_trace_item(&attributes);
+
+        assert_eq!(item.conversation_id, "");
+        assert_eq!(item.session_id, "");
     }
 }
