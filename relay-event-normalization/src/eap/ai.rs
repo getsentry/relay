@@ -8,20 +8,7 @@ use crate::eap::AttributesLike;
 use crate::span::ai;
 use crate::statsd::{Counters, map_origin_to_integration, platform_tag};
 
-/// Span fields which transaction spans store outside of their attributes.
-///
-/// If a field is missing, the corresponding attribute is used instead.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SpanFields<'a> {
-    /// The span operation, defaults to [`SENTRY__OP`].
-    pub op: Option<&'a str>,
-    /// The span origin, defaults to [`SENTRY__ORIGIN`].
-    pub origin: Option<&'a str>,
-    /// The span platform, defaults to [`SENTRY__PLATFORM`].
-    pub platform: Option<&'a str>,
-}
-
-/// Normalizes AI attributes of streamed and transaction spans.
+/// Normalizes AI attributes.
 ///
 /// This aggressively overwrites existing AI attributes, except for existing model costs and total
 /// tokens, in order to guarantee a consistent data set for the AI product module.
@@ -30,7 +17,6 @@ pub struct SpanFields<'a> {
 /// normalization run multiple times.
 pub fn normalize_ai(
     attributes: &mut Annotated<impl AttributesLike>,
-    fields: SpanFields<'_>,
     duration: Option<Duration>,
     model_metadata: Option<&ModelMetadata>,
 ) {
@@ -40,22 +26,22 @@ pub fn normalize_ai(
 
     // Specifically only apply normalizations if the item is recognized as an AI item by the
     // product.
-    if !is_ai_item(attributes, fields.op) {
+    if !is_ai_item(attributes) {
         return;
     }
 
     normalize_model(attributes);
     normalize_agent_name(attributes);
-    normalize_ai_type(attributes, fields.op);
+    normalize_ai_type(attributes);
     normalize_total_tokens(attributes);
     normalize_tokens_per_second(attributes, duration);
     normalize_context_utilization(attributes, model_metadata);
-    normalize_ai_costs(attributes, fields, model_metadata);
+    normalize_ai_costs(attributes, model_metadata);
     normalize_tool_call_result_size(attributes);
 }
 
 /// Returns whether the item is should have AI normalizations applied.
-pub(crate) fn is_ai_item(attributes: &impl AttributesLike, op: Option<&str>) -> bool {
+fn is_ai_item(attributes: &mut impl AttributesLike) -> bool {
     // The product indicator whether we consider an item to be an EAP item.
     if attributes.get_value(GEN_AI__OPERATION__TYPE).is_some() {
         return true;
@@ -67,29 +53,45 @@ pub(crate) fn is_ai_item(attributes: &impl AttributesLike, op: Option<&str>) -> 
     }
 
     // Older SDKs may only send a (span) op which we also use to infer the operation type.
-    let op = op.or_else(|| extract_string_value(attributes, SENTRY__OP));
+    let op = attributes.get_value(SENTRY__OP).and_then(|op| op.as_str());
     op.is_some_and(|op| op.starts_with("gen_ai.") || op.starts_with("ai."))
 }
 
 /// Normalizes the [`GEN_AI__RESPONSE__MODEL`] attribute by defaulting to the [`GEN_AI__REQUEST__MODEL`] if it is missing.
 fn normalize_model(attributes: &mut impl AttributesLike) {
-    default_to_attribute(attributes, GEN_AI__RESPONSE__MODEL, GEN_AI__REQUEST__MODEL);
+    if attributes.get_value(GEN_AI__RESPONSE__MODEL).is_some() {
+        return;
+    }
+    let Some(model) = attributes
+        .get_value(GEN_AI__REQUEST__MODEL)
+        .and_then(|v| v.as_str())
+    else {
+        return;
+    };
+    attributes.insert(GEN_AI__RESPONSE__MODEL, model.to_owned());
 }
 
 /// Normalizes the [`GEN_AI__AGENT__NAME`] attribute by defaulting to the [`GEN_AI__FUNCTION_ID`] if it is missing.
 fn normalize_agent_name(attributes: &mut impl AttributesLike) {
-    default_to_attribute(attributes, GEN_AI__AGENT__NAME, GEN_AI__FUNCTION_ID);
+    if attributes.get_value(GEN_AI__AGENT__NAME).is_some() {
+        return;
+    }
+    let Some(function_id) = extract_string_value(attributes, GEN_AI__FUNCTION_ID) else {
+        return;
+    };
+    attributes.insert(GEN_AI__AGENT__NAME, function_id.to_owned());
 }
 
 /// Normalizes the [`GEN_AI__OPERATION__TYPE`] and infers it from the AI operation if it is missing.
-fn normalize_ai_type(attributes: &mut impl AttributesLike, op: Option<&str>) {
-    let op_name = extract_string_value(attributes, GEN_AI__OPERATION__NAME)
-        .or(op)
-        .or_else(|| extract_string_value(attributes, SENTRY__OP))
-        .and_then(ai::infer_ai_operation_type)
+fn normalize_ai_type(attributes: &mut impl AttributesLike) {
+    let op_name = attributes
+        .get_value(GEN_AI__OPERATION__NAME)
+        .or_else(|| attributes.get_value(SENTRY__OP))
+        .and_then(|op| op.as_str())
+        .and_then(|op| ai::infer_ai_operation_type(op))
         .unwrap_or_else(|| ai::default_ai_operation_type(attributes));
 
-    attributes.insert_value(GEN_AI__OPERATION__TYPE, op_name.to_owned());
+    attributes.insert(GEN_AI__OPERATION__TYPE, op_name.to_owned());
 }
 
 /// Calculates the [`GEN_AI__USAGE__TOTAL_TOKENS`] attribute if it is missing.
@@ -116,7 +118,7 @@ fn normalize_total_tokens(attributes: &mut impl AttributesLike) {
     }
 
     let total_tokens = input_tokens.unwrap_or(0.0) + output_tokens.unwrap_or(0.0);
-    attributes.insert_value(GEN_AI__USAGE__TOTAL_TOKENS, total_tokens);
+    attributes.insert(GEN_AI__USAGE__TOTAL_TOKENS, total_tokens);
 }
 
 /// Calculates the [`GEN_AI__RESPONSE__TOKENS_PER_SECOND`] attribute.
@@ -132,7 +134,7 @@ fn normalize_tokens_per_second(attributes: &mut impl AttributesLike, duration: O
 
     if let Some(output_tokens) = output_tokens {
         let tps = output_tokens / duration.as_secs_f64();
-        attributes.insert_value(GEN_AI__RESPONSE__TOKENS_PER_SECOND, tps);
+        attributes.insert(GEN_AI__RESPONSE__TOKENS_PER_SECOND, tps);
     }
 }
 
@@ -151,14 +153,14 @@ fn normalize_context_utilization(
         return;
     };
 
-    attributes.insert_value(GEN_AI__CONTEXT__WINDOW_SIZE, context_size as i64);
+    attributes.insert(GEN_AI__CONTEXT__WINDOW_SIZE, context_size as i64);
 
     let total_tokens = attributes
         .get_value(GEN_AI__USAGE__TOTAL_TOKENS)
         .and_then(|v| v.as_f64());
 
     if let Some(total_tokens) = total_tokens {
-        attributes.insert_value(
+        attributes.insert(
             GEN_AI__CONTEXT__UTILIZATION,
             total_tokens / context_size as f64,
         );
@@ -168,7 +170,6 @@ fn normalize_context_utilization(
 /// Calculates model costs and serializes them into attributes.
 fn normalize_ai_costs(
     attributes: &mut impl AttributesLike,
-    fields: SpanFields<'_>,
     model_metadata: Option<&ModelMetadata>,
 ) {
     // Preserve a valid attached total cost because Relay cannot calculate costs for self-hosted or
@@ -177,12 +178,8 @@ fn normalize_ai_costs(
         return;
     }
 
-    let origin = fields
-        .origin
-        .or_else(|| extract_string_value(attributes, SENTRY__ORIGIN));
-    let platform = fields
-        .platform
-        .or_else(|| extract_string_value(attributes, SENTRY__PLATFORM));
+    let origin = extract_string_value(attributes, SENTRY__ORIGIN);
+    let platform = extract_string_value(attributes, SENTRY__PLATFORM);
 
     let integration = map_origin_to_integration(origin);
     let platform_tag = platform_tag(platform);
@@ -216,23 +213,23 @@ fn normalize_ai_costs(
     };
 
     // Overwrite all values, the attributes should reflect the values we used to calculate the total.
-    attributes.insert_value(GEN_AI__COST__INPUT_TOKENS, costs.input);
-    attributes.insert_value(
+    attributes.insert(GEN_AI__COST__INPUT_TOKENS, costs.input);
+    attributes.insert(
         GEN_AI__COST__CACHE_READ__INPUT_TOKENS,
         costs.cache_read_input,
     );
-    attributes.insert_value(
+    attributes.insert(
         GEN_AI__COST__CACHE_CREATION__INPUT_TOKENS,
         costs.cache_creation_input,
     );
 
-    attributes.insert_value(GEN_AI__COST__OUTPUT_TOKENS, costs.output);
-    attributes.insert_value(
+    attributes.insert(GEN_AI__COST__OUTPUT_TOKENS, costs.output);
+    attributes.insert(
         GEN_AI__COST__REASONING__OUTPUT_TOKENS,
         costs.reasoning_output,
     );
 
-    attributes.insert_value(GEN_AI__COST__TOTAL_TOKENS, costs.total());
+    attributes.insert(GEN_AI__COST__TOTAL_TOKENS, costs.total());
 }
 
 /// Records a tool result's UTF-8 byte length, preserving SDK-provided sizes.
@@ -254,24 +251,11 @@ fn normalize_tool_call_result_size(attributes: &mut impl AttributesLike) {
         return;
     };
 
-    let size = result.len() as i64;
-    attributes.insert_value(GEN_AI__TOOL__CALL__RESULT__SIZE, size);
+    attributes.insert(GEN_AI__TOOL__CALL__RESULT__SIZE, result.len() as i64);
 }
 
 fn extract_string_value<'a>(attributes: &'a impl AttributesLike, key: &str) -> Option<&'a str> {
     attributes.get_value(key).and_then(|v| v.as_str())
-}
-
-/// Copies the string attribute `source` to `target` if `target` has no value.
-fn default_to_attribute(attributes: &mut impl AttributesLike, target: &str, source: &str) {
-    if attributes.get_value(target).is_some() {
-        return;
-    }
-
-    if let Some(value) = extract_string_value(attributes, source).filter(|v| !v.is_empty()) {
-        let value = value.to_owned();
-        attributes.insert_value(target, value);
-    }
 }
 
 #[cfg(test)]
@@ -361,7 +345,7 @@ mod tests {
             }
             let mut attributes = Annotated::new(attributes);
 
-            normalize_ai(&mut attributes, SpanFields::default(), None, None);
+            normalize_ai(&mut attributes, None, None);
 
             assert_eq!(
                 attributes
@@ -391,7 +375,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_secs(1)),
             Some(&model_metadata()),
         );
@@ -473,7 +456,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -547,7 +529,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::ZERO),
             Some(&model_metadata()),
         );
@@ -596,7 +577,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -678,7 +658,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -738,7 +717,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -765,7 +743,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -786,7 +763,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_millis(500)),
             Some(&model_metadata()),
         );
@@ -805,7 +781,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_secs(1)),
             Some(&model_metadata_with_context_size()),
         );
@@ -888,7 +863,6 @@ mod tests {
         // model_metadata() has no context_size set.
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_secs(1)),
             Some(&model_metadata()),
         );
@@ -908,7 +882,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_secs(1)),
             Some(&model_metadata_with_context_size()),
         );
@@ -937,7 +910,6 @@ mod tests {
 
         normalize_ai(
             &mut attributes,
-            SpanFields::default(),
             Some(Duration::from_secs(1)),
             Some(&model_metadata_with_context_size()),
         );

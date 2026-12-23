@@ -318,12 +318,7 @@ fn normalize_span(
         eap::normalize_dsc(&mut span.attributes, &span.is_segment, headers.dsc());
         eap::normalize_trace_status(&mut span.attributes, &span.is_segment, &span.status);
         if ctx.is_processing() {
-            eap::normalize_ai(
-                &mut span.attributes,
-                eap::SpanFields::default(),
-                duration,
-                model_metdata,
-            );
+            eap::normalize_ai(&mut span.attributes, duration, model_metdata);
         }
         // In the old pipeline, the profile would get saved in the performance score context.
         // In the new pipeline, we are not storing it for now.

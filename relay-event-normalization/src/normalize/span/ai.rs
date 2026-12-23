@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::eap::{AttributesLike, SpanFields, is_ai_item, normalize_ai};
+use crate::eap::{AttributesLike, normalize_ai};
 use crate::statsd::Counters;
 use crate::{ModelCostV2, ModelMetadata};
 use relay_conventions::attributes::*;
@@ -269,21 +269,27 @@ fn enrich_ai_span_data(
     origin: Option<&str>,
     platform: Option<&str>,
 ) {
-    let fields = SpanFields {
-        op: span_op.as_str(),
-        origin,
-        platform,
-    };
-
-    if !is_ai_item(span_data.value().unwrap_or(&SpanData::default()), fields.op) {
+    if !is_ai_span(span_data, span_op.value()) {
         return;
     }
 
     let data = span_data.get_or_insert_with(SpanData::default);
+
     map_ai_measurements_to_data(data, measurements.value());
 
+    // Transaction spans store these outside of `data`, but `normalize_ai` reads attributes.
+    for (key, value) in [
+        (SENTRY__OP, span_op.as_str()),
+        (SENTRY__ORIGIN, origin),
+        (SENTRY__PLATFORM, platform),
+    ] {
+        if let Some(value) = value {
+            data.insert_value(key, value.to_owned());
+        }
+    }
+
     let duration = Duration::try_from_secs_f64(duration / 1000.0).ok();
-    normalize_ai(span_data, fields, duration, model_metadata);
+    normalize_ai(span_data, duration, model_metadata);
 }
 
 /// Enrich the AI span data
@@ -349,6 +355,21 @@ pub fn enrich_ai_event_data(event: &mut Event, model_metadata: Option<&ModelMeta
     }
 }
 
+/// Returns true if the span is an AI span.
+/// AI spans are spans with either a gen_ai.operation.name attribute or op starting with "ai."
+/// (legacy) or "gen_ai." (new).
+fn is_ai_span(span_data: &Annotated<SpanData>, span_op: Option<&OperationType>) -> bool {
+    let has_ai_op = span_data
+        .value()
+        .and_then(|data| data.get_value(GEN_AI__OPERATION__NAME))
+        .is_some();
+
+    let is_ai_span_op =
+        span_op.is_some_and(|op| op.starts_with("ai.") || op.starts_with("gen_ai."));
+
+    has_ai_op || is_ai_span_op
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -407,7 +428,7 @@ mod tests {
                 attributes.insert(GEN_AI__TOOL__CALL__RESULT__SIZE, i64::from(size));
             }
             let mut attributes = Annotated::new(attributes);
-            normalize_ai(&mut attributes, SpanFields::default(), None, None);
+            crate::eap::normalize_ai(&mut attributes, None, None);
             assert_eq!(
                 attributes
                     .value()
@@ -670,7 +691,8 @@ mod tests {
         assert_annotated_snapshot!(&span.data, @r#"
         {
           "gen_ai.operation.name": "invoke_agent",
-          "gen_ai.operation.type": "agent"
+          "gen_ai.operation.type": "agent",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -687,7 +709,8 @@ mod tests {
 
         assert_annotated_snapshot!(span.data, @r#"
         {
-          "gen_ai.operation.type": "agent"
+          "gen_ai.operation.type": "agent",
+          "sentry.op": "gen_ai.invoke_agent"
         }
         "#);
     }
@@ -704,7 +727,8 @@ mod tests {
         assert_annotated_snapshot!(&span.data, @r#"
         {
           "gen_ai.operation.name": "upsert_memory",
-          "gen_ai.operation.type": "memory"
+          "gen_ai.operation.type": "memory",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -721,7 +745,8 @@ mod tests {
 
         assert_annotated_snapshot!(span.data, @r#"
         {
-          "gen_ai.operation.type": "memory"
+          "gen_ai.operation.type": "memory",
+          "sentry.op": "gen_ai.memory.client"
         }
         "#);
     }
@@ -738,7 +763,8 @@ mod tests {
         assert_annotated_snapshot!(&span.data, @r#"
         {
           "gen_ai.operation.name": "embeddings",
-          "gen_ai.operation.type": "other"
+          "gen_ai.operation.type": "other",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -773,7 +799,8 @@ mod tests {
         {
           "gen_ai.operation.type": "ai_client",
           "gen_ai.request.model": "gpt-4",
-          "gen_ai.response.model": "gpt-4"
+          "gen_ai.response.model": "gpt-4",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -792,7 +819,8 @@ mod tests {
         {
           "gen_ai.operation.type": "ai_client",
           "gen_ai.request.model": "gpt-4",
-          "gen_ai.response.model": "gpt-4-abcd"
+          "gen_ai.response.model": "gpt-4-abcd",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -810,7 +838,8 @@ mod tests {
         {
           "gen_ai.agent.name": "my-agent",
           "gen_ai.function_id": "my-agent",
-          "gen_ai.operation.type": "other"
+          "gen_ai.operation.type": "other",
+          "sentry.op": "gen_ai.test"
         }
         "#);
     }
@@ -829,9 +858,44 @@ mod tests {
         {
           "gen_ai.agent.name": "my-agent",
           "gen_ai.function_id": "my-function",
-          "gen_ai.operation.type": "other"
+          "gen_ai.operation.type": "other",
+          "sentry.op": "gen_ai.test"
         }
         "#);
+    }
+
+    /// Test that an AI span is detected from a gen_ai.operation.name attribute.
+    #[test]
+    fn test_is_ai_span_from_gen_ai_operation_name() {
+        let mut span_data = Annotated::default();
+        span_data
+            .get_or_insert_with(SpanData::default)
+            .other
+            .insert(
+                GEN_AI__OPERATION__NAME.to_owned(),
+                Annotated::new(Value::String("chat".into())),
+            );
+        assert!(is_ai_span(&span_data, None));
+    }
+
+    /// Test that an AI span is detected from a span.op starting with "ai.".
+    #[test]
+    fn test_is_ai_span_from_span_op_ai() {
+        let span_op: OperationType = "ai.chat".into();
+        assert!(is_ai_span(&Annotated::default(), Some(&span_op)));
+    }
+
+    /// Test that an AI span is detected from a span.op starting with "gen_ai.".
+    #[test]
+    fn test_is_ai_span_from_span_op_gen_ai() {
+        let span_op: OperationType = "gen_ai.chat".into();
+        assert!(is_ai_span(&Annotated::default(), Some(&span_op)));
+    }
+
+    /// Test that a non-AI span is detected.
+    #[test]
+    fn test_is_ai_span_negative() {
+        assert!(!is_ai_span(&Annotated::default(), None));
     }
 
     /// Test enrich_ai_event_data with invoke_agent in trace context and a chat child span.
@@ -889,7 +953,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 66.66666666666667,
                 "gen_ai.usage.input_tokens": 500,
                 "gen_ai.usage.output_tokens": 200,
-                "gen_ai.usage.total_tokens": 700.0
+                "gen_ai.usage.total_tokens": 700.0,
+                "sentry.op": "gen_ai.invoke_agent"
               },
               "type": "trace"
             }
@@ -906,7 +971,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100,
                 "gen_ai.usage.output_tokens": 50,
-                "gen_ai.usage.total_tokens": 150.0
+                "gen_ai.usage.total_tokens": 150.0,
+                "sentry.op": "gen_ai.chat.completions"
               }
             }
           ]
@@ -987,7 +1053,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 100.0,
                 "gen_ai.usage.input_tokens": 500,
                 "gen_ai.usage.output_tokens": 200,
-                "gen_ai.usage.total_tokens": 700.0
+                "gen_ai.usage.total_tokens": 700.0,
+                "sentry.op": "gen_ai.invoke_agent"
               }
             },
             {
@@ -1002,7 +1069,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100,
                 "gen_ai.usage.output_tokens": 50,
-                "gen_ai.usage.total_tokens": 150.0
+                "gen_ai.usage.total_tokens": 150.0,
+                "sentry.op": "gen_ai.chat.completions"
               }
             }
           ]
@@ -1080,7 +1148,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 100.0,
                 "gen_ai.usage.input_tokens": 500.0,
                 "gen_ai.usage.output_tokens": 200.0,
-                "gen_ai.usage.total_tokens": 700.0
+                "gen_ai.usage.total_tokens": 700.0,
+                "sentry.op": "gen_ai.invoke_agent"
               },
               "measurements": {
                 "ai_completion_tokens_used": {
@@ -1102,7 +1171,8 @@ mod tests {
                 "gen_ai.response.tokens_per_second": 50.0,
                 "gen_ai.usage.input_tokens": 100.0,
                 "gen_ai.usage.output_tokens": 50.0,
-                "gen_ai.usage.total_tokens": 150.0
+                "gen_ai.usage.total_tokens": 150.0,
+                "sentry.op": "ai.chat_completions.create.langchain.ChatOpenAI"
               },
               "measurements": {
                 "ai_completion_tokens_used": {
