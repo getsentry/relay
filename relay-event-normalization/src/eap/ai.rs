@@ -5,6 +5,7 @@ use relay_event_schema::protocol::{Attribute, AttributeType, Attributes};
 use relay_protocol::{Annotated, Value};
 
 use crate::ModelMetadata;
+use crate::eap::AttributesLike;
 use crate::span::ai;
 use crate::statsd::{Counters, map_origin_to_integration, platform_tag};
 
@@ -42,7 +43,7 @@ pub fn normalize_ai(
 /// Defaults the [`GEN_AI__AGENT__NAME`] attribute to the [`GEN_AI__FUNCTION_ID`] if it is missing.
 ///
 /// This must run after PII scrubbing, otherwise a scrubbed function id leaks into the agent name.
-pub fn normalize_ai_agent_name(attributes: &mut Annotated<Attributes>) {
+pub fn normalize_ai_agent_name(attributes: &mut Annotated<impl AttributesLike>) {
     let Some(attributes) = attributes.value_mut() else {
         return;
     };
@@ -51,13 +52,21 @@ pub fn normalize_ai_agent_name(attributes: &mut Annotated<Attributes>) {
         return;
     }
 
-    if let Some(function_id) = extract_string_value(attributes, GEN_AI__FUNCTION_ID) {
-        attributes.insert(GEN_AI__AGENT__NAME, function_id.to_owned());
+    let function_id = attributes
+        .get_value(GEN_AI__FUNCTION_ID)
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+
+    if let Some(function_id) = function_id {
+        attributes.insert(
+            GEN_AI__AGENT__NAME.to_owned(),
+            Annotated::new(function_id.into()),
+        );
     }
 }
 
 /// Returns whether the item is should have AI normalizations applied.
-fn is_ai_item(attributes: &mut Attributes) -> bool {
+fn is_ai_item(attributes: &impl AttributesLike) -> bool {
     // The product indicator whether we consider an item to be an EAP item.
     if attributes.get_value(GEN_AI__OPERATION__TYPE).is_some() {
         return true;

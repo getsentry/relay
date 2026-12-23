@@ -4,7 +4,7 @@ use crate::processing;
 use crate::processing::utils::event::event_type;
 use relay_base_schema::events::EventType;
 use relay_config::ConfigSnapshot;
-use relay_event_normalization::eap::{self, Ingress, Pipeline};
+use relay_event_normalization::eap::{Ingress, Pipeline};
 use relay_event_schema::protocol::{Event, Measurement, Measurements, Span, SpanV2, TraceContext};
 use relay_metrics::MetricNamespace;
 use relay_metrics::{FractionUnit, MetricUnit};
@@ -114,16 +114,15 @@ fn make_span_item(
         })
         .map_err(|_| ())?;
 
-    Ok(span.map_value(|span| {
+    Ok(span.map_value(|mut span| {
+        relay_event_normalization::eap::normalize_ai_agent_name(&mut span.data);
+
         // The transaction's PII pass ran before extraction, so we can infer the name.
         // TODO: Decide whether V2 attribute rules should also apply to extracted spans.
         // If so, apply them to the converted span so all attributes follow the same rules.
-        let mut span = relay_spans::span_v1_to_span_v2(span, false);
+        let mut span = relay_spans::span_v1_to_span_v2(span, true);
 
-        // The span name can contain the agent name.
-        eap::normalize_ai_agent_name(&mut span.attributes);
-        eap::normalize_span_name(&mut span);
-        eap::normalize_pipeline_attributes(
+        relay_event_normalization::eap::normalize_pipeline_attributes(
             &mut span.attributes,
             Some(&Ingress::Legacy),
             Some(&Pipeline::Transaction),
