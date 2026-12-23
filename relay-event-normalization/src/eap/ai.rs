@@ -5,7 +5,6 @@ use relay_event_schema::protocol::{Attribute, AttributeType, Attributes};
 use relay_protocol::{Annotated, Value};
 
 use crate::ModelMetadata;
-use crate::eap::AttributesLike;
 use crate::span::ai;
 use crate::statsd::{Counters, map_origin_to_integration, platform_tag};
 
@@ -32,6 +31,7 @@ pub fn normalize_ai(
     }
 
     normalize_model(attributes);
+    normalize_agent_name(attributes);
     normalize_ai_type(attributes);
     normalize_total_tokens(attributes);
     normalize_tokens_per_second(attributes, duration);
@@ -40,33 +40,8 @@ pub fn normalize_ai(
     normalize_tool_call_result_size(attributes);
 }
 
-/// Defaults the [`GEN_AI__AGENT__NAME`] attribute to the [`GEN_AI__FUNCTION_ID`] if it is missing.
-///
-/// This must run after PII scrubbing, otherwise a scrubbed function id leaks into the agent name.
-pub fn normalize_ai_agent_name(attributes: &mut Annotated<impl AttributesLike>) {
-    let Some(attributes) = attributes.value_mut() else {
-        return;
-    };
-
-    if !is_ai_item(attributes) || attributes.contains_key(GEN_AI__AGENT__NAME) {
-        return;
-    }
-
-    let function_id = attributes
-        .get_value(GEN_AI__FUNCTION_ID)
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-
-    if let Some(function_id) = function_id {
-        attributes.insert(
-            GEN_AI__AGENT__NAME.to_owned(),
-            Annotated::new(function_id.into()),
-        );
-    }
-}
-
 /// Returns whether the item is should have AI normalizations applied.
-fn is_ai_item(attributes: &impl AttributesLike) -> bool {
+fn is_ai_item(attributes: &mut Attributes) -> bool {
     // The product indicator whether we consider an item to be an EAP item.
     if attributes.get_value(GEN_AI__OPERATION__TYPE).is_some() {
         return true;
@@ -94,6 +69,17 @@ fn normalize_model(attributes: &mut Attributes) {
         return;
     };
     attributes.insert(GEN_AI__RESPONSE__MODEL, model.to_owned());
+}
+
+/// Normalizes the [`GEN_AI__AGENT__NAME`] attribute by defaulting to the [`GEN_AI__FUNCTION_ID`] if it is missing.
+fn normalize_agent_name(attributes: &mut Attributes) {
+    if attributes.contains_key(GEN_AI__AGENT__NAME) {
+        return;
+    }
+    let Some(function_id) = extract_string_value(attributes, GEN_AI__FUNCTION_ID) else {
+        return;
+    };
+    attributes.insert(GEN_AI__AGENT__NAME, function_id.to_owned());
 }
 
 /// Normalizes the [`GEN_AI__OPERATION__TYPE`] and infers it from the AI operation if it is missing.
@@ -350,17 +336,25 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_ai_agent_name_does_not_overwrite() {
-        let mut attributes = Annotated::new(attributes! {
-            "gen_ai.operation.name" => "invoke_agent".to_owned(),
-            "gen_ai.agent.name" => "my-agent".to_owned(),
-            "gen_ai.function_id" => "my-function".to_owned(),
-        });
+    fn test_normalize_ai_agent_name_fallback() {
+        for (agent_name, expected) in [(None, "my-function"), (Some("my-agent"), "my-agent")] {
+            let mut attributes = attributes! {
+                "gen_ai.operation.name" => "invoke_agent".to_owned(),
+                "gen_ai.function_id" => "my-function".to_owned(),
+            };
+            if let Some(agent_name) = agent_name {
+                attributes.insert(GEN_AI__AGENT__NAME, agent_name.to_owned());
+            }
 
-        normalize_ai_agent_name(&mut attributes);
+            let mut attributes = Annotated::new(attributes);
+            normalize_ai(&mut attributes, None, None);
 
-        let name = attributes.value().unwrap().get_value(GEN_AI__AGENT__NAME);
-        assert_eq!(name.and_then(|v| v.as_str()), Some("my-agent"));
+            let attributes = attributes.value().unwrap();
+            assert_eq!(
+                extract_string_value(attributes, GEN_AI__AGENT__NAME),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

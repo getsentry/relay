@@ -5,7 +5,6 @@ from sentry_relay.consts import DataCategory
 
 from .asserts import matches_any, time_within_delta
 from .consts import Outcome
-from .test_spansv2 import envelope_with_spans
 
 
 def test_ai_spans_example_transaction(
@@ -1404,83 +1403,3 @@ def test_ai_spans_example_transaction(
             "quantity": 10,
         },
     ]
-
-
-def test_ai_agent_name_defaults_to_scrubbed_function_id(
-    mini_sentry, relay_with_processing, spans_consumer
-):
-    """Transaction and streamed spans both derive the agent name after PII scrubbing."""
-    spans_consumer = spans_consumer()
-    relay = relay_with_processing()
-
-    project_id = 42
-    project_config = mini_sentry.add_full_project_config(project_id)
-    project_config["config"]["piiConfig"]["applications"] = {
-        "$span.data.'gen_ai.function_id'": ["@anything:mask"],
-        "attributes.'gen_ai.function_id'.value": ["@anything:mask"],
-    }
-
-    ts = datetime.now(timezone.utc).timestamp()
-    trace_id = "a9351cd574f092f6acad48e250981f11"
-
-    relay.send_transaction(
-        project_id,
-        {
-            "type": "transaction",
-            "transaction": "chat",
-            "start_timestamp": ts - 0.5,
-            "timestamp": ts,
-            "contexts": {
-                "trace": {"trace_id": trace_id, "span_id": "a1b2c3d4e5f60718"},
-            },
-            "spans": [
-                {
-                    "start_timestamp": ts - 0.5,
-                    "timestamp": ts,
-                    "trace_id": trace_id,
-                    "span_id": "657cf984a6a4e59b",
-                    "op": "gen_ai.invoke_agent",
-                    "origin": "auto.vercelai.otel",
-                    "data": {
-                        "gen_ai.operation.name": "invoke_agent",
-                        "gen_ai.function_id": "my-agent",
-                        "ai.pipeline.name": "generateText",
-                    },
-                }
-            ],
-        },
-    )
-    relay.send_envelope(
-        project_id,
-        envelope_with_spans(
-            {
-                "start_timestamp": ts - 0.5,
-                "end_timestamp": ts,
-                "trace_id": trace_id,
-                "span_id": "13e7c1ffd66981f0",
-                "name": "invoke_agent",
-                "status": "ok",
-                "attributes": {
-                    "sentry.op": {"type": "string", "value": "gen_ai.invoke_agent"},
-                    "gen_ai.function_id": {"type": "string", "value": "my-agent"},
-                },
-            },
-            trace_info={
-                "trace_id": trace_id,
-                "public_key": project_config["publicKeys"][0]["publicKey"],
-            },
-        ),
-    )
-
-    names = {
-        span["span_id"]: (
-            span["name"],
-            span["attributes"]["gen_ai.agent.name"]["value"],
-        )
-        for span in spans_consumer.get_spans(n=3)
-        if "gen_ai.agent.name" in span["attributes"]
-    }
-    assert names == {
-        "657cf984a6a4e59b": ("invoke_agent ********", "********"),
-        "13e7c1ffd66981f0": ("invoke_agent", "********"),
-    }

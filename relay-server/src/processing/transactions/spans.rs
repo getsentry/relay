@@ -114,9 +114,7 @@ fn make_span_item(
         })
         .map_err(|_| ())?;
 
-    Ok(span.map_value(|mut span| {
-        relay_event_normalization::eap::normalize_ai_agent_name(&mut span.data);
-
+    Ok(span.map_value(|span| {
         // The transaction's PII pass ran before extraction, so we can infer the name.
         // TODO: Decide whether V2 attribute rules should also apply to extracted spans.
         // If so, apply them to the converted span so all attributes follow the same rules.

@@ -4,7 +4,7 @@
 
 **Bug Fixes**:
 
-- Use `gen_ai.function_id` as a fallback for `gen_ai.agent.name` on streamed spans, and apply it after PII scrubbing for all spans. ([#6912](https://github.com/getsentry/relay/pull/6912))
+- Use `gen_ai.function_id` as a fallback for `gen_ai.agent.name` on streamed spans. ([#6912](https://github.com/getsentry/relay/pull/6912))
 
 ## 26.12.1
 
