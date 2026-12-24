@@ -84,13 +84,13 @@ class SentryLike:
     def internal_url(self):
         return "http://{}:{}".format(*self.internal_server_address)
 
-    def get_auth_header(self, project_id, dsn_key_idx=0, dsn_key=None):
+    def get_auth_header(self, project_id, dsn_key_idx=0, dsn_key=None, version=5):
         if dsn_key is None:
             dsn_key = self.get_dsn_public_key(project_id, dsn_key_idx)
         return (
-            "Sentry sentry_version=5, sentry_timestamp=1535376240291, "
+            f"Sentry sentry_version={version}, sentry_timestamp=1535376240291, "
             "sentry_client=raven-node/2.6.3, "
-            "sentry_key={}".format(dsn_key)
+            f"sentry_key={dsn_key}"
         )
 
     def _wait(self, path, *, is_internal=False):
@@ -373,11 +373,15 @@ class SentryLike:
         response = self.req_options(url, headers=headers)
         return response
 
-    def send_envelope(self, project_id, envelope, headers=None, dsn_key_idx=0):
+    def send_envelope(
+        self, project_id, envelope, headers=None, dsn_key_idx=0, version=5
+    ):
         url = "/api/%s/envelope/" % project_id
         headers = {
             "Content-Type": "application/x-sentry-envelope",
-            "X-Sentry-Auth": self.get_auth_header(project_id, dsn_key_idx),
+            "X-Sentry-Auth": self.get_auth_header(
+                project_id, dsn_key_idx, version=version
+            ),
             **(headers or {}),
         }
         response = self.post(url, headers=headers, data=envelope.serialize())
@@ -640,10 +644,27 @@ class SentryLike:
             response.raise_for_status()
         return response
 
-    def send_check_in(self, project_id, check_in):
+    def send_check_in(
+        self, project_id, slug: str, *, environment: str | None = None, **kwargs
+    ) -> requests.Response:
+        # The fast path requires both headers, even when the check-in has no environment.
+        headers = {"slug": slug}
+        payload = {
+            "check_in_id": "a460c25ff2554577b920fcfacae4e5eb",
+            "monitor_slug": slug,
+            "status": "in_progress",
+            "duration": 21.0,
+        }
+        if environment is not None:
+            headers["environment"] = environment
+            payload["environment"] = environment
+
         envelope = Envelope()
-        envelope.add_item(Item(payload=PayloadRef(json=check_in), type="check_in"))
-        self.send_envelope(project_id, envelope)
+        envelope.add_item(
+            Item(payload=PayloadRef(json=payload), headers=headers, type="check_in")
+        )
+
+        return self.send_envelope(project_id, envelope, **kwargs)
 
     def request(
         self, method, path, timeout=None, is_internal=False, headers=None, **kwargs

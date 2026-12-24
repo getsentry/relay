@@ -3,7 +3,7 @@ use std::fmt::{self, Write};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use fnv::FnvHasher;
 use relay_base_schema::metrics::MetricNamespace;
@@ -145,11 +145,17 @@ pub struct ItemScoping {
 }
 
 /// A map of Dimension -> String
-#[derive(Default, Debug, Clone, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Eq, PartialEq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct DimensionMap {
     dimensions: Arc<BTreeMap<Dimension, DimensionMapValue>>,
     hash: u64,
+}
+
+impl Default for DimensionMap {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 /// The value stored in the DimensionMap.
@@ -207,8 +213,22 @@ impl DimensionMap {
     /// The hash of an empty DimensionMap.
     pub const EMPTY_MAP_HASH: u64 = 0;
 
+    /// Returns a clone of the shared empty dimension map.
+    pub fn empty() -> Self {
+        static EMPTY: LazyLock<DimensionMap> = LazyLock::new(|| DimensionMap {
+            dimensions: Arc::new(BTreeMap::new()),
+            hash: DimensionMap::EMPTY_MAP_HASH,
+        });
+
+        EMPTY.clone()
+    }
+
     /// Construct a new DimensionMap from the supplied BTreeMap.
     pub fn new(dimensions: BTreeMap<Dimension, String>) -> DimensionMap {
+        if dimensions.is_empty() {
+            return Self::empty();
+        }
+
         let mut hash = Self::EMPTY_MAP_HASH;
 
         let dimensions = dimensions
@@ -288,18 +308,6 @@ impl DimensionMap {
         }
 
         result.into()
-    }
-
-    /// Converts this DimensionMap into a regular BTreeMap of Dimension -> String,
-    /// (which can be easily serialized.)
-    pub fn to_raw(&self) -> BTreeMap<Dimension, String> {
-        let mut result = BTreeMap::new();
-
-        for (k, v) in self.dimensions.iter() {
-            result.insert(*k, v.value.clone());
-        }
-
-        result
     }
 }
 
@@ -1398,6 +1406,21 @@ mod tests {
                 DataCategory::Monitor,
                 DimensionMap::new(BTreeMap::from_iter(dims.drain(..))),
             ),
+        }
+    }
+
+    #[test]
+    fn test_empty_dimension_maps_share_storage() {
+        let empty = DimensionMap::empty();
+        assert!(empty.is_empty());
+        assert_eq!(empty.dimension_hashes(), DimensionMap::EMPTY_MAP_HASH);
+
+        for map in [
+            DimensionMap::empty(),
+            DimensionMap::default(),
+            DimensionMap::new(BTreeMap::new()),
+        ] {
+            assert!(Arc::ptr_eq(&empty.dimensions, &map.dimensions));
         }
     }
 

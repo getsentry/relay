@@ -81,9 +81,11 @@ impl<'a> Project<'a> {
 
         let current_limits = self.rate_limits().current_limits();
 
-        let quotas = state.as_deref().map(|s| s.get_quotas()).unwrap_or(&[]);
-
-        Ok(enforce_rate_limits(envelope, &current_limits, quotas))
+        Ok(enforce_rate_limits(
+            envelope,
+            &current_limits,
+            state.as_deref(),
+        ))
     }
 }
 
