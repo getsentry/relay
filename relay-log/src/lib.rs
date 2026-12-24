@@ -132,3 +132,9 @@ pub use tracing::{Level, debug, enabled, error, info, trace, warn};
 #[doc(inline)]
 pub use sentry_core::{self as sentry, Hub, capture_error, configure_scope, protocol, with_scope};
 pub use utils::*;
+
+/// Operation of the transaction that Relay starts for the trace of an ingested event.
+///
+/// The trace ID of such a transaction is the ID of the event. Its sampling decision depends
+/// only on the trace ID, so that every service which works on the event decides the same.
+pub const EVENT_TRACE_OP: &str = "relay.event";

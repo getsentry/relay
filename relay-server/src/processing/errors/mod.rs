@@ -21,7 +21,7 @@ use crate::processing::{self, Context, Forward, Output, QuotaRateLimiter};
 use crate::services::outcome::Outcome;
 use crate::services::processor::ProcessingError;
 use crate::statsd::RelayTimers;
-use crate::utils::EnvelopeSummary;
+use crate::utils::{EnvelopeSummary, TraceStep, trace_step};
 
 mod dynamic_sampling;
 #[allow(
@@ -131,29 +131,38 @@ impl processing::Processor for ErrorsProcessor {
         error: Managed<Self::Input>,
         ctx: Context<'_>,
     ) -> Result<Output<Self::Output>, Rejected<Self::Error>> {
-        let (mut error, intermediates) = process::expand(error, ctx)?;
+        let (mut error, intermediates) = trace_step("expand", || process::expand(error, ctx))?;
 
-        attachments::validate_attachments(&mut error, |e| &mut e.attachments, ctx);
+        trace_step("validate_attachments", || {
+            attachments::validate_attachments(&mut error, |e| &mut e.attachments, ctx)
+        });
 
-        process::process(&mut error, ctx)?;
+        trace_step("process", || process::process(&mut error, ctx))?;
 
-        process::finalize(&mut error, ctx)?;
-        process::normalize(
-            &mut error,
-            self.city_lookup.as_ref(),
-            self.asn_lookup
-                .as_ref()
-                .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
-            ctx,
-        )?;
+        trace_step("finalize", || process::finalize(&mut error, ctx))?;
+        trace_step("normalize", || {
+            process::normalize(
+                &mut error,
+                self.city_lookup.as_ref(),
+                self.asn_lookup
+                    .as_ref()
+                    .filter(|_| ctx.project_info.has_feature(Feature::ClientAsnLookup)),
+                ctx,
+            )
+        })?;
 
-        filter::filter(&error, ctx).reject(&error)?;
+        trace_step("filter", || filter::filter(&error, ctx).reject(&error))?;
 
-        dynamic_sampling::apply(&mut error, ctx);
+        trace_step("dynamic_sampling", || {
+            dynamic_sampling::apply(&mut error, ctx)
+        });
 
-        let mut error = self.limiter.enforce_quotas(error, ctx).await?;
+        let mut error = {
+            let _step = TraceStep::start("enforce_quotas");
+            self.limiter.enforce_quotas(error, ctx).await?
+        };
 
-        process::scrub(&mut error, ctx)?;
+        trace_step("scrub", || process::scrub(&mut error, ctx))?;
 
         Ok(Output {
             main: Some(ErrorOutput(error)),

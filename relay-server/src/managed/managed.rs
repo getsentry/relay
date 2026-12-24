@@ -775,6 +775,7 @@ struct Meta {
 
 impl Meta {
     pub fn track_outcome(&self, outcome: Outcome, category: DataCategory, quantity: usize) {
+        crate::utils::record_outcome_span(&outcome, category, quantity);
         self.outcome_aggregator.send(TrackOutcome {
             timestamp: self.received_at,
             scoping: self.scoping,
