@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::envelope::WithHeader;
 use crate::processing::logs::{Error, Result};
 use crate::processing::utils::store::{
-    base_trace_item, extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes,
-    uuid_to_item_id,
+    extract_conversation_id, extract_meta_attributes, proto_timestamp,
+    quantities_to_trace_item_outcomes, uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -64,8 +64,6 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         payload_size_bytes,
     };
 
-    let base = base_trace_item(&attrs);
-
     let trace_item = TraceItem {
         item_type: TraceItemType::Log.into(),
         organization_id: ctx.scoping.organization_id.value(),
@@ -76,11 +74,12 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         timestamp: Some(proto_timestamp(timestamp.0)),
         trace_id: required!(log.trace_id).to_string(),
         item_id: uuid_to_item_id(Uuid::new_v7(timestamp.into())),
+        conversation_id: extract_conversation_id(&attrs).unwrap_or_default(),
         attributes: attributes(meta, attrs, fields),
         client_sample_rate: 1.0,
         server_sample_rate: 1.0,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..base
+        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })

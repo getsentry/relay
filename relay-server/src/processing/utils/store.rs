@@ -9,9 +9,7 @@ use relay_event_schema::protocol::Attributes;
 use relay_protocol::{Annotated, IntoValue, MetaTree, Value};
 
 use relay_quotas::Scoping;
-use sentry_protos::snuba::v1::{
-    AnyValue, ArrayValue, CategoryCount, Outcomes, TraceItem, any_value,
-};
+use sentry_protos::snuba::v1::{AnyValue, ArrayValue, CategoryCount, Outcomes, any_value};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -225,20 +223,12 @@ fn extract_sample_rate(attributes: &Attributes, key: &str) -> Option<f64> {
         .filter(|v| *v <= 1.0)
 }
 
-/// Creates a base [`TraceItem`] with fields which are promoted from attributes.
-///
-/// EAP stores some attributes in dedicated columns, which are only populated from the
-/// corresponding top-level fields of the [`TraceItem`]. Items with attributes should be built on
-/// top of this base instead of [`TraceItem::default`], to populate these columns consistently.
-pub fn base_trace_item(attributes: &Attributes) -> TraceItem {
-    TraceItem {
-        conversation_id: attributes
-            .get_value(GEN_AI__CONVERSATION__ID)
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_owned(),
-        ..Default::default()
-    }
+/// Extracts the conversation ID from trace attributes.
+pub fn extract_conversation_id(attributes: &Attributes) -> Option<String> {
+    attributes
+        .get_value(GEN_AI__CONVERSATION__ID)
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
 }
 
 /// Massages a UUID into the format that EAP expects.
@@ -275,37 +265,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_base_trace_item() {
+    fn test_extract_conversation_id() {
         let mut attributes = Attributes::new();
         attributes.insert(GEN_AI__CONVERSATION__ID, "conversation-123".to_owned());
 
         assert_eq!(
-            base_trace_item(&attributes),
-            TraceItem {
-                conversation_id: "conversation-123".to_owned(),
-                ..Default::default()
-            }
+            extract_conversation_id(&attributes).as_deref(),
+            Some("conversation-123")
         );
     }
 
     #[test]
-    fn test_base_trace_item_invalid_value() {
+    fn test_extract_conversation_id_invalid_value() {
         let mut attributes = Attributes::new();
         attributes.insert(GEN_AI__CONVERSATION__ID, 123i64);
 
-        let item = base_trace_item(&attributes);
-
-        assert_eq!(item.conversation_id, "");
-        assert_eq!(item, TraceItem::default());
+        assert_eq!(extract_conversation_id(&attributes), None);
     }
 
     #[test]
-    fn test_base_trace_item_missing_attribute() {
+    fn test_extract_conversation_id_missing_attribute() {
         let mut attributes = Attributes::new();
         attributes.insert("foo", "bar".to_owned());
 
-        let item = base_trace_item(&attributes);
-
-        assert_eq!(item.conversation_id, "");
+        assert_eq!(extract_conversation_id(&attributes), None);
     }
 }
