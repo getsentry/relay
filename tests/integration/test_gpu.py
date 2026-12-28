@@ -7,6 +7,7 @@ scope plus the `.nv-gpudmp` / `.nvdbg` / `.cso` attachments. Gated on the
 `organizations:gpu-crash-symbolication` feature.
 """
 
+import gzip
 import json
 import struct
 import zlib
@@ -24,6 +25,11 @@ GPU_FEATURE = "organizations:gpu-crash-symbolication"
 MINIDUMP = (MINIDUMP_ATTACHMENT_NAME, "minidump.dmp", "MDMP content")
 GPU_DUMP = ("gpudump", "crash.nv-gpudmp", b"NVGPU dummy dump")
 CUDA_DUMP = ("cudadump", "cuda_fault_1234.nvcudmp", b"CUDA dummy dump")
+CUDA_DUMP_GZ = (
+    "cudadump",
+    "cuda_fault_1234.nvcudmp.gz",
+    gzip.compress(b"CUDA dummy dump"),
+)
 SHADER_DBG = ("shaderdbg", "shader-abc.nvdbg", b"nvdbg dummy")
 SHADER_CSO = ("shadercso", "shader-abc.cso", b"DXBC dummy")
 
@@ -183,7 +189,8 @@ def test_gpu_crash_not_split_without_gpu_dump(mini_sentry, relay):
     assert mini_sentry.captured_envelopes.empty()
 
 
-def test_cuda_core_dump_is_split_off(mini_sentry, relay):
+@pytest.mark.parametrize("dump", [CUDA_DUMP, CUDA_DUMP_GZ], ids=["raw", "gzip"])
+def test_cuda_core_dump_is_split_off(mini_sentry, relay, dump):
     project_id = 42
     config = mini_sentry.add_full_project_config(project_id)
     config["config"]["features"] = [GPU_FEATURE]
@@ -191,16 +198,25 @@ def test_cuda_core_dump_is_split_off(mini_sentry, relay):
     relay = relay(mini_sentry)
 
     relay.send_minidump(
-        project_id=project_id, files=[MINIDUMP, scope_attachment(), CUDA_DUMP]
+        project_id=project_id, files=[MINIDUMP, scope_attachment(), dump]
     )
 
-    types = [attachment_types(mini_sentry.get_captured_envelope()) for _ in range(2)]
+    envelopes = [mini_sentry.get_captured_envelope() for _ in range(2)]
     assert mini_sentry.captured_envelopes.empty()
-    gpu = [t for t in types if "event.nv_cudmp" in t]
-    cpu = [t for t in types if "event.minidump" in t]
+    gpu = [e for e in envelopes if "event.nv_cudmp" in attachment_types(e)]
+    cpu = [e for e in envelopes if "event.minidump" in attachment_types(e)]
     assert len(gpu) == 1 and len(cpu) == 1
-    assert "event.minidump" not in gpu[0]
-    assert "event.nv_cudmp" not in cpu[0]
+    assert "event.minidump" not in attachment_types(gpu[0])
+    assert "event.nv_cudmp" not in attachment_types(cpu[0])
+
+    # The dump is forwarded as is, Relay does not decompress it.
+    [item] = [
+        item
+        for item in gpu[0].items
+        if item.headers.get("attachment_type") == "event.nv_cudmp"
+    ]
+    assert item.headers["filename"] == dump[1]
+    assert item.payload.get_bytes() == dump[2]
 
 
 def test_cuda_core_dump_stays_on_the_crash_without_the_feature(mini_sentry, relay):
@@ -333,6 +349,26 @@ def test_gpu_crash_splits_into_two_events_from_unreal(
     if has_trace_context:
         assert cpu_trace["trace_id"] == SCOPE_TRACE_ID
         assert cpu_trace["span_id"] == "cccccccccccccccc"
+
+
+@pytest.mark.parametrize("dump", [CUDA_DUMP, CUDA_DUMP_GZ], ids=["raw", "gzip"])
+def test_cuda_core_dump_is_split_off_from_unreal(
+    mini_sentry, relay_with_processing, attachments_consumer, dump
+):
+    project_id = 42
+    config = mini_sentry.add_full_project_config(project_id)
+    config["config"]["features"] = [GPU_FEATURE]
+    relay = relay_with_processing()
+    attachments_consumer = attachments_consumer()
+
+    files = [(MINIDUMP[1], MINIDUMP[2].encode()), (dump[1], dump[2])]
+    relay.send_unreal_request(project_id, unreal_crash(files))
+
+    types = []
+    for _ in range(2):
+        message, _ = attachments_consumer.get_event_only()
+        types.append({att["attachment_type"] for att in message["attachments"]})
+    assert sorted(types, key=sorted) == [{"event.minidump"}, {"event.nv_cudmp"}]
 
 
 def test_gpu_crash_placeholder_from_unreal_without_event(

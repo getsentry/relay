@@ -43,6 +43,10 @@ pub const ATTACHMENT_NV_GPUDUMP_SUFFIX: &str = ".nv-gpudmp";
 ///
 /// Used in cases where Relay needs to infer the attachment type from a file or field name.
 pub const ATTACHMENT_NV_CUDA_DUMP_SUFFIX: &str = ".nvcudmp";
+/// Suffix identifying gzipped Nvidia CUDA GPU core dumps in crash reports.
+///
+/// Relay forwards the dump as is, it is decompressed when it is symbolicated.
+pub const ATTACHMENT_NV_CUDA_DUMP_GZ_SUFFIX: &str = ".nvcudmp.gz";
 /// Suffix identifying Nvidia GPU shader debug information companions in crash reports.
 ///
 /// Used in cases where Relay needs to infer the attachment type from a file or field name.
