@@ -234,6 +234,16 @@ pub fn item_id_to_uuid(item_id: &[u8]) -> Result<Uuid, TryFromSliceError> {
     Ok(Uuid::from_u128(item_id))
 }
 
+/// Returns the attribute as a canonical UUID string, or an empty string if it is not a UUID.
+pub fn uuid_attribute(attributes: &Attributes, key: &str) -> String {
+    attributes
+        .get_value(key)
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .map(|uuid| uuid.to_string())
+        .unwrap_or_default()
+}
+
 /// Converts [`Quantities`] and [`Scoping`] into Trace Item [`Outcomes`].
 pub fn quantities_to_trace_item_outcomes(q: Quantities, scoping: Scoping) -> Outcomes {
     let category_count = q

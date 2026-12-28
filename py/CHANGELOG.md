@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `SessionItem` data category for Sessions v2 session items.
 - Respect upstream user and request redactions when `StoreNormalizer.normalize_event` resolves a missing user IP. ([#6880](https://github.com/getsentry/relay/pull/6880))
 
 - Scrub compressed IPv6 addresses and IPv6 addresses with embedded IPv4 addresses in full. ([#6840](https://github.com/getsentry/relay/pull/6840))

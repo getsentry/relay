@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use relay_cogs::{AppFeature, FeatureWeights};
+#[cfg(feature = "processing")]
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
 use relay_event_schema::processor::ProcessingAction;
 use relay_event_schema::protocol::{OurLog, ourlog};
@@ -188,6 +190,7 @@ impl Forward for LogOutput {
             scoping: logs.scoping(),
             received_at: logs.received_at(),
             retention: ctx.retention(|r| r.log.as_ref()),
+            sessions_v2_ingest: ctx.project_info.has_feature(Feature::SessionsV2Ingest),
         };
 
         for log in logs.split(|logs| logs.logs) {

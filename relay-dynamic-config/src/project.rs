@@ -224,6 +224,11 @@ pub struct RetentionsConfig {
     /// Retention settings for attachments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_attachment: Option<RetentionConfig>,
+    /// Retention settings for session items (Sessions v2).
+    ///
+    /// Falls back to the event retention when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<RetentionConfig>,
 }
 
 impl RetentionsConfig {
@@ -233,9 +238,14 @@ impl RetentionsConfig {
             span,
             trace_metric,
             trace_attachment,
+            session,
         } = self;
 
-        log.is_none() && span.is_none() && trace_metric.is_none() && trace_attachment.is_none()
+        log.is_none()
+            && span.is_none()
+            && trace_metric.is_none()
+            && trace_attachment.is_none()
+            && session.is_none()
     }
 }
 
@@ -245,6 +255,11 @@ impl RetentionsConfig {
 pub struct TrimmingConfig {
     /// The maximum size in bytes above which an item should be trimmed.
     pub max_size: u32,
+    /// The maximum number of attributes an item keeps.
+    ///
+    /// Only used for session items. Without it, Relay applies its own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attributes: Option<u32>,
 }
 
 /// Settings for item trimming.
@@ -254,12 +269,15 @@ pub struct TrimmingConfigs {
     /// Trimming settings for spans.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<TrimmingConfig>,
+    /// Limits for the SDK attributes of session items (Sessions v2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<TrimmingConfig>,
 }
 
 impl TrimmingConfigs {
     fn is_empty(&self) -> bool {
-        let Self { span } = self;
-        span.is_none()
+        let Self { span, session } = self;
+        span.is_none() && session.is_none()
     }
 }
 

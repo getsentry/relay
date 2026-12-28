@@ -332,6 +332,14 @@ enum RelayDataCategory {
    */
   RELAY_DATA_CATEGORY_SNAPSHOT_IMAGE = 38,
   /**
+   * SessionItem
+   *
+   * Counts the session items (Sessions v2) written to EAP, one per kept session update.
+   *
+   * SDK rate limiting behavior: ignore.
+   */
+  RELAY_DATA_CATEGORY_SESSION_ITEM = 39,
+  /**
    * Any other data category not known by this Relay.
    */
   RELAY_DATA_CATEGORY_UNKNOWN = -1,

@@ -253,6 +253,12 @@ pub enum DataCategory {
     ///
     /// SDK rate limiting behavior: ignore.
     SnapshotImage = 38,
+    /// SessionItem
+    ///
+    /// Counts the session items (Sessions v2) written to EAP, one per kept session update.
+    ///
+    /// SDK rate limiting behavior: ignore.
+    SessionItem = 39,
     //
     // IMPORTANT: After adding a new entry to DataCategory, go to the `relay-cabi` subfolder and run
     // `make header` to regenerate the C-binding. This allows using the data category from Python.
@@ -303,6 +309,7 @@ impl DataCategory {
             "trace_metric" => Self::TraceMetric,
             "trace_metric_byte" => Self::TraceMetricByte,
             "snapshot_image" => Self::SnapshotImage,
+            "session_item" => Self::SessionItem,
             "seer_user" => Self::SeerUser,
             "profile_backend" => Self::ProfileBackend,
             "profile_ui" => Self::ProfileUi,
@@ -349,6 +356,7 @@ impl DataCategory {
             Self::TraceMetric => "trace_metric",
             Self::TraceMetricByte => "trace_metric_byte",
             Self::SnapshotImage => "snapshot_image",
+            Self::SessionItem => "session_item",
             Self::SeerUser => "seer_user",
             Self::ProfileBackend => "profile_backend",
             Self::ProfileUi => "profile_ui",
@@ -460,6 +468,7 @@ impl TryFrom<u8> for DataCategory {
             36 => Ok(Self::ProfileUi),
             37 => Ok(Self::TraceMetricByte),
             38 => Ok(Self::SnapshotImage),
+            39 => Ok(Self::SessionItem),
             other => Err(UnknownDataCategory(other as u32)),
         }
     }
@@ -559,7 +568,8 @@ impl CategoryUnit {
             | DataCategory::SeerUser
             | DataCategory::ProfileBackend
             | DataCategory::ProfileUi
-            | DataCategory::SnapshotImage => Some(Self::Count),
+            | DataCategory::SnapshotImage
+            | DataCategory::SessionItem => Some(Self::Count),
 
             DataCategory::Attachment | DataCategory::LogByte | DataCategory::TraceMetricByte => {
                 Some(Self::Bytes)
@@ -597,11 +607,8 @@ mod tests {
         // If this test fails, update the numeric bounds so that the first assertion
         // maps to the last variant in the enum and the second assertion produces an error
         // that the DataCategory does not exist.
-        assert_eq!(
-            DataCategory::try_from(38u8),
-            Ok(DataCategory::SnapshotImage)
-        );
-        assert_eq!(DataCategory::try_from(39u8), Err(UnknownDataCategory(39)));
+        assert_eq!(DataCategory::try_from(39u8), Ok(DataCategory::SessionItem));
+        assert_eq!(DataCategory::try_from(40u8), Err(UnknownDataCategory(40)));
     }
 
     #[test]

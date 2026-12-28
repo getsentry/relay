@@ -54,6 +54,7 @@ class DataCategory(IntEnum):
     PROFILE_UI = 36
     TRACE_METRIC_BYTE = 37
     SNAPSHOT_IMAGE = 38
+    SESSION_ITEM = 39
     UNKNOWN = -1
     # end generated
 

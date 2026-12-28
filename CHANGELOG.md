@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Features**:
+
+- Write Sessions v2 session items to EAP and bill them as `session_item`, behind `organizations:sessions-v2-ingest`.
+
 ## 26.12.1
 
 **Features**:

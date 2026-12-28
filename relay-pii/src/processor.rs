@@ -18,7 +18,7 @@ use crate::config::RuleType;
 use crate::redactions::Redaction;
 use crate::regex::ScrubbingRegexRef;
 use crate::regexes::{self, ANYTHING_REGEX, PatternType, ReplaceBehavior};
-use crate::selector::ScrubbingPii;
+use crate::selector::{ScrubbingPii, SelectorSpec};
 use crate::utils;
 
 /// Controls how scrubbing rules are applied to attributes.
@@ -37,6 +37,7 @@ pub struct PiiProcessor<'a> {
     /// Controls how rules are applied to attributes.
     attribute_mode: AttributeMode,
     compiled_config: &'a CompiledPiiConfig,
+    safe_fields: Option<&'a SelectorSpec>,
 }
 
 impl<'a> PiiProcessor<'a> {
@@ -47,12 +48,19 @@ impl<'a> PiiProcessor<'a> {
         PiiProcessor {
             compiled_config,
             attribute_mode: AttributeMode::Object,
+            safe_fields: None,
         }
     }
 
     /// Sets an `AttributeMode` on this processor.
     pub fn attribute_mode(mut self, attribute_mode: AttributeMode) -> Self {
         self.attribute_mode = attribute_mode;
+        self
+    }
+
+    /// Sets fields that are exempt from this processor's rules.
+    pub(crate) fn safe_fields(mut self, safe_fields: &'a SelectorSpec) -> Self {
+        self.safe_fields = Some(safe_fields);
         self
     }
 
@@ -67,6 +75,13 @@ impl<'a> PiiProcessor<'a> {
         };
 
         let path = state.path();
+        if self
+            .safe_fields
+            .is_some_and(|fields| fields.matches_path(&path, pii))
+        {
+            return Ok(());
+        }
+
         let key = path.key();
         let mut cached_search_string = None;
 

@@ -373,6 +373,9 @@ pub enum DiscardReason {
     /// (Relay) A trace metric that is not valid after normalization.
     InvalidTraceMetric,
 
+    /// (Relay) A session update that is invalid, and therefore not written as a session item.
+    InvalidSession,
+
     /// (Relay) An OTLP histogram data point whose sum, minimum or maximum contradict its buckets.
     InvalidOtlpAggregates,
 
@@ -478,6 +481,7 @@ impl DiscardReason {
             DiscardReason::Profiling(reason) => reason,
             DiscardReason::InvalidLog => "invalid_log",
             DiscardReason::InvalidTraceMetric => "invalid_trace_metric",
+            DiscardReason::InvalidSession => "invalid_session",
             DiscardReason::InvalidOtlpAggregates => "invalid_otlp_aggregates",
             DiscardReason::CumulativeOtlpInvalid => "cumulative_otlp_invalid",
             DiscardReason::InvalidSpan => "invalid_span",

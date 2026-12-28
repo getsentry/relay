@@ -1,3 +1,4 @@
+use relay_dynamic_config::Feature;
 use relay_event_normalization::{RequiredMode, SchemaProcessor, eap};
 use relay_event_schema::processor::{ProcessingState, ValueType, process_value};
 use relay_event_schema::protocol::{TraceMetric, TraceMetricHeader};
@@ -54,8 +55,11 @@ pub fn expand(
 /// presence and well-formedness of attributes and fields.
 pub fn normalize(metrics: &mut Managed<ExpandedTraceMetrics>, ctx: Context<'_>) {
     let settings = metrics.settings;
-    let user_agent =
-        utils::normalize::user_agent(metrics.headers.meta(), settings.infer_user_agent);
+    let meta = metrics.headers.meta();
+    let user_agent = match ctx.project_info.has_feature(Feature::SessionsV2Ingest) {
+        true => utils::normalize::user_agent_with_os(meta, settings.infer_user_agent),
+        false => utils::normalize::user_agent(meta, settings.infer_user_agent),
+    };
 
     metrics.retain_with_context(
         |metrics| (&mut metrics.metrics, &metrics.headers),
@@ -232,6 +236,99 @@ mod tests {
     use super::*;
     use crate::envelope::ContainerPayload;
     use crate::services::projects::project::ProjectInfo;
+
+    /// Expands and normalizes one metric sent from Safari on iOS, with or without Sessions v2.
+    fn normalize_from_safari(sessions_v2: bool, ingest_settings: &str) -> Annotated<TraceMetric> {
+        let envelope = format!(
+            "{{\"dsn\":\"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42\",\
+             \"user_agent\":\"Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) \
+             AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1\"}}\n\
+             {{\"type\":\"trace_metric\",\"item_count\":1,\
+             \"content_type\":\"application/vnd.sentry.items.trace-metric+json\"}}\n\
+             {{\"version\":2,{ingest_settings}\"items\":[{{\"timestamp\":{ts},\
+             \"trace_id\":\"5b8efff798038103d269b633813fc60c\",\"name\":\"ui.click\",\
+             \"type\":\"counter\",\"value\":1.0,\"attributes\":{{}}}}]}}\n",
+            ts = chrono::Utc::now().timestamp(),
+        );
+        let envelope = crate::Envelope::parse_bytes(envelope.into()).unwrap();
+        let managed = crate::managed::ManagedEnvelope::new(envelope, relay_system::Addr::dummy());
+
+        let features = match sessions_v2 {
+            true => relay_dynamic_config::FeatureSet(
+                std::iter::once(Feature::SessionsV2Ingest).collect(),
+            ),
+            false => Default::default(),
+        };
+        let project_info = ProjectInfo {
+            config: relay_dynamic_config::ProjectConfig {
+                features,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ctx = Context {
+            project_info: &project_info,
+            ..Context::for_test()
+        };
+
+        use crate::processing::Processor as _;
+        #[cfg(feature = "processing")]
+        let limiter = crate::processing::QuotaRateLimiter::new(
+            crate::services::projects::cache::ProjectCacheHandle::for_test(),
+            None,
+        );
+        #[cfg(not(feature = "processing"))]
+        let limiter = crate::processing::QuotaRateLimiter::new();
+        let processor = crate::processing::trace_metrics::TraceMetricsProcessor::new(
+            std::sync::Arc::new(limiter),
+        );
+        let mut managed = managed;
+        let metrics = processor.prepare_envelope(&mut managed).unwrap();
+        let mut metrics = expand(metrics, usize::MAX);
+        normalize(&mut metrics, ctx);
+
+        let mut result = None;
+        metrics.accept(|metrics| result = metrics.metrics.into_iter().next());
+        result.unwrap().value
+    }
+
+    fn string_attribute(metric: &Annotated<TraceMetric>, key: &str) -> Option<String> {
+        metric
+            .value()?
+            .attributes
+            .value()?
+            .get_value(key)?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn test_browser_and_os_from_user_agent() {
+        let infer = r#""ingest_settings":{"infer_ip":"auto","infer_user_agent":"auto"},"#;
+
+        let metric = normalize_from_safari(true, infer);
+        assert_eq!(
+            string_attribute(&metric, "browser.name").as_deref(),
+            Some("Mobile Safari")
+        );
+        assert_eq!(string_attribute(&metric, "os.name").as_deref(), Some("iOS"));
+        assert_eq!(
+            string_attribute(&metric, "os.version").as_deref(),
+            Some("17.1")
+        );
+
+        let metric = normalize_from_safari(false, infer);
+        assert_eq!(
+            string_attribute(&metric, "browser.name").as_deref(),
+            Some("Mobile Safari")
+        );
+        assert_eq!(string_attribute(&metric, "os.name"), None);
+
+        // An SDK that does not ask for inference gets neither.
+        let metric = normalize_from_safari(true, "");
+        assert_eq!(string_attribute(&metric, "browser.name"), None);
+        assert_eq!(string_attribute(&metric, "os.name"), None);
+    }
 
     #[test]
     fn test_expand_trace_metric_container_operations_limit() {

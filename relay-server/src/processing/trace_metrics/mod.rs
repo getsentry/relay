@@ -1,4 +1,6 @@
 use relay_cogs::{AppFeature, FeatureWeights};
+#[cfg(feature = "processing")]
+use relay_dynamic_config::Feature;
 use relay_event_normalization::eap::time::TimestampOutOfRange;
 use relay_event_schema::processor::ProcessingAction;
 use relay_event_schema::protocol::{TraceMetric, trace_metric};
@@ -203,6 +205,7 @@ impl Forward for TraceMetricOutput {
             scoping: metrics.scoping(),
             received_at: metrics.received_at(),
             retention: ctx.retention(|r| r.trace_metric.as_ref()),
+            sessions_v2_ingest: ctx.project_info.has_feature(Feature::SessionsV2Ingest),
             // Metrics submitted directly are never sampled by Relay.
             derived_sample_rates: None,
         };

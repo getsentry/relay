@@ -22,7 +22,7 @@ use crate::processing::trace_metrics::{Error, Result};
 use crate::processing::trace_metrics::{store, utils};
 use crate::processing::utils::store::{
     extract_client_sample_rate, extract_meta_attributes, extract_server_sample_rate,
-    quantities_to_trace_item_outcomes, uuid_to_item_id,
+    quantities_to_trace_item_outcomes, uuid_attribute, uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -51,6 +51,8 @@ pub struct Context {
     pub scoping: Scoping,
     /// Item retention.
     pub retention: Retention,
+    /// Whether session and conversation IDs should be written to the item.
+    pub sessions_v2_ingest: bool,
     /// For derived metrics, contains the sample rates of the item this metric was derived from.
     pub derived_sample_rates: Option<SampleRates>,
 }
@@ -109,6 +111,14 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         .or_else(|| extract_client_sample_rate(&attrs))
         .unwrap_or(1.0);
     let server_sample_rate = derived_sample_rates.server.unwrap_or(1.0);
+    let (session_id, conversation_id) = if ctx.sessions_v2_ingest {
+        (
+            uuid_attribute(&attrs, "session.id"),
+            uuid_attribute(&attrs, "gen_ai.conversation.id"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
 
     let trace_item = TraceItem {
         item_type: TraceItemType::Metric.into(),
@@ -120,11 +130,12 @@ pub fn convert(metric: WithHeader<TraceMetric>, ctx: &Context) -> Result<StoreTr
         timestamp: Some(ts(timestamp.0)),
         trace_id: required!(metric.trace_id).to_string(),
         item_id: uuid_to_item_id(Uuid::new_v7(timestamp.into())),
+        session_id,
+        conversation_id,
         attributes: attributes(meta, attrs, fields),
         client_sample_rate,
         server_sample_rate,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -321,6 +332,7 @@ pub fn produce_webvitals_metrics(
     s: processing::StoreHandle<'_>,
     span: &Managed<Box<crate::services::store::StoreSpanV2>>,
     metrics: Vec<TraceMetric>,
+    sessions_v2_ingest: bool,
 ) {
     for metric in metrics {
         let trace_metric_headers = trace_metric::TraceMetricHeader {
@@ -342,6 +354,7 @@ pub fn produce_webvitals_metrics(
                     standard: span.retention_days,
                     downsampled: span.downsampled_retention_days,
                 },
+                sessions_v2_ingest,
                 // Carry sample rates from the origin span so that metrics can be extrapolated.
                 derived_sample_rates: Some(SampleRates::from_span(&span.item)),
             },
@@ -393,6 +406,7 @@ mod tests {
                 standard: 42,
                 downsampled: 43,
             },
+            sessions_v2_ingest: false,
             derived_sample_rates: None,
         }
     }

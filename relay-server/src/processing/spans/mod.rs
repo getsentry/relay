@@ -295,6 +295,7 @@ impl Forward for SpanOutput {
             Self::Indexed(spans) => spans,
         };
 
+        let sessions_v2_ingest = ctx.project_info.has_feature(Feature::SessionsV2Ingest);
         let ctx = store::Context {
             server_sample_rate: spans.server_sample_rate,
             retention: ctx.retention(|r| r.span.as_ref()),
@@ -306,7 +307,12 @@ impl Forward for SpanOutput {
                 Either::Left(span) => {
                     if let Ok(span) = span.try_map(|span, _| store::convert(span, &ctx)) {
                         if let Some(metrics) = relay_spans::extract_web_vital_metrics(&span.item) {
-                            processing::trace_metrics::produce_webvitals_metrics(s, &span, metrics);
+                            processing::trace_metrics::produce_webvitals_metrics(
+                                s,
+                                &span,
+                                metrics,
+                                sessions_v2_ingest,
+                            );
                         }
                         s.send_to_store(span);
                     }

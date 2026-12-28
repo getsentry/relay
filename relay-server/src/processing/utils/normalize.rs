@@ -17,6 +17,15 @@ pub fn user_agent(meta: &RequestMeta, infer: bool) -> eap::UserAgentNormalizer {
     )
 }
 
+/// Like [`user_agent`], but also derives `os.name` and `os.version`, as session items get them.
+pub fn user_agent_with_os(meta: &RequestMeta, infer: bool) -> eap::UserAgentNormalizer {
+    let hints = meta.client_hints();
+    user_agent(meta, infer).with_os(
+        infer.then_some(hints.sec_ch_ua_platform).flatten(),
+        infer.then_some(hints.sec_ch_ua_platform_version).flatten(),
+    )
+}
+
 /// Utility to create an [`eap::time::Config`].
 pub fn time_config<F>(headers: &EnvelopeHeaders, f: F, ctx: Context<'_>) -> eap::time::Config
 where

@@ -69,6 +69,7 @@ impl Forward for TransactionOutput {
         let performance_issues_spans = ctx
             .project_info
             .has_feature(Feature::PerformanceIssuesSpans);
+        let sessions_v2_ingest = ctx.project_info.has_feature(Feature::SessionsV2Ingest);
 
         if let Some(spans) = spans {
             let event_id = transaction.headers.event_id();
@@ -87,7 +88,10 @@ impl Forward for TransactionOutput {
 
                     if let Some(metrics) = relay_spans::extract_web_vital_metrics(&span.item) {
                         crate::processing::trace_metrics::produce_webvitals_metrics(
-                            s, &span, metrics,
+                            s,
+                            &span,
+                            metrics,
+                            sessions_v2_ingest,
                         );
                     }
 

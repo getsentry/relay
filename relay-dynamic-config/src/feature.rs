@@ -137,6 +137,14 @@ pub enum Feature {
     /// Serialized as `projects:resumable-uploads`.
     #[serde(rename = "projects:resumable-uploads")]
     ResumableUpload,
+    /// Enable Sessions v2 ingestion.
+    ///
+    /// Writes one `TRACE_ITEM_TYPE_USER_SESSION` item per session update, keeps the session
+    /// `attributes`, and sets `session_id` on logs, spans and trace metrics.
+    ///
+    /// Serialized as `organizations:sessions-v2-ingest`.
+    #[serde(rename = "organizations:sessions-v2-ingest")]
+    SessionsV2Ingest,
 
     // Deprecated features. Keep these after all in-use features.
     /// This feature has graduated and is hard-coded for external Relays.

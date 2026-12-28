@@ -156,6 +156,7 @@ def test_category_unit_mapping():
         DataCategory.TRACE_METRIC,
         DataCategory.SEER_USER,
         DataCategory.SNAPSHOT_IMAGE,
+        DataCategory.SESSION_ITEM,
     ]
     for category in count_categories:
         assert (

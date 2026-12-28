@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::envelope::WithHeader;
 use crate::processing::logs::{Error, Result};
 use crate::processing::utils::store::{
-    extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes, uuid_to_item_id,
+    extract_meta_attributes, proto_timestamp, quantities_to_trace_item_outcomes, uuid_attribute,
+    uuid_to_item_id,
 };
 use crate::processing::{self, Counted, Retention};
 use crate::services::outcome::DiscardReason;
@@ -40,6 +41,8 @@ pub struct Context {
     pub scoping: Scoping,
     /// Item retention.
     pub retention: Retention,
+    /// Whether session and conversation IDs should be written to the item.
+    pub sessions_v2_ingest: bool,
 }
 
 pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem> {
@@ -55,6 +58,14 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
 
     let meta = extract_meta_attributes(&log, &log.attributes);
     let attrs = log.attributes.0.unwrap_or_default();
+    let (session_id, conversation_id) = if ctx.sessions_v2_ingest {
+        (
+            uuid_attribute(&attrs, "session.id"),
+            uuid_attribute(&attrs, "gen_ai.conversation.id"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     let fields = FieldAttributes {
         level: required!(log.level),
         timestamp,
@@ -73,11 +84,12 @@ pub fn convert(log: WithHeader<OurLog>, ctx: &Context) -> Result<StoreTraceItem>
         timestamp: Some(proto_timestamp(timestamp.0)),
         trace_id: required!(log.trace_id).to_string(),
         item_id: uuid_to_item_id(Uuid::new_v7(timestamp.into())),
+        session_id,
+        conversation_id,
         attributes: attributes(meta, attrs, fields),
         client_sample_rate: 1.0,
         server_sample_rate: 1.0,
         outcomes: Some(quantities_to_trace_item_outcomes(quantities, ctx.scoping)),
-        ..Default::default()
     };
 
     Ok(StoreTraceItem { trace_item })
@@ -216,6 +228,69 @@ mod tests {
                 standard: 42,
                 downsampled: 43,
             },
+            sessions_v2_ingest: false,
+        }
+    }
+
+    #[test]
+    fn test_session_and_conversation_ids() {
+        let session_id = "123e4567-e89b-12d3-a456-426614174000";
+        let conversation_id = "123e4567-e89b-12d3-a456-426614174001";
+        let valid_session = serde_json::json!({
+            "value": session_id.to_uppercase(),
+            "type": "string"
+        });
+        let valid_conversation = serde_json::json!({
+            "value": conversation_id,
+            "type": "string"
+        });
+        let invalid = serde_json::json!({"value": "not-a-uuid", "type": "string"});
+        let non_string = serde_json::json!({"value": 42, "type": "integer"});
+
+        for (sessions_v2_ingest, session, conversation, expected_session, expected_conversation) in [
+            (
+                true,
+                valid_session.clone(),
+                valid_conversation.clone(),
+                session_id,
+                conversation_id,
+            ),
+            (
+                true,
+                invalid.clone(),
+                valid_conversation.clone(),
+                "",
+                conversation_id,
+            ),
+            (true, valid_session.clone(), invalid, session_id, ""),
+            (true, non_string.clone(), non_string, "", ""),
+            (
+                true,
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                "",
+                "",
+            ),
+            (false, valid_session, valid_conversation, "", ""),
+        ] {
+            let ctx = Context {
+                sessions_v2_ingest,
+                ..test_context()
+            };
+            let log = ourlog!({
+                "timestamp": 946684800.0,
+                "level": "info",
+                "trace_id": "5B8EFFF798038103D269B633813FC60C",
+                "body": "Example log record",
+                "attributes": {
+                    "session.id": session,
+                    "gen_ai.conversation.id": conversation
+                }
+            });
+
+            let item = convert(log, &ctx).unwrap();
+            assert_eq!(item.trace_item.session_id, expected_session);
+            assert_eq!(item.trace_item.conversation_id, expected_conversation);
         }
     }
 

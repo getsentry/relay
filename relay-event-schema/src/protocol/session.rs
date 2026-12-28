@@ -2,12 +2,12 @@ use std::fmt::{self, Display};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use relay_protocol::{Getter, Val};
-use serde::{Deserialize, Serialize};
+use relay_protocol::{Annotated, Getter, Val};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::protocol::IpAddr;
 use crate::protocol::utils::null_to_default;
+use crate::protocol::{Attributes, IpAddr};
 
 /// The type of session event we're dealing with.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Default)]
@@ -146,6 +146,12 @@ pub struct SessionAttributes {
     /// The user agent of the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+
+    /// The country of the user, which Relay derives from `ip_address`.
+    ///
+    /// This is not part of the session payload.
+    #[serde(skip)]
+    pub country_code: Option<String>,
 }
 
 impl Getter for SessionAttributes {
@@ -153,6 +159,7 @@ impl Getter for SessionAttributes {
         Some(match path.strip_prefix("event.")? {
             "release" => self.release.as_str().into(),
             "environment" => self.environment.as_deref()?.into(),
+            "user.geo.country_code" => self.country_code.as_deref()?.into(),
             _ => return None,
         })
     }
@@ -226,6 +233,41 @@ pub struct SessionUpdate {
         skip_serializing_if = "AbnormalMechanism::is_none"
     )]
     pub abnormal_mechanism: AbnormalMechanism,
+    /// Arbitrary session attributes, in the same shape as span and log attributes.
+    ///
+    /// Serialized as the top-level `attributes` key. Not to be confused with
+    /// [`Self::attributes`], which holds the fixed `attrs` object.
+    #[serde(
+        rename = "attributes",
+        default,
+        deserialize_with = "deserialize_annotated_attributes",
+        serialize_with = "serialize_annotated_attributes",
+        skip_serializing_if = "is_empty_annotated"
+    )]
+    pub custom_attributes: Annotated<Attributes>,
+}
+
+fn deserialize_annotated_attributes<'de, D>(
+    deserializer: D,
+) -> Result<Annotated<Attributes>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Annotated::deserialize_with_meta(deserializer)
+}
+
+fn serialize_annotated_attributes<S>(
+    attributes: &Annotated<Attributes>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    attributes.serialize_with_meta(serializer)
+}
+
+fn is_empty_annotated(attributes: &Annotated<Attributes>) -> bool {
+    attributes.value().is_none() && attributes.meta().is_empty()
 }
 
 impl SessionUpdate {
@@ -480,7 +522,9 @@ mod tests {
                 environment: None,
                 ip_address: None,
                 user_agent: None,
+                country_code: None,
             },
+            custom_attributes: Annotated::empty(),
         };
 
         let mut parsed = SessionUpdate::parse(json.as_bytes()).unwrap();
@@ -540,7 +584,9 @@ mod tests {
                 environment: Some("production".to_owned()),
                 ip_address: Some(IpAddr::parse("::1").unwrap()),
                 user_agent: Some("Firefox/72.0".to_owned()),
+                country_code: None,
             },
+            custom_attributes: Annotated::empty(),
         };
 
         assert_eq!(update, SessionUpdate::parse(json.as_bytes()).unwrap());
@@ -637,6 +683,59 @@ mod tests {
             None
         );
         assert_eq!(update.get_value("release"), None);
+    }
+
+    #[test]
+    fn test_session_update_custom_attributes() {
+        let json = r#"{
+  "sid": "8333339f-5675-4f89-a9a0-1c935255ab58",
+  "started": "2020-02-07T14:16:00Z",
+  "attrs": {
+    "release": "sentry-test@1.0.0"
+  },
+  "attributes": {
+    "session.lifecycle": {"type": "string", "value": "page"},
+    "flags.new_checkout": {"type": "boolean", "value": true},
+    "cart.items": {"type": "integer", "value": 3}
+  }
+}"#;
+
+        let update = SessionUpdate::parse(json.as_bytes()).unwrap();
+        let attributes = update.custom_attributes.value().unwrap();
+        assert_eq!(
+            attributes.get_value("session.lifecycle"),
+            Some(&relay_protocol::Value::String("page".to_owned()))
+        );
+        assert_eq!(
+            attributes.get_value("flags.new_checkout"),
+            Some(&relay_protocol::Value::Bool(true))
+        );
+        assert_eq!(
+            attributes.get_value("cart.items"),
+            Some(&relay_protocol::Value::I64(3))
+        );
+
+        // The attributes survive a roundtrip, so forwarding Relays keep them.
+        let serialized = update.serialize().unwrap();
+        let reparsed = SessionUpdate::parse(&serialized).unwrap();
+        assert_eq!(reparsed, update);
+    }
+
+    #[test]
+    fn test_session_update_without_custom_attributes() {
+        let json = r#"{
+  "sid": "8333339f-5675-4f89-a9a0-1c935255ab58",
+  "started": "2020-02-07T14:16:00Z",
+  "attrs": {
+    "release": "sentry-test@1.0.0"
+  }
+}"#;
+
+        let update = SessionUpdate::parse(json.as_bytes()).unwrap();
+        assert!(update.custom_attributes.value().is_none());
+
+        let serialized = String::from_utf8(update.serialize().unwrap()).unwrap();
+        assert!(!serialized.contains("\"attributes\""));
     }
 
     #[test]

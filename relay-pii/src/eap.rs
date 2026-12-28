@@ -7,7 +7,7 @@ use relay_event_schema::processor::{
 };
 use relay_protocol::Annotated;
 
-use crate::{AttributeMode, PiiConfig, PiiProcessor};
+use crate::{AttributeMode, PiiConfig, PiiProcessor, SelectorSpec};
 
 /// Scrubs an EAP item (such as an `OurLog` or `SpanV2`) with the given PII configs.
 pub fn scrub<T: ProcessValue>(
@@ -15,6 +15,35 @@ pub fn scrub<T: ProcessValue>(
     item: &mut Annotated<T>,
     advanced_rules: Option<&PiiConfig>,
     legacy_rule: Option<&PiiConfig>,
+) -> ProcessingResult {
+    scrub_impl(value_type, item, advanced_rules, legacy_rule, None)
+}
+
+/// Scrubs an EAP item, excluding `safe_fields` from legacy rules.
+///
+/// Advanced rules still apply to safe fields.
+pub fn scrub_with_safe_fields<T: ProcessValue>(
+    value_type: ValueType,
+    item: &mut Annotated<T>,
+    advanced_rules: Option<&PiiConfig>,
+    legacy_rule: Option<&PiiConfig>,
+    safe_fields: &SelectorSpec,
+) -> ProcessingResult {
+    scrub_impl(
+        value_type,
+        item,
+        advanced_rules,
+        legacy_rule,
+        Some(safe_fields),
+    )
+}
+
+fn scrub_impl<'a, T: ProcessValue>(
+    value_type: ValueType,
+    item: &mut Annotated<T>,
+    advanced_rules: Option<&'a PiiConfig>,
+    legacy_rule: Option<&'a PiiConfig>,
+    safe_fields: Option<&'a SelectorSpec>,
 ) -> ProcessingResult {
     let state = ProcessingState::root().enter_borrowed("", None, [value_type]);
 
@@ -29,6 +58,9 @@ pub fn scrub<T: ProcessValue>(
         let mut processor = PiiProcessor::new(config.compiled())
             // For "legacy" rules we want to identify attributes with their values.
             .attribute_mode(AttributeMode::ValueOnly);
+        if let Some(safe_fields) = safe_fields {
+            processor = processor.safe_fields(safe_fields);
+        }
         process_value(item, &mut processor, &state)?;
     }
 

@@ -1,7 +1,9 @@
 use std::cell::OnceCell;
 
-use relay_conventions::attributes::{BROWSER__NAME, BROWSER__VERSION, USER_AGENT__ORIGINAL};
-use relay_event_schema::protocol::{Attributes, BrowserContext};
+use relay_conventions::attributes::{
+    BROWSER__NAME, BROWSER__VERSION, OS__NAME, OS__VERSION, USER_AGENT__ORIGINAL,
+};
+use relay_event_schema::protocol::{Attributes, BrowserContext, OsContext};
 use relay_protocol::{Annotated, Value};
 
 use crate::{ClientHints, FromUserAgentInfo as _};
@@ -19,6 +21,15 @@ pub struct UserAgentNormalizer {
     sec_ch_ua: Option<String>,
     hints: OnceCell<Option<Browser>>,
     user_agent: OnceCell<Option<Browser>>,
+    /// Set by [`Self::with_os`]: the OS is derived as well.
+    os: Option<OsSource>,
+}
+
+/// Where [`UserAgentNormalizer`] derives the OS from, when asked to.
+struct OsSource {
+    sec_ch_ua_platform: Option<String>,
+    sec_ch_ua_platform_version: Option<String>,
+    transport: OnceCell<Option<Os>>,
 }
 
 impl UserAgentNormalizer {
@@ -30,16 +41,79 @@ impl UserAgentNormalizer {
             sec_ch_ua: sec_ch_ua.map(str::to_owned),
             hints: OnceCell::new(),
             user_agent: OnceCell::new(),
+            os: None,
         }
+    }
+
+    /// Also derives `os.name` and `os.version`, as session items get them.
+    ///
+    /// The OS comes from an explicit `user_agent.original` attribute, else from the platform
+    /// client hints or the transport user agent. Pass the hints only when transport inference is
+    /// enabled, as for [`Self::new`].
+    pub fn with_os(
+        mut self,
+        sec_ch_ua_platform: Option<&str>,
+        sec_ch_ua_platform_version: Option<&str>,
+    ) -> Self {
+        self.os = Some(OsSource {
+            sec_ch_ua_platform: sec_ch_ua_platform.map(str::to_owned),
+            sec_ch_ua_platform_version: sec_ch_ua_platform_version.map(str::to_owned),
+            transport: OnceCell::new(),
+        });
+        self
     }
 
     /// Normalizes the user agent/client information into [`Attributes`].
     ///
     /// Does not modify the attributes if there is already browser information present,
     /// to preserve original values. An explicit user agent takes precedence over both transport
-    /// headers.
+    /// headers. The same holds for the OS, when [`Self::with_os`] asks for it.
     pub fn normalize(&self, attributes: &mut Annotated<Attributes>) {
         let attributes = attributes.get_or_insert_with(Default::default);
+
+        if let Some(os) = &self.os {
+            self.normalize_os(os, attributes);
+        }
+
+        self.normalize_browser(attributes);
+    }
+
+    /// Runs before [`Self::normalize_browser`], which writes the transport user agent into
+    /// `user_agent.original`: only an explicit attribute counts as the item's own.
+    fn normalize_os(&self, source: &OsSource, attributes: &mut Attributes) {
+        if attributes.contains_key(OS__NAME) || attributes.contains_key(OS__VERSION) {
+            return;
+        }
+
+        let os = if attributes.contains_key(USER_AGENT__ORIGINAL) {
+            // Even an invalid explicit attribute prevents transport inference.
+            attributes
+                .get_value(USER_AGENT__ORIGINAL)
+                .and_then(Value::as_str)
+                .and_then(Os::from_user_agent)
+        } else {
+            source
+                .transport
+                .get_or_init(|| {
+                    Os::from_hints(ClientHints {
+                        sec_ch_ua_platform: source.sec_ch_ua_platform.as_deref(),
+                        sec_ch_ua_platform_version: source.sec_ch_ua_platform_version.as_deref(),
+                        ..Default::default()
+                    })
+                    .or_else(|| Os::from_user_agent(self.transport_user_agent.as_deref()?))
+                })
+                .clone()
+        };
+
+        if let Some(os) = os {
+            attributes.insert(OS__NAME, os.name);
+            if os.version.value().is_some() {
+                attributes.insert(OS__VERSION, os.version);
+            }
+        }
+    }
+
+    fn normalize_browser(&self, attributes: &mut Attributes) {
         if attributes.contains_key(BROWSER__NAME) || attributes.contains_key(BROWSER__VERSION) {
             return;
         }
@@ -116,6 +190,35 @@ impl Browser {
     }
 }
 
+#[derive(Clone)]
+struct Os {
+    name: Annotated<String>,
+    version: Annotated<String>,
+}
+
+impl Os {
+    fn from_hints(hints: ClientHints<&str>) -> Option<Self> {
+        Self::from_context(OsContext::parse_client_hints(&hints)?)
+    }
+
+    fn from_user_agent(user_agent: &str) -> Option<Self> {
+        Self::from_context(OsContext::parse_user_agent(user_agent)?)
+    }
+
+    fn from_context(os: OsContext) -> Option<Self> {
+        if !browser_fields_fit(
+            os.name.value().map(String::as_str),
+            os.version.value().map(String::as_str),
+        ) {
+            return None;
+        }
+        Some(Self {
+            name: os.name,
+            version: os.version,
+        })
+    }
+}
+
 fn browser_fields_fit(name: Option<&str>, version: Option<&str>) -> bool {
     [name, version]
         .into_iter()
@@ -130,6 +233,69 @@ mod tests {
     use super::*;
 
     const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    const SAFARI_IOS_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1";
+
+    fn string<'a>(attributes: &'a Annotated<Attributes>, key: &str) -> Option<&'a str> {
+        attributes.value()?.get_value(key).and_then(Value::as_str)
+    }
+
+    #[test]
+    fn test_os_from_explicit_user_agent() {
+        // The item's own user agent wins over the transport's, for the browser and the OS.
+        let normalizer =
+            UserAgentNormalizer::new(Some(CHROME_USER_AGENT), None).with_os(None, None);
+        let mut attributes = Attributes::default();
+        attributes.insert(USER_AGENT__ORIGINAL, SAFARI_IOS_USER_AGENT);
+        let mut attributes = Annotated::new(attributes);
+        normalizer.normalize(&mut attributes);
+
+        assert_eq!(string(&attributes, BROWSER__NAME), Some("Mobile Safari"));
+        assert_eq!(string(&attributes, OS__NAME), Some("iOS"));
+        assert_eq!(string(&attributes, OS__VERSION), Some("17.1"));
+    }
+
+    #[test]
+    fn test_os_from_transport() {
+        let normalizer =
+            UserAgentNormalizer::new(Some(CHROME_USER_AGENT), None).with_os(None, None);
+        let mut attributes = Annotated::default();
+        normalizer.normalize(&mut attributes);
+
+        assert_eq!(string(&attributes, BROWSER__NAME), Some("Chrome"));
+        assert_eq!(string(&attributes, OS__NAME), Some("Mac OS X"));
+        assert_eq!(string(&attributes, OS__VERSION), Some(">=10.15.7"));
+    }
+
+    #[test]
+    fn test_os_from_platform_hints() {
+        let normalizer = UserAgentNormalizer::new(Some(CHROME_USER_AGENT), None)
+            .with_os(Some(r#""Windows""#), Some(r#""15.0.0""#));
+        let mut attributes = Annotated::default();
+        normalizer.normalize(&mut attributes);
+
+        assert_eq!(string(&attributes, OS__NAME), Some("Windows"));
+        assert_eq!(string(&attributes, OS__VERSION), Some("15.0.0"));
+    }
+
+    #[test]
+    fn test_os_keeps_existing_and_skips_unknown() {
+        let normalizer =
+            UserAgentNormalizer::new(Some(CHROME_USER_AGENT), None).with_os(None, None);
+        let mut attributes = Attributes::default();
+        attributes.insert(OS__NAME, "Linux");
+        let mut attributes = Annotated::new(attributes);
+        normalizer.normalize(&mut attributes);
+        assert_eq!(string(&attributes, OS__NAME), Some("Linux"));
+        assert_eq!(string(&attributes, OS__VERSION), None);
+
+        // An explicit user agent nobody knows prevents inference from the transport.
+        let mut attributes = Attributes::default();
+        attributes.insert(USER_AGENT__ORIGINAL, "not a user agent");
+        let mut attributes = Annotated::new(attributes);
+        normalizer.normalize(&mut attributes);
+        assert_eq!(string(&attributes, OS__NAME), None);
+        assert_eq!(string(&attributes, BROWSER__NAME), None);
+    }
 
     #[test]
     fn test_browser_from_hints_rejects_oversized_name() {
