@@ -1,4 +1,4 @@
-use relay_protocol::{Annotated, Empty, FromValue, IntoValue, Object, Value};
+use relay_protocol::{Annotated, Empty, FromValue, IntoValue, Object, RemarkType, Value};
 
 use crate::processor::ProcessValue;
 use crate::protocol::{IpAddr, LenientString};
@@ -26,6 +26,19 @@ pub struct Geo {
     /// Additional arbitrary fields for forwards compatibility.
     #[metastructure(additional_properties)]
     pub other: Object<Value>,
+}
+
+/// Returns a usable identifier. A shared mask or replacement would group unrelated users.
+pub fn user_identifier<T: Empty>(field: &Annotated<T>) -> Option<&T> {
+    let value = field.value().filter(|value| !value.is_empty())?;
+    let usable = field.meta().iter_remarks().all(|remark| match remark.ty {
+        RemarkType::Annotated | RemarkType::Pseudonymized => true,
+        RemarkType::Substituted
+        | RemarkType::Removed
+        | RemarkType::Masked
+        | RemarkType::Encrypted => false,
+    });
+    usable.then_some(value)
 }
 
 /// Information about the user who triggered an event.
