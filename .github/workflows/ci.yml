@@ -80,9 +80,6 @@ jobs:
       - name: Run prek
         run: .venv/bin/prek run --all-files
 
-      - name: Test workflow scripts
-        run: .venv/bin/pytest .github/workflows/scripts
-
       # running lint-python will unnecessarily go through setup-venv via devenv
       # we want to take advantage of cached action-setup-venv
       - run: make style-rust lint-rust
@@ -687,11 +684,6 @@ jobs:
     if: "!startsWith(github.ref, 'refs/heads/release-library/') && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && needs.build-setup.outputs.full_ci == 'true'"
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/workflows/scripts
-
       - name: Google Auth
         id: auth
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
@@ -731,7 +723,15 @@ jobs:
           # since their chunk cleanup would fail on delete
           CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED: false
           IMAGE_NAME: ${{ matrix.image_name }}
-        run: python3 .github/workflows/scripts/upload_gocd_assets.py
+        run: |
+          set -euxo pipefail
+          VERSION="$(docker run --rm "us-central1-docker.pkg.dev/internal-sentry/relay/${IMAGE_NAME}:${REVISION}" --version | cut -d" " -f2)"
+          echo "${IMAGE_NAME}@${VERSION}+${REVISION}" > release-name
+
+          for PLATFORM in "linux/amd64" "linux/arm64"; do
+            gcloud storage cp --no-clobber $PLATFORM/relay-debug.zip $PLATFORM/relay.src.zip ./release-name \
+              "gs://dicd-team-devinfra-cd--relay/deployment-assets/${REVISION}/${IMAGE_NAME}/${PLATFORM}/"
+          done
 
   test_integration:
     needs: build-setup
