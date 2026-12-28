@@ -28,6 +28,9 @@ jobs:
     needs: build-setup
     name: Lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # lists changed files
     env:
       RUSTFLAGS: ${{ needs.build-setup.outputs.rustflags }}
       SSH_PRIVATE_KEY: ${{ secrets.RELAY_PRIVATE_SSH_PRIVATE_KEY }}
@@ -42,6 +45,15 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Get changed files
+        id: changes
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          list-files: json
+          filters: |
+            all:
+              - added|modified: '**/*'
 
       - name: Setup SSH agent
         if: env.SSH_PRIVATE_KEY != ''
@@ -78,7 +90,12 @@ jobs:
         run: .venv/bin/prek prepare-hooks
 
       - name: Run prek
-        run: .venv/bin/prek run --all-files
+        env:
+          CHANGED_FILES: ${{ steps.changes.outputs.all_files }}
+        run: |
+          jq '.[]' --raw-output <<< "$CHANGED_FILES" |
+            # Run prek to lint and format check files that were changed (but not deleted)
+            xargs -d '\n' .venv/bin/prek run --files
 
       # running lint-python will unnecessarily go through setup-venv via devenv
       # we want to take advantage of cached action-setup-venv
