@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Internal**:
+
+- Upgrade the statically linked OpenSSL in Linux builds from 3.6 to 4.1. ([#6906](https://github.com/getsentry/relay/pull/6906))
+
 ## 26.12.2
 
 - No documented changes.
