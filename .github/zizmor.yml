@@ -1,0 +1,25 @@
+# Config for zizmor (https://docs.zizmor.sh). Each ignore below is a finding we
+# accept on purpose. Say why when you add one.
+rules:
+  bot-conditions:
+    ignore:
+      # `github.actor == 'dependabot[bot]'` selects the path without push access,
+      # which builds the image locally. Spoofing the actor grants nothing.
+      - ci.yml
+  cache-poisoning:
+    ignore:
+      # Caches that pull request runs write stay scoped to that pull request, so
+      # merge queue and release branch runs can't restore them.
+      - ci.yml
+  self-repository:
+    ignore:
+      # The setup-sentry action is copied from the Sentry checkout at runtime, so
+      # it exists only in the workspace.
+      - ci.yml
+  unpinned-uses:
+    config:
+      policies:
+        # The end-to-end test must run against the current self-hosted, and a
+        # pin would drift from it.
+        getsentry/self-hosted: ref-pin
+        "*": hash-pin

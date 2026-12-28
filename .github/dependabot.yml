@@ -1,12 +1,12 @@
 version: 2
 updates:
-  - package-ecosystem: cargo
+  - package-ecosystem: cargo # zizmor: ignore[dependabot-cooldown] cooldowns do not apply to security updates
     open-pull-requests-limit: 0 # security updates only
     directory: "/"
     schedule:
       interval: daily
 
-  - package-ecosystem: "docker"
+  - package-ecosystem: "docker" # zizmor: ignore[dependabot-cooldown] cooldowns do not apply to security updates
     directory: "/"
     schedule:
       interval: "daily"
@@ -17,3 +17,5 @@ updates:
     schedule:
       # Check for updates to GitHub Actions every week
       interval: "weekly"
+    cooldown:
+      default-days: 7
