@@ -33,11 +33,10 @@ pub fn user_identifier<T: Empty>(field: &Annotated<T>) -> Option<&T> {
     let value = field.value().filter(|value| !value.is_empty())?;
     let usable = field.meta().iter_remarks().all(|remark| match remark.ty {
         RemarkType::Annotated | RemarkType::Pseudonymized => true,
-        // A trimmed prefix can still identify a user. An ellipsis alone cannot.
-        RemarkType::Substituted => {
-            remark.rule_id() == "!limit" && matches!(remark.range, Some((1.., _)))
-        }
-        RemarkType::Removed | RemarkType::Masked | RemarkType::Encrypted => false,
+        RemarkType::Substituted
+        | RemarkType::Removed
+        | RemarkType::Masked
+        | RemarkType::Encrypted => false,
     });
     usable.then_some(value)
 }

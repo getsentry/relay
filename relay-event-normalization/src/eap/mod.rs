@@ -2721,7 +2721,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_sentry_user_keeps_trimmed_prefix() {
+    fn test_normalize_sentry_user_skips_trimmed_identifiers() {
         let user = normalized_sentry_user(
             r#"{
               "user.id": {"type": "string", "value": "..."},
@@ -2732,7 +2732,7 @@ mod tests {
               }
             }"#,
         );
-        assert_eq!(user.as_deref(), Some("username:abc..."));
+        assert_eq!(user, None);
     }
 
     #[test]
