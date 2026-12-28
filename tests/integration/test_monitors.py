@@ -2,27 +2,18 @@ import base64
 import json
 
 import pytest
+from requests.exceptions import HTTPError
 from sentry_relay.consts import DataCategory
 from sentry_sdk.envelope import Envelope, Item, PayloadRef
 
 from .consts import Outcome
 
 
-def generate_check_in(slug):
-    return {
-        "check_in_id": "a460c25ff2554577b920fcfacae4e5eb",
-        "monitor_slug": slug,
-        "status": "in_progress",
-        "duration": 21.0,
-    }
-
-
 def test_monitor_ingest(mini_sentry, relay):
     relay = relay(mini_sentry)
     mini_sentry.add_basic_project_config(42)
 
-    check_in = generate_check_in("my-monitor")
-    relay.send_check_in(42, check_in)
+    relay.send_check_in(42, "my-monitor")
 
     envelope = mini_sentry.get_captured_envelope()
     assert len(envelope.items) == 1
@@ -45,8 +36,7 @@ def test_monitors_with_processing(
     mini_sentry.add_basic_project_config(42)
     monitors_consumer = monitors_consumer()
 
-    check_in = generate_check_in("my-monitor")
-    relay.send_check_in(42, check_in)
+    relay.send_check_in(42, "my-monitor")
 
     check_in, message = monitors_consumer.get_check_in()
     assert message["message_type"] == "check_in"
@@ -193,9 +183,7 @@ def test_monitor_forwards_dimensions_header(mini_sentry, relay):
     relay = relay(mini_sentry)
     mini_sentry.add_basic_project_config(42)
 
-    check_in = generate_check_in("My Monitor")
-    check_in["environment"] = "production"
-    relay.send_check_in(42, check_in)
+    relay.send_check_in(42, "My Monitor", environment="production")
 
     envelope = mini_sentry.get_captured_envelope()
     assert len(envelope.items) == 1
@@ -209,7 +197,7 @@ def test_monitor_forwards_dimensions_header(mini_sentry, relay):
 @pytest.mark.parametrize("with_header", [True, False])
 def test_monitor_fast_path_uses_dimensions_header(mini_sentry, relay, with_header):
     """
-    The fast path must enforce dimensioned quotas from the item's `dimensions` header alone.
+    The fast path must enforce dimensioned quotas using the slug and environment headers.
 
     The payload is invalid JSON, so the two paths are distinguishable by outcome: the fast path
     never parses the payload and rate limits the check-in, while the processor rejects it as
@@ -247,3 +235,62 @@ def test_monitor_fast_path_uses_dimensions_header(mini_sentry, relay, with_heade
         assert outcome["reason"] == "invalid_json"
 
     assert mini_sentry.captured_envelopes.empty()
+
+
+def test_dimensionless_rate_limit_header(mini_sentry, relay):
+    relay = relay(mini_sentry)
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["quotas"] = [
+        {
+            "categories": ["monitor"],
+            "limit": 0,
+            "reasonCode": "monitor_limit",
+        },
+    ]
+
+    # Wait until the project config is available for synchronous quota checks.
+    relay.send_event(42, {"message": "warm up"})
+    mini_sentry.get_captured_envelope()
+
+    with pytest.raises(HTTPError) as e:
+        relay.send_check_in(42, "cron1")
+
+    rate_limit_header = e.value.response.headers["x-sentry-rate-limits"]
+    assert rate_limit_header == "60:monitor:organization:monitor_limit"
+
+
+def test_dimensioned_rate_limit_header(mini_sentry, relay):
+    relay = relay(mini_sentry)
+    project = mini_sentry.add_basic_project_config(42)
+    project["config"]["quotas"] = [
+        {
+            "categories": ["monitor"],
+            # dimensioned rate limits with a limit of 0 do not make sense, but are useful for testing.
+            "limit": 0,
+            "reasonCode": "monitor_limit",
+            "groupBy": {
+                "maxCardinality": 100,
+                "dimensions": ["checkInSlug", "checkInEnvironment"],
+            },
+        },
+    ]
+    project["config"]["features"] = ["projects:dimensioned-rate-limit-header"]
+
+    # No 429 is returned when the cache is cold:
+    response = relay.send_check_in(42, "cron1", environment="My Environment", version=8)
+    assert "x-sentry-rate-limits" not in response.headers
+    mini_sentry.get_outcomes(n=1)
+
+    # No 429 is returned for old SDKs:
+    relay.send_check_in(42, "cron1", environment="My Environment", version=7)
+    assert "x-sentry-rate-limits" not in response.headers
+
+    # 429 is returned for new SDKs (protocol version 8):
+    with pytest.raises(HTTPError) as e:
+        relay.send_check_in(42, "cron1", environment="My Environment", version=8)
+
+    assert e.value.response.status_code == 429
+    rate_limit_header = e.value.response.headers["x-sentry-rate-limits"]
+    assert rate_limit_header == (
+        "60:monitor:organization:monitor_limit::environment=My+Environment&slug=cron1"
+    )

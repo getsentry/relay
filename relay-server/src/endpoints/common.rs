@@ -10,7 +10,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use relay_config::{ConfigSnapshot, RelayMode};
 use relay_event_schema::protocol::{EventId, EventType};
-use relay_quotas::{DataCategory, PropagatableRateLimits, RateLimits};
+use relay_quotas::{DataCategory, RateLimits};
 use relay_statsd::metric;
 use relay_system::Addr;
 use serde::Deserialize;
@@ -111,7 +111,7 @@ pub enum BadStoreRequest {
     #[error(
         "Sentry dropped data due to a quota or internal rate limit being reached. This will not affect your application. See https://docs.sentry.io/product/accounts/quotas/ for more information."
     )]
-    RateLimited(PropagatableRateLimits),
+    RateLimited(RateLimits),
 
     #[error("event submission rejected with_reason: {0:?}")]
     EventRejected(DiscardReason),
@@ -497,23 +497,17 @@ pub async fn handle_managed_envelope(
 pub struct HandledEnvelope {
     /// The event id of the envelope.
     pub event_id: Option<EventId>,
-    /// All active, but not necessarily enforced, rate limits.
-    ///
-    /// These rate limits should always be communicated to the client on envelope endpoints.
+    /// Rate limits relevant to this envelope, including any dimensioned limits it triggered.
     ///
     /// See also: [`BadStoreRequest::RateLimited`].
     pub rate_limits: RateLimits,
 }
 
 impl HandledEnvelope {
-    /// Check if any rate limits were enforced (i.e. led to one or more items being dropped) and
-    /// return an error if so.
+    /// Return an error if any active rate limits can be advertised to the client.
     pub fn check_rate_limits(self) -> Result<Option<EventId>, BadStoreRequest> {
-        // Only consider rate-limit verdicts that can even be propagated upstream--dimensioned
-        // ones cannot (yet) be done so, so silently swallow them.
-        let propagatable = self.rate_limits.propagatable();
-        if propagatable.is_limited() {
-            return Err(BadStoreRequest::RateLimited(propagatable));
+        if self.rate_limits.is_limited() {
+            return Err(BadStoreRequest::RateLimited(self.rate_limits));
         }
         Ok(self.event_id)
     }

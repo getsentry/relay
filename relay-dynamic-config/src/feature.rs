@@ -137,6 +137,11 @@ pub enum Feature {
     /// Serialized as `projects:resumable-uploads`.
     #[serde(rename = "projects:resumable-uploads")]
     ResumableUpload,
+    /// Return cached dimensioned rate limits in the `X-Sentry-Rate-Limits` response header.
+    ///
+    /// Serialized as `projects:dimensioned-rate-limit-header`.
+    #[serde(rename = "projects:dimensioned-rate-limit-header")]
+    DimensionedRateLimitHeader,
 
     // Deprecated features. Keep these after all in-use features.
     /// This feature has graduated and is hard-coded for external Relays.

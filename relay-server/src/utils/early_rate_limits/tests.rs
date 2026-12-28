@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use relay_base_schema::project::ProjectId;
+use relay_dynamic_config::{FeatureSet, ProjectConfig};
 use relay_quotas::{
     CachedRateLimits, Dimension, DimensionMap, GroupBy, QuotaScope, RateLimit, RateLimitScope,
     ReasonCode, RetryAfter,
@@ -76,7 +77,7 @@ fn enforce_and_apply(
 ) -> (Box<Envelope>, RateLimits, BTreeMap<DataCategory, usize>) {
     let (outcome_aggregator, mut outcomes) = Addr::custom();
     let mut envelope = Managed::from_envelope(envelope, outcome_aggregator);
-    let limits = enforce_rate_limits(&mut envelope, &cached, &[]);
+    let limits = enforce_rate_limits(&mut envelope, &cached, None);
     let envelope = envelope.accept(|envelope| envelope);
     let mut emitted = BTreeMap::new();
     while let Ok(outcome) = outcomes.try_recv() {
@@ -85,6 +86,12 @@ fn enforce_and_apply(
     }
     (envelope, limits, emitted)
 }
+
+use axum::response::IntoResponse;
+use http::header;
+
+use crate::endpoints::common::HandledEnvelope;
+use crate::utils::RATE_LIMITS_HEADER;
 
 #[test]
 fn test_enforce_pass_empty() {
@@ -215,7 +222,7 @@ fn test_error_and_user_report_outcomes() {
                     cached.add(limit);
                 }
             }
-            enforce_rate_limits(&mut envelope, &cached, &[]);
+            enforce_rate_limits(&mut envelope, &cached, None);
             assert_eq!(
                 envelope
                     .items()
@@ -340,7 +347,7 @@ fn test_event_rejection_preserves_independent_items() {
         let mut envelope = envelope![Event];
         envelope.add_item(Item::new(item_type.clone()));
         let (mut envelope, mut outcomes) = Managed::for_test(envelope).build();
-        enforce_rate_limits(&mut envelope, &cached_limits(&[DataCategory::Error]), &[]);
+        enforce_rate_limits(&mut envelope, &cached_limits(&[DataCategory::Error]), None);
         outcomes.assert_outcome(&Outcome::RateLimited(None), DataCategory::Error, 1);
         assert_eq!(envelope.len(), 1);
         assert_eq!(envelope.items().next().unwrap().ty(), &item_type);
@@ -708,7 +715,7 @@ fn test_replay_limits_are_independent_of_event_limits() {
                     }
                 }
 
-                let limits = enforce_rate_limits(&mut envelope, &cached, &[]);
+                let limits = enforce_rate_limits(&mut envelope, &cached, None);
                 let mut expected = Vec::new();
                 if !event_blocked {
                     expected.push(ItemType::Event);
@@ -1064,7 +1071,7 @@ fn test_event_rejection_does_not_skip_standalone_span_limits() {
             cached.add(limit);
         }
 
-        let client_limits = enforce_rate_limits(&mut envelope, &cached, &[]);
+        let client_limits = enforce_rate_limits(&mut envelope, &cached, None);
 
         assert!(envelope.is_empty());
         assert_eq!(client_limits.iter().count(), 2);
@@ -1590,7 +1597,7 @@ fn test_enforce_standalone_trace_attachment() {
     }
 }
 
-/// Builds a check-in item, optionally carrying a `dimensions` header for `slug` in `environment`.
+/// Builds a check-in item with optional environment and slug headers.
 fn check_in_item(dims: Option<(&str, &str)>) -> Item {
     let mut item = Item::new(ItemType::CheckIn);
     item.data_mut().set_payload(ContentType::Json, "{}");
@@ -1635,8 +1642,11 @@ fn zero_slug_quota(reason: &str) -> Quota {
     }
 }
 
-fn check_in_envelope(items: impl IntoIterator<Item = Item>) -> Box<Envelope> {
-    let mut envelope = envelope![];
+fn check_in_envelope(version: u16, items: impl IntoIterator<Item = Item>) -> Box<Envelope> {
+    let headers = format!(
+        r#"{{"dsn":"https://e12d836b15bb49d7bbf99e64295d995b:@sentry.io/42","version":{version}}}"#
+    );
+    let mut envelope = Envelope::parse_bytes(headers.into()).unwrap();
     for item in items {
         envelope.add_item(item);
     }
@@ -1649,12 +1659,12 @@ type ReasonOutcomes = BTreeMap<(Option<String>, DataCategory), usize>;
 /// Like [`enforce_and_apply`], but with quotas and outcomes keyed by `(reason, category)`.
 fn enforce_dimensioned(
     cached: RateLimits,
-    quotas: &[Quota],
+    project_info: Option<&ProjectInfo>,
     envelope: Box<Envelope>,
 ) -> (Box<Envelope>, RateLimits, ReasonOutcomes) {
     let (outcome_aggregator, mut outcomes) = Addr::custom();
     let mut envelope = Managed::from_envelope(envelope, outcome_aggregator);
-    let limits = enforce_rate_limits(&mut envelope, &cached, quotas);
+    let limits = enforce_rate_limits(&mut envelope, &cached, project_info);
     let envelope = envelope.accept(|envelope| envelope);
     let mut emitted = BTreeMap::new();
     while let Ok(outcome) = outcomes.try_recv() {
@@ -1676,20 +1686,41 @@ fn kept_slugs(envelope: &Envelope) -> Vec<Option<String>> {
 
 #[test]
 fn test_dimensioned_limit_drops_only_matching_check_ins() {
-    let mut cached = RateLimits::new();
-    cached.add(slug_limit("cron1", "slug_quota"));
+    for version in [7, 8] {
+        let mut cached = RateLimits::new();
+        let triggered = slug_limit("cron1", "slug_quota");
+        cached.add(triggered.clone());
+        cached.add(slug_limit("cron3", "slug_quota"));
 
-    let envelope = check_in_envelope([
-        check_in_item(Some(("prod", "cron1"))),
-        check_in_item(Some(("prod", "cron2"))),
-    ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+        let envelope = check_in_envelope(
+            version,
+            [
+                check_in_item(Some(("prod", "cron1"))),
+                check_in_item(Some(("prod", "cron2"))),
+            ],
+        );
+        let info = ProjectInfo {
+            config: ProjectConfig {
+                features: FeatureSet([Feature::DimensionedRateLimitHeader].into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (envelope, client_limits, outcomes) =
+            enforce_dimensioned(cached, Some(&info), envelope);
 
-    assert_eq!(kept_slugs(&envelope), vec![Some("cron2".to_owned())]);
-    assert_eq!(
-        outcomes,
-        BTreeMap::from([((Some("slug_quota".to_owned()), DataCategory::Monitor), 1)])
-    );
+        // Enforcement and outcomes are independent of what the client can understand.
+        assert_eq!(kept_slugs(&envelope), vec![Some("cron2".to_owned())]);
+        assert_eq!(
+            outcomes,
+            BTreeMap::from([((Some("slug_quota".to_owned()), DataCategory::Monitor), 1)])
+        );
+        if version == 8 {
+            assert_eq!(client_limits.iter().collect::<Vec<_>>(), [&triggered]);
+        } else {
+            assert!(client_limits.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -1697,27 +1728,53 @@ fn test_dimensioned_limit_keeps_check_in_without_dimensions() {
     let mut cached = RateLimits::new();
     cached.add(slug_limit("cron1", "slug_quota"));
 
-    let envelope = check_in_envelope([check_in_item(None)]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let envelope = check_in_envelope(8, [check_in_item(None)]);
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, None, envelope);
 
     assert_eq!(envelope.len(), 1);
+    assert!(client_limits.is_empty());
+    assert!(outcomes.is_empty());
+}
+
+#[test]
+fn test_already_rate_limited_check_in_does_not_trigger_dimensioned_limit() {
+    let mut cached = RateLimits::new();
+    cached.add(slug_limit("cron1", "slug_quota"));
+    let mut item = check_in_item(Some(("prod", "cron1")));
+    item.data_mut().set_rate_limited(true);
+
+    let (_, client_limits, outcomes) =
+        enforce_dimensioned(cached, None, check_in_envelope(8, [item]));
+    assert!(client_limits.is_empty());
     assert!(outcomes.is_empty());
 }
 
 #[test]
 fn test_zero_dimensioned_quota_drops_check_ins_with_dimensions() {
-    let quotas = [zero_slug_quota("zero_quota")];
+    let quotas = vec![zero_slug_quota("zero_quota")];
+    let project_info = ProjectInfo {
+        config: ProjectConfig {
+            quotas,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
 
-    let envelope = check_in_envelope([
-        check_in_item(Some(("prod", "cron1"))),
-        check_in_item(Some(("dev", "cron2"))),
-        check_in_item(None),
-    ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(RateLimits::new(), &quotas, envelope);
+    let envelope = check_in_envelope(
+        8,
+        [
+            check_in_item(Some(("prod", "cron1"))),
+            check_in_item(Some(("dev", "cron2"))),
+            check_in_item(None),
+        ],
+    );
+    let (envelope, client_limits, outcomes) =
+        enforce_dimensioned(RateLimits::new(), Some(&project_info), envelope);
 
     // A grouped zero quota rejects every check-in that carries the grouped dimension, but cannot
     // match check-ins without dimensions.
     assert_eq!(kept_slugs(&envelope), vec![None]);
+    assert!(client_limits.is_empty());
     assert_eq!(
         outcomes,
         BTreeMap::from([((Some("zero_quota".to_owned()), DataCategory::Monitor), 2)])
@@ -1731,15 +1788,22 @@ fn test_dimensioned_limits_aggregate_outcomes_per_reason() {
     cached.add(slug_limit("cron2", "quota_b"));
 
     // Interleave so both the "new rejection" and "existing rejection" paths are exercised.
-    let envelope = check_in_envelope([
-        check_in_item(Some(("prod", "cron1"))),
-        check_in_item(Some(("prod", "cron2"))),
-        check_in_item(Some(("prod", "cron1"))),
-        check_in_item(Some(("prod", "cron3"))),
-    ]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let envelope = check_in_envelope(
+        8,
+        [
+            check_in_item(Some(("prod", "cron1"))),
+            check_in_item(Some(("prod", "cron2"))),
+            check_in_item(Some(("prod", "cron1"))),
+            check_in_item(Some(("prod", "cron3"))),
+        ],
+    );
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, None, envelope);
 
     assert_eq!(kept_slugs(&envelope), vec![Some("cron3".to_owned())]);
+
+    // These limits are not propagated to the client:
+    assert_eq!(client_limits.iter().count(), 0);
+
     assert_eq!(
         outcomes,
         BTreeMap::from([
@@ -1760,12 +1824,15 @@ fn test_expired_dimensioned_limit_is_not_applied() {
     // A live limit for another slug keeps the fast path from returning early.
     cached.add(slug_limit("cron2", "slug_quota"));
 
-    let envelope = check_in_envelope([
-        check_in_item(Some(("prod", "cron1"))),
-        check_in_item(Some(("prod", "cron2"))),
-    ]);
+    let envelope = check_in_envelope(
+        8,
+        [
+            check_in_item(Some(("prod", "cron1"))),
+            check_in_item(Some(("prod", "cron2"))),
+        ],
+    );
     let current = (*cached.current_limits()).clone();
-    let (envelope, _, outcomes) = enforce_dimensioned(current, &[], envelope);
+    let (envelope, _, outcomes) = enforce_dimensioned(current, None, envelope);
 
     assert_eq!(kept_slugs(&envelope), vec![Some("cron1".to_owned())]);
     assert_eq!(
@@ -1774,29 +1841,142 @@ fn test_expired_dimensioned_limit_is_not_applied() {
     );
 }
 
-#[test]
-fn test_dimensioned_rejection_not_advertised_to_client() {
+fn drop_errors() -> RateLimit {
+    let mut limit = rate_limit(DataCategory::Error);
+    limit.retry_after = RetryAfter::from_secs(15);
+    limit
+}
+
+fn drop_all_monitors() -> RateLimit {
+    rate_limit(DataCategory::Monitor)
+}
+
+fn drop_cron1() -> RateLimit {
+    slug_limit("cron1", "slug_quota")
+}
+
+#[track_caller]
+fn check_headers(
+    configured_limits: impl IntoIterator<Item = RateLimit>,
+    protocol_version: u16,
+    expected_headers: Option<(&str, &str)>,
+) -> (Option<String>, Option<String>) {
+    let info = ProjectInfo {
+        config: ProjectConfig {
+            features: FeatureSet([Feature::DimensionedRateLimitHeader].into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let mut cached = RateLimits::new();
-    cached.add(slug_limit("cron1", "slug_quota"));
+    for limit in configured_limits {
+        cached.add(limit);
+    }
+    let envelope = check_in_envelope(
+        protocol_version,
+        [
+            Item::new(ItemType::Event),
+            check_in_item(Some(("prod", "cron1"))),
+        ],
+    );
 
-    let envelope = check_in_envelope([check_in_item(Some(("prod", "cron1")))]);
-    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let (_, rate_limits, _) = enforce_dimensioned(cached, Some(&info), envelope);
+    let response = HandledEnvelope {
+        event_id: None,
+        rate_limits,
+    }
+    .check_rate_limits()
+    .map(|_| ())
+    .into_response();
+    let headers = response.headers();
+    let limits = headers
+        .get(RATE_LIMITS_HEADER)
+        .map(|h| h.to_str().unwrap().to_owned());
+    let retry_after = headers
+        .get(header::RETRY_AFTER)
+        .map(|h| h.to_str().unwrap().to_owned());
+    assert_eq!(
+        (limits.as_deref(), retry_after.as_deref()),
+        expected_headers.unzip()
+    );
+    (limits, retry_after)
+}
 
-    assert!(envelope.is_empty());
-    assert_eq!(outcomes.len(), 1);
-    // Advertising a dimensioned limit would make clients back off for every monitor.
-    assert!(client_limits.is_ok());
+#[test]
+fn v7_reports_project_monitor_limit() {
+    check_headers([drop_all_monitors()], 7, Some(("60:monitor:project", "60")));
+}
+
+#[test]
+fn v8_reports_project_monitor_limit() {
+    check_headers([drop_all_monitors()], 8, Some(("60:monitor:project", "60")));
+}
+
+#[test]
+fn v7_omits_slug_limit() {
+    check_headers([drop_cron1()], 7, None);
+}
+
+#[test]
+fn v8_reports_slug_limit() {
+    check_headers(
+        [drop_cron1()],
+        8,
+        Some(("60:monitor:project:slug_quota::slug=cron1", "60")),
+    );
+}
+
+#[test]
+fn v7_reports_only_error_limit() {
+    // The longer slug limit must not affect Retry-After for older clients.
+    check_headers(
+        [drop_errors(), drop_cron1()],
+        7,
+        Some(("15:error:project", "15")),
+    );
+}
+
+#[test]
+fn v8_reports_error_and_slug_limits() {
+    check_headers(
+        [drop_errors(), drop_cron1()],
+        8,
+        Some((
+            "15:error:project, 60:monitor:project:slug_quota::slug=cron1",
+            "60",
+        )),
+    );
+}
+
+#[test]
+fn v7_project_monitor_limit_takes_precedence_over_slug_limit() {
+    check_headers(
+        [drop_all_monitors(), drop_cron1()],
+        7,
+        Some(("60:monitor:project", "60")),
+    );
+}
+
+#[test]
+fn v8_project_monitor_limit_takes_precedence_over_slug_limit() {
+    check_headers(
+        [drop_all_monitors(), drop_cron1()],
+        8,
+        Some(("60:monitor:project", "60")),
+    );
 }
 
 #[test]
 fn test_plain_limit_still_applies_to_check_ins_with_dimensions() {
-    let cached = cached_limits(&[DataCategory::Monitor]);
+    let mut cached = cached_limits(&[DataCategory::Monitor]);
+    cached.add(slug_limit("cron1", "slug_quota"));
 
-    let envelope = check_in_envelope([check_in_item(Some(("prod", "cron1")))]);
-    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let envelope = check_in_envelope(8, [check_in_item(Some(("prod", "cron1")))]);
+    let (envelope, client_limits, outcomes) = enforce_dimensioned(cached, None, envelope);
 
     assert!(envelope.is_empty());
     assert!(client_limits.is_limited());
+    assert!(!client_limits.is_limited_with_dimensions());
     assert_eq!(
         outcomes,
         BTreeMap::from([((None, DataCategory::Monitor), 1)])
@@ -1808,8 +1988,8 @@ fn test_unrelated_plain_limit_keeps_check_ins_with_dimensions() {
     // A cached limit for another category must not affect dimensioned check-ins.
     let cached = cached_limits(&[DataCategory::Transaction]);
 
-    let envelope = check_in_envelope([check_in_item(Some(("prod", "cron1")))]);
-    let (envelope, _, outcomes) = enforce_dimensioned(cached, &[], envelope);
+    let envelope = check_in_envelope(8, [check_in_item(Some(("prod", "cron1")))]);
+    let (envelope, _, outcomes) = enforce_dimensioned(cached, None, envelope);
 
     assert_eq!(envelope.len(), 1);
     assert!(outcomes.is_empty());

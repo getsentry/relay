@@ -553,8 +553,7 @@ async fn validate_and_limit(
     let mut envelope = Managed::from_envelope(envelope, state.outcome_aggregator().clone());
     let rate_limits = project
         .check_envelope(&mut envelope)
-        .map_err(|err| err.map(BadStoreRequest::EventRejected).into_inner())?
-        .propagatable();
+        .map_err(|err| err.map(BadStoreRequest::EventRejected).into_inner())?;
 
     if envelope.is_empty() {
         if rate_limits.is_empty() {

@@ -8,8 +8,10 @@ use crate::envelope::{AttachmentType, ItemType};
 use crate::integrations::Integration;
 use crate::managed::{Managed, RecordKeeper};
 use crate::services::outcome::Outcome;
+use crate::services::projects::project::ProjectInfo;
 use crate::utils::EnvelopeSummary;
 use enum_map::EnumMap;
+use relay_dynamic_config::Feature;
 use relay_profiling::ProfileType;
 use relay_quotas::{
     DataCategory, DimensionMap, ItemScoping, MetricNamespaceScoping, Quota, RateLimits, Scoping,
@@ -17,12 +19,15 @@ use relay_quotas::{
 
 /// Applies cached limits and zero quotas before payload processing, without consuming quota.
 ///
-/// Returns the rate limits to advertise to the client.
+/// Returns limits to advertise to the client. A dimensioned limit is included only when
+/// it rejects an item and the client
+/// [supports dimensioned limits](Envelope::supports_dimensioned_rate_limits).
 pub fn enforce_rate_limits(
     envelope: &mut Managed<Box<Envelope>>,
     cached: &RateLimits,
-    quotas: &[Quota],
+    project_info: Option<&ProjectInfo>,
 ) -> RateLimits {
+    let quotas = project_info.map(ProjectInfo::get_quotas).unwrap_or(&[]);
     if cached.is_ok() && quotas.iter().all(|quota| quota.limit != Some(0)) {
         return RateLimits::new();
     }
@@ -39,7 +44,9 @@ pub fn enforce_rate_limits(
             records.lenient(DataCategory::Span);
             records.lenient(DataCategory::SpanIndexed);
         }
-        client_rate_limits = filter(envelope, &scoping, cached, quotas, records);
+        // TODO: check feature flag as well.
+     let return_dimensioned = project_info.is_some_and(|p|p.has_feature(Feature::DimensionedRateLimitHeader)) && envelope.supports_dimensioned_rate_limits();
+        client_rate_limits = filter(envelope, &scoping, cached, quotas, return_dimensioned, records);
     });
     client_rate_limits
 }
@@ -207,7 +214,7 @@ impl<'a> DimensionedEnforcement<'a> {
         &mut self,
         category: DataCategory,
         dims: Option<DimensionMap>,
-    ) -> Option<&mut Rejection> {
+    ) -> Option<(&mut Rejection, RateLimits)> {
         let dims = dims?;
         let limits = self.cached.check_with_quotas(
             self.quotas,
@@ -225,7 +232,7 @@ impl<'a> DimensionedEnforcement<'a> {
             self.rejections.push(Rejection::new(outcome));
             self.rejections.len() - 1
         };
-        self.rejections.get_mut(pos)
+        Some((&mut self.rejections[pos], limits))
     }
 
     fn flush(self, records: &mut RecordKeeper<'_>) {
@@ -240,11 +247,13 @@ fn filter(
     scoping: &Scoping,
     cached: &RateLimits,
     quotas: &[Quota],
+    return_dimensioned: bool,
     records: &mut RecordKeeper<'_>,
 ) -> RateLimits {
     // First find any active limits from the envelope summary.
     let summary = EnvelopeSummary::compute(envelope);
-    let (mut enforcement, client_rate_limits) = resolve_limits(summary, scoping, cached, quotas);
+    let (mut enforcement, mut client_rate_limits) =
+        resolve_limits(summary, scoping, cached, quotas);
 
     // If there are active dimensioned limits, we won't find those with the summary.  Check the
     // quotas, and the cached limits for their presence.
@@ -303,7 +312,13 @@ fn filter(
             ),
             Item::CheckIn(item) => {
                 let rejection = enforcement.monitors.as_mut().or_else(|| {
-                    dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())
+                    let (rejection, limits) =
+                        dimensioned_enforcement.check(DataCategory::Monitor, item.dimensions())?;
+                    // only report if not already rate limited:
+                    if return_dimensioned && !item.data().rate_limited() {
+                        client_rate_limits.merge(limits);
+                    }
+                    Some(rejection)
                 });
                 apply_retention(RetentionAction::drop_on_rejection(rejection), item)
             }
@@ -389,6 +404,7 @@ fn filter(
     });
     enforcement.flush(records);
     dimensioned_enforcement.flush(records);
+
     client_rate_limits
 }
 

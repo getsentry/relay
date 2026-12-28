@@ -188,7 +188,7 @@ impl Serialize for PartialDsn {
 }
 
 const fn default_version() -> u16 {
-    relay_event_schema::protocol::PROTOCOL_VERSION
+    relay_event_schema::protocol::DEFAULT_PROTOCOL_VERSION
 }
 
 fn is_false(value: &bool) -> bool {
@@ -361,7 +361,7 @@ impl RequestMeta {
         Self {
             dsn,
             client: Some(crate::constants::CLIENT.to_owned()),
-            version: default_version(),
+            version: default_version(), // TODO: raise this to the latest protocol version after version bump has been deployed.
             origin: None,
             remote_addr: None,
             forwarded_for: "".to_owned(),
