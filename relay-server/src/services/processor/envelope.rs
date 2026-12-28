@@ -19,6 +19,7 @@ use relay_sampling::evaluation::SamplingDecision;
 use relay_statsd::metric;
 use relay_system::{Addr, FromMessage, MessageHandler, NoResponse, Service};
 use relay_threading::{AsyncPoolService, ServicePool};
+use sentry::SentryFutureExt as _;
 use symbolic_unreal::{Unreal4Error, Unreal4ErrorKind};
 
 use super::common::{self, SubmitClientReports};
@@ -37,6 +38,7 @@ use crate::services::projects::cache::ProjectCacheHandle;
 use crate::services::projects::project::{ProjectInfo, ProjectState};
 use crate::services::upstream::UpstreamRelay;
 use crate::statsd::{RelayCounters, RelayTimers};
+use crate::utils::{EventTrace, trace_step};
 #[cfg(feature = "processing")]
 use {
     crate::services::objectstore::Objectstore,
@@ -642,10 +644,16 @@ impl InnerProcessor {
         let mut is_intermediate = false;
 
         while let Some(envelope) = envelopes.pop() {
+            let event_trace = EventTrace::start(&envelope);
+            let hub = match &event_trace {
+                Some(event_trace) => event_trace.hub(),
+                None => relay_log::Hub::current(),
+            };
+
             let outputs = metric!(
                 timer(RelayTimers::EnvelopeProcessingTime),
                 is_intermediate = if is_intermediate { "true" } else { "false" },
-                { self.process(envelope, ctx).await }
+                { self.process(envelope, ctx).bind_hub(Arc::clone(&hub)).await }
             );
 
             let ctx = ctx.to_forward();
@@ -663,7 +671,9 @@ impl InnerProcessor {
                 }
 
                 if let Some(output) = main {
-                    self.submit_upstream(output, ctx);
+                    relay_log::Hub::run(Arc::clone(&hub), || {
+                        trace_step("submit_upstream", || self.submit_upstream(output, ctx))
+                    });
                 }
 
                 if let Some(intermediates) = intermediates {
