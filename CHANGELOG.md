@@ -6,6 +6,10 @@
 
 - Classify gzipped CUDA GPU core dumps (`.nvcudmp.gz`) as `event.nv_cudmp` and split them off minidump and Unreal uploads, like `.nvcudmp`. ([#6913](https://github.com/getsentry/relay/pull/6913))
 
+**Bug Fixes**:
+
+- Skip masked IPs and placeholders when deriving fallback user IDs. Skip empty or redacted identifiers on v2 spans. ([#6886](https://github.com/getsentry/relay/pull/6886))
+
 ## 26.12.2
 
 - No documented changes.

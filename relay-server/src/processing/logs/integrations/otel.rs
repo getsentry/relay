@@ -96,10 +96,6 @@ pub fn expand(
             let scope = scope_logs.scope.as_ref();
             for log_record in scope_logs.log_records {
                 let log = relay_otel::otel_to_sentry_log(log_record, resource, scope);
-                // https://github.com/getsentry/relay/issues/6605: This is only used to keep records in case serializing
-                // the logs back into an envelope fails. Consider removing it.
-                let data_size = relay_ourlogs::calculate_size(&log);
-
                 let memory_size = relay_ourlogs::calculate_memory_size(&log);
                 total_log_size += memory_size as usize;
 
@@ -107,10 +103,7 @@ pub fn expand(
                     return Err(Error::Invalid(DiscardReason::RequestTooLarge));
                 }
 
-                records.add([
-                    (DataCategory::LogItem, 1),
-                    (DataCategory::LogByte, data_size as usize),
-                ]);
+                records.modify_by(DataCategory::LogItem, 1);
 
                 logs.push(WithHeader::just(log.into()));
             }
