@@ -118,10 +118,8 @@ pub fn expand(
             .map_err(|_| Error::Invalid(DiscardReason::InvalidLog))?;
 
         let log = relay_ourlogs::logplex_message_to_sentry_log(message, drain_token);
-        let byte_size = relay_ourlogs::calculate_size(&log);
 
         records.modify_by(DataCategory::LogItem, 1);
-        records.modify_by(DataCategory::LogByte, byte_size as isize);
 
         logs.push(WithHeader::just(log.into()));
     }

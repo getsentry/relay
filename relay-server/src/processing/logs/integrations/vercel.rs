@@ -87,15 +87,9 @@ pub fn expand(
     let mut total_logs_size = 0;
     let mut logs = Vec::new();
     let mut produce = |log| -> Result<(), Error> {
-        // https://github.com/getsentry/relay/issues/6605: This is only used to keep records in case serializing
-        // the logs back into an envelope fails. Consider removing it.
-        let data_size = relay_ourlogs::calculate_size(&log);
         let memory_size = relay_ourlogs::calculate_memory_size(&log);
 
-        records.add([
-            (DataCategory::LogItem, 1),
-            (DataCategory::LogByte, data_size as usize),
-        ]);
+        records.modify_by(DataCategory::LogItem, 1);
 
         total_logs_size += memory_size as usize;
 
