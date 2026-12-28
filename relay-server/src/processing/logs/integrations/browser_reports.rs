@@ -118,9 +118,6 @@ fn expand(
         if let Some(log) =
             relay_ourlogs::browser_report_to_sentry_log(report, received_at, release, environment)
         {
-            // <https://github.com/getsentry/relay/issues/6605>: This is only used to keep records in case serializing
-            // the logs back into an envelope fails. Consider removing it.
-            let byte_size = relay_ourlogs::calculate_size(&log);
             let memory_size = relay_ourlogs::calculate_memory_size(&log);
 
             total_logs_size += memory_size as usize;
@@ -129,10 +126,7 @@ fn expand(
                 return Err(Error::Invalid(DiscardReason::RequestTooLarge));
             }
 
-            records.add([
-                (DataCategory::LogItem, 1),
-                (DataCategory::LogByte, byte_size as usize),
-            ]);
+            records.modify_by(DataCategory::LogItem, 1);
 
             logs.push(WithHeader::just(log.into()));
         }
