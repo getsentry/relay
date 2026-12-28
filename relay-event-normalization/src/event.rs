@@ -2508,7 +2508,8 @@ mod tests {
           "gen_ai.response.tokens_per_second": 62500.0,
           "gen_ai.usage.input_tokens": 1000.0,
           "gen_ai.usage.output_tokens": 2000.0,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "ai.chat_completions.openai"
         }
         "#);
         assert_annotated_snapshot!(span2, @r#"
@@ -2525,7 +2526,8 @@ mod tests {
           "gen_ai.response.tokens_per_second": 62500.0,
           "gen_ai.usage.input_tokens": 1000.0,
           "gen_ai.usage.output_tokens": 2000.0,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "ai.chat_completions.openai"
         }
         "#);
     }
@@ -2641,7 +2643,8 @@ mod tests {
           "gen_ai.usage.input_tokens": 1000,
           "gen_ai.usage.output_tokens": 2000,
           "gen_ai.usage.reasoning.output_tokens": 1000,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "gen_ai.chat_completions.openai"
         }
         "#);
         assert_annotated_snapshot!(span2, @r#"
@@ -2658,7 +2661,8 @@ mod tests {
           "gen_ai.response.tokens_per_second": 2000.0,
           "gen_ai.usage.input_tokens": 1000,
           "gen_ai.usage.output_tokens": 2000,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "gen_ai.chat_completions.openai"
         }
         "#);
         assert_annotated_snapshot!(span3, @r#"
@@ -2674,7 +2678,8 @@ mod tests {
           "gen_ai.response.tokens_per_second": 2000.0,
           "gen_ai.usage.input_tokens": 1000,
           "gen_ai.usage.output_tokens": 2000,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "gen_ai.chat_completions.openai"
         }
         "#);
     }
@@ -2731,7 +2736,8 @@ mod tests {
         {
           "gen_ai.operation.type": "agent",
           "gen_ai.request.model": "claude-2.1",
-          "gen_ai.response.model": "claude-2.1"
+          "gen_ai.response.model": "claude-2.1",
+          "sentry.op": "gen_ai.invoke_agent"
         }
         "#);
     }
@@ -2833,7 +2839,8 @@ mod tests {
           "gen_ai.usage.input_tokens": 1000,
           "gen_ai.usage.output_tokens": 2000,
           "gen_ai.usage.reasoning.output_tokens": 1000,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "ai.chat_completions.openai"
         }
         "#);
         assert_annotated_snapshot!(span2, @r#"
@@ -2850,7 +2857,8 @@ mod tests {
           "gen_ai.response.tokens_per_second": 62500.0,
           "gen_ai.usage.input_tokens": 1000,
           "gen_ai.usage.output_tokens": 2000,
-          "gen_ai.usage.total_tokens": 3000.0
+          "gen_ai.usage.total_tokens": 3000.0,
+          "sentry.op": "ai.chat_completions.openai"
         }
         "#);
     }
@@ -2894,7 +2902,8 @@ mod tests {
         {
           "gen_ai.operation.type": "other",
           "gen_ai.usage.input_tokens": 500,
-          "gen_ai.usage.total_tokens": 500.0
+          "gen_ai.usage.total_tokens": 500.0,
+          "sentry.op": "gen_ai.chat_completions"
         }
         "#);
     }
@@ -2938,7 +2947,8 @@ mod tests {
         {
           "gen_ai.operation.type": "other",
           "gen_ai.usage.output_tokens": 1000,
-          "gen_ai.usage.total_tokens": 1000.0
+          "gen_ai.usage.total_tokens": 1000.0,
+          "sentry.op": "gen_ai.chat_completions"
         }
         "#);
     }
@@ -2977,17 +2987,20 @@ mod tests {
 
         assert_annotated_snapshot!(span1, @r#"
         {
-          "gen_ai.operation.type": "other"
+          "gen_ai.operation.type": "other",
+          "sentry.op": "gen_ai.chat"
         }
         "#);
         assert_annotated_snapshot!(span2, @r#"
         {
-          "gen_ai.operation.type": "handoff"
+          "gen_ai.operation.type": "handoff",
+          "sentry.op": "gen_ai.handoff"
         }
         "#);
         assert_annotated_snapshot!(span3, @r#"
         {
-          "gen_ai.operation.type": "other"
+          "gen_ai.operation.type": "other",
+          "sentry.op": "gen_ai.unknown"
         }
         "#);
     }
