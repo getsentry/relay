@@ -4,9 +4,9 @@ from queue import Queue
 import sys
 import uuid
 import signal
-import stat
 import requests
 import subprocess
+import tempfile
 import time
 from collections import defaultdict
 
@@ -130,7 +130,8 @@ def get_relay_binary():
         elif sys.platform == "win32":
             filename = "relay-Windows-x86_64.exe"
 
-        download_path = f"target/relay_releases_cache/{filename}_{version}"
+        cache_dir = "target/relay_releases_cache"
+        download_path = os.path.join(cache_dir, f"{filename}_{version}")
 
         if not os.path.exists(download_path):
             download_url = (
@@ -142,16 +143,20 @@ def get_relay_binary():
             if "GITHUB_TOKEN" in os.environ:
                 headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
 
-            os.makedirs(os.path.dirname(download_path), exist_ok=True)
+            os.makedirs(cache_dir, exist_ok=True)
 
             with requests.get(download_url, headers=headers) as r:
                 r.raise_for_status()
 
-                with open(download_path, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
+                # Other pytest workers may already be running the cached binary.
+                with tempfile.TemporaryDirectory(dir=cache_dir) as tmpdir:
+                    tmp_path = os.path.join(tmpdir, filename)
+                    with open(tmp_path, "wb") as f:
+                        for chunk in r.iter_content(chunk_size=8192):
+                            f.write(chunk)
 
-        os.chmod(download_path, 0o700 | stat.S_IEXEC)
+                    os.chmod(tmp_path, 0o700)
+                    os.replace(tmp_path, download_path)
 
         return [download_path]
 

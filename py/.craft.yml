@@ -9,8 +9,6 @@ releaseBranchPrefix: release-library
 
 targets:
   - name: pypi
-  - name: sentry-pypi
-    internalPypiRepo: getsentry/pypi
   - name: gcs
     bucket: sentry-sdk-assets
     includeNames: /^sentry[_-]relay.*\.(whl|tar\.gz)$/

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use relay_base_schema::project::{ProjectId, ProjectKey};
 use relay_cogs::{AppFeature, Cogs, FeatureWeights, ResourceId, Token};
 use relay_common::time::UnixTimestamp;
@@ -471,8 +471,27 @@ impl InnerProcessor {
     ) -> Self {
         let c = config.current();
 
+        let now = Utc::now();
+        let log_database = |database: &str, build: UnixTimestamp| {
+            let (build_date, database_age_days) = match build.as_datetime() {
+                Some(date) => (
+                    date.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    (now - date).num_days().max(0),
+                ),
+                // An unsigned epoch beyond Chrono's range is in the future.
+                None => (build.as_secs().to_string(), 0),
+            };
+            relay_log::info!(
+                database,
+                build_date,
+                database_age_days,
+                "Loaded GeoIP database"
+            );
+        };
+
         let city_lookup = c.city_path().and_then(|path| {
             CityLookup::open(path)
+                .inspect(|db| log_database(db.database_type(), db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| {
                     relay_log::error!("failed to open GeoIP city db {path:?}: {err:?}")
@@ -481,17 +500,11 @@ impl InnerProcessor {
         });
         let asn_lookup = c.asn_path().and_then(|path| {
             AsnLookup::open(path)
+                .inspect(|db| log_database(db.database_type(), db.build_epoch()))
                 .context(ServiceError::GeoIp)
                 .inspect_err(|err| relay_log::error!("failed to open ASN db {path:?}: {err:?}"))
                 .ok()
         });
-
-        if let Some(build_epoch) = city_lookup.as_ref().map(CityLookup::build_epoch) {
-            relay_log::info!("Loaded GeoIP city database (build: {build_epoch})");
-        }
-        if let Some(build_epoch) = asn_lookup.as_ref().map(AsnLookup::build_epoch) {
-            relay_log::info!("Loaded ASN database (build: {build_epoch})");
-        }
 
         let quota_limiter = Arc::new(QuotaRateLimiter::new(
             #[cfg(feature = "processing")]

@@ -50,6 +50,11 @@ impl<E: Edition> Lookup<E> {
         })
     }
 
+    /// Database type from the MMDB metadata, e.g. `GeoIP2-City`.
+    pub fn database_type(&self) -> &str {
+        &self.reader.metadata().database_type
+    }
+
     /// Unix timestamp when the database was built.
     pub fn build_epoch(&self) -> UnixTimestamp {
         UnixTimestamp::from_secs(self.reader.metadata().build_epoch)
@@ -133,6 +138,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
         let lookup = AsnLookup::open(path).unwrap();
 
+        assert_eq!(lookup.database_type(), "GeoLite2-ASN");
         assert_eq!(
             lookup.try_lookup("1.0.0.1".parse().unwrap()).unwrap(),
             Some((15169, Some("Google Inc.")))
