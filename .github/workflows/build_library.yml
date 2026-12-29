@@ -92,7 +92,7 @@ jobs:
           cache-dependency-glob: uv.lock
           cache-suffix: only-dev
 
-      - run: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - name: Build Wheel
         run: |
@@ -134,7 +134,7 @@ jobs:
           cache-dependency-glob: uv.lock
           cache-suffix: only-dev
 
-      - run: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - name: Build sdist
         run: python setup.py sdist
