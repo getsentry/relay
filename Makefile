@@ -131,7 +131,7 @@ format-python: ## format the Python code
 
 # Development
 
-setup: setup-git setup-venv ## run setup tasks to create and configure development environment
+setup: setup-git setup-rust setup-venv ## run setup tasks to create and configure development environment
 .PHONY: setup
 
 init-submodules:
@@ -141,8 +141,13 @@ init-submodules:
 setup-git: init-submodules ## make sure all git configured and all the submodules are fetched
 .PHONY: setup-git
 
+setup-rust: ## install the stable Rust toolchain
+	rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+.PHONY: setup-rust
+
 setup-venv: uv.lock ## create a Python virtual environment with development requirements installed
-	devenv sync
+	uv sync --locked --inexact # don't uninstall sentry_relay
+	.venv/bin/prek install --prepare-hooks -f
 	RELAY_DEBUG=1 uv pip install -v -e py
 .PHONY: setup-venv
 

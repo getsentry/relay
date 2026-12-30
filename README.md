@@ -47,8 +47,7 @@ The `processing` feature additionally requires a C compiler and CMake.
 
 To install cmake run `brew install cmake`.
 
-To install the development environment, run `direnv allow` then `devenv sync`.
-([Install devenv](https://github.com/getsentry/devenv/?tab=readme-ov-file#install) if you haven't already.)
+To install the development environment, run `brew bundle`, `direnv allow` and then `make setup`.
 
 We use VSCode for development. This repository contains settings files
 configuring code style, linters, and useful features. When opening the project
@@ -210,13 +209,10 @@ two ways to install this:
 
 ```bash
 # Install dependencies:
-devenv sync
+uv sync --locked --inexact
 
 # Install the release build, recommended:
-.devenv/bin/uv pip install -v -e py
-
-# note: use `direnv allow` to put .devenv/bin on PATH, or alternatively
-#       you can install uv yourself
+uv pip install -v -e py
 
 # Install the debug build, faster installation but much slower runtime:
 RELAY_DEBUG=1 uv pip install -v -e py
