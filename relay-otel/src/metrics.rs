@@ -1,7 +1,8 @@
 //! Transforms OpenTelemetry metrics to Sentry trace metrics.
 //!
 //! Every data point becomes one trace metric, and every exemplar an additional `exemplar` trace
-//! metric with the same `sentry._internal.point_id`:
+//! metric with the same `sentry._internal.point_id`. A gauge or counter which consists of a single
+//! measurement is stored on the trace of its exemplar instead, see [`single_measurement`]:
 //!
 //!  - Gauges and cumulative non-monotonic sums become a `gauge`.
 //!  - Monotonic delta sums become a `counter`.
@@ -356,8 +357,36 @@ fn number_point<E>(
     }
 
     let point = Point::new(metric, start_time_unix_nano, time_unix_nano, attributes);
-    sink(point.trace_metric(ty, Value::F64(value), point.attributes.clone()))?;
+    let mut metric = point.trace_metric(ty, Value::F64(value), point.attributes.clone());
+    if let Some((trace_id, span_id)) = single_measurement(value, &exemplars) {
+        metric.trace_id = Annotated::new(trace_id);
+        metric.span_id = Annotated::new(span_id);
+        sink(metric)?;
+        return Ok(Dropped::default());
+    }
+    sink(metric)?;
     point.exemplars(exemplars, sink)
+}
+
+/// Returns the trace and span of a data point whose only exemplar accounts for its whole value.
+///
+/// Such an exemplar adds nothing to the data point but its trace. An exemplar with a different
+/// value is only one of many measurements, the data point does not belong to its trace.
+fn single_measurement(point_value: f64, exemplars: &[Exemplar]) -> Option<(TraceId, SpanId)> {
+    let [exemplar] = exemplars else {
+        return None;
+    };
+    let value = match exemplar.value? {
+        exemplar::Value::AsDouble(value) => value,
+        exemplar::Value::AsInt(value) => value as f64,
+    };
+    if value != point_value || !exemplar.filtered_attributes.is_empty() {
+        return None;
+    }
+
+    let trace_id = TraceId::try_from(exemplar.trace_id.as_slice()).ok()?;
+    let span_id = SpanId::try_from(exemplar.span_id.as_slice()).ok()?;
+    Some((trace_id, span_id))
 }
 
 /// A histogram bucket with inclusive bounds.
@@ -1139,6 +1168,58 @@ mod tests {
           }
         ]
         "#);
+    }
+
+    #[test]
+    fn test_parse_single_measurement() {
+        let exemplar = serde_json::json!({
+            "timeUnixNano": "1544712660400000000",
+            "asInt": "1",
+            "traceId": "5B8EFFF798038103D269B633813FC60C",
+            "spanId": "EEE19B7EC3C1B174"
+        });
+        let types = |value: &str, exemplars: serde_json::Value| {
+            let (metrics, dropped) = convert(serde_json::json!({
+                "name": "http.requests",
+                "sum": {
+                    "aggregationTemporality": 1,
+                    "isMonotonic": true,
+                    "dataPoints": [{
+                        "timeUnixNano": "1544712660300000000",
+                        "asInt": value,
+                        "exemplars": exemplars
+                    }]
+                }
+            }));
+            assert_eq!(dropped, Dropped::default());
+            metrics
+                .iter()
+                .map(|metric| {
+                    let metric = metric.value().unwrap();
+                    let trace_id = metric.trace_id.value().unwrap().to_string();
+                    (
+                        metric.ty.value().unwrap().to_string(),
+                        trace_id == "5b8efff798038103d269b633813fc60c",
+                        metric.span_id.value().is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let counter = |on_trace| ("counter".to_owned(), on_trace, on_trace);
+        let with_exemplar = [counter(false), ("exemplar".to_owned(), true, true)];
+
+        assert_eq!(types("1", serde_json::json!([exemplar])), [counter(true)]);
+
+        // The exemplar is only one of the measurements of the data point.
+        assert_eq!(types("3", serde_json::json!([exemplar])), with_exemplar);
+
+        // The data point does not have the attributes of the exemplar.
+        let mut filtered = exemplar.clone();
+        filtered["filteredAttributes"] =
+            serde_json::json!([{"key": "user", "value": {"stringValue": "jane"}}]);
+        assert_eq!(types("1", serde_json::json!([filtered])), with_exemplar);
+
+        assert_eq!(types("1", serde_json::json!([exemplar, exemplar])).len(), 3);
     }
 
     #[test]
