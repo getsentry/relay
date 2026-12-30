@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Scrub GitHub tokens with the `ghp_`, `gho_`, `ghu_` and `ghs_` prefixes using the new `@githubtoken` rule and the common PII rules.
 - Keep removed user IDs unset and skip masked IPs and placeholders when deriving fallback IDs in `pii_strip_event`. ([#6886](https://github.com/getsentry/relay/pull/6886))
 - Respect upstream user and request redactions when `StoreNormalizer.normalize_event` resolves a missing user IP. ([#6880](https://github.com/getsentry/relay/pull/6880))
 
