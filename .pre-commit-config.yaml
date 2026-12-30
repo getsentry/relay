@@ -1,10 +1,16 @@
 repos:
 -   repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.16.0
+    rev: 0.38.2
     hooks:
     - id: check-github-actions
-    # TODO: reactivate when fixed
-    # - id: check-github-workflows
+    - id: check-github-workflows
+
+-   repo: https://github.com/zizmorcore/zizmor-pre-commit
+    # Keep in sync with the version in .github/workflows/zizmor.yml.
+    rev: v1.32.0
+    hooks:
+    - id: zizmor
+      args: [--no-progress, --offline]
 
 -   repo: local
     hooks:
