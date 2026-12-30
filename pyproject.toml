@@ -28,8 +28,6 @@ dev = [
     "objectstore-client",
     "opentelemetry-proto",
     "prek>=0.5.10",
-    # `make setup-venv` runs `devenv sync`.
-    "sentry-devenv>=1.40.0",
     "pytest",
     "pytest-timeout",
     "pytest-localserver",
