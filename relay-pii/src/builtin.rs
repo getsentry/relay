@@ -30,6 +30,8 @@ macro_rules! rule_alias {
     };
 }
 
+const GITHUB_TOKEN_PATTERN: &str = r"\b(gh[pous]_[A-Za-z0-9]{36})\b";
+
 declare_builtin_rules! {
     // collections
     "@common" => RuleSpec {
@@ -44,6 +46,7 @@ declare_builtin_rules! {
                 "@userpath".into(),
                 "@bearer".into(),
                 "@jwt".into(),
+                "@githubtoken".into(),
                 "@password".into(),
                 "@usssn".into(),
             ],
@@ -62,6 +65,7 @@ declare_builtin_rules! {
                 "@userpath:filter".into(),
                 "@bearer:filter".into(),
                 "@jwt:filter".into(),
+                "@githubtoken:filter".into(),
                 "@password:filter".into(),
                 "@usssn:filter".into(),
             ],
@@ -118,6 +122,27 @@ declare_builtin_rules! {
     "@bearer:remove" => RuleSpec {
         ty: RuleType::Bearer,
         redaction: Redaction::Remove,
+    };
+
+    // githubtoken
+    "@githubtoken" => rule_alias!("@githubtoken:replace");
+    "@githubtoken:replace" => RuleSpec {
+        ty: RuleType::Pattern(PatternRule {
+            pattern: GITHUB_TOKEN_PATTERN.into(),
+            replace_groups: Some([1].into_iter().collect()),
+        }),
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[github-token]".into(),
+        }),
+    };
+    "@githubtoken:filter" => RuleSpec {
+        ty: RuleType::Pattern(PatternRule {
+            pattern: GITHUB_TOKEN_PATTERN.into(),
+            replace_groups: Some([1].into_iter().collect()),
+        }),
+        redaction: Redaction::Replace(ReplaceRedaction {
+            text: "[Filtered]".into(),
+        }),
     };
 
     // jwt
@@ -1484,6 +1509,59 @@ HdmUCGvfKiF2CodxyLon1XkK8pX+Ap86MbJhluqK
             remarks = vec![
                 Remark::with_range(RemarkType::Pseudonymized, "@usssn:hash", (27, 67)),
             ];
+        );
+    }
+
+    #[test]
+    fn test_githubtoken() {
+        assert_text_rule!(
+            rule = "@githubtoken";
+            input = "gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789, ghu_abcdefghijklmnopqrstuvwxyz0123456789";
+            output = "[github-token], [github-token]";
+            remarks = vec![
+                Remark::with_range(RemarkType::Substituted, "@githubtoken", (0, 14)),
+                Remark::with_range(RemarkType::Substituted, "@githubtoken", (16, 30)),
+            ];
+        );
+        assert_text_rule!(
+            rule = "@githubtoken:replace";
+            input = "ghs_abcdefghijklmnopqrstuvwxyz0123456789";
+            output = "[github-token]";
+            remarks = vec![Remark::with_range(RemarkType::Substituted, "@githubtoken:replace", (0, 14))];
+        );
+    }
+
+    #[test]
+    fn test_githubtoken_not_applied() {
+        for input in [
+            "ghx_abcdefghijklmnopqrstuvwxyz0123456789",
+            "GHP_abcdefghijklmnopqrstuvwxyz0123456789",
+            "ghp_abcdefghijklmnopqrstuvwxyz012345678",
+            "ghp_abcdefghijklmnopqrstuvwxyz01234567890",
+            "xghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789_suffix",
+        ] {
+            assert_rule_not_applied!(rule = "@githubtoken"; input = input;);
+        }
+    }
+
+    #[test]
+    fn test_githubtoken_common() {
+        assert_text_rule!(
+            rule = "@common";
+            input = "Failed (ghp_abcdefghijklmnopqrstuvwxyz0123456789).";
+            output = "Failed ([github-token]).";
+            remarks = vec![Remark::with_range(RemarkType::Substituted, "@githubtoken", (8, 22))];
+        );
+    }
+
+    #[test]
+    fn test_githubtoken_common_filter() {
+        assert_text_rule!(
+            rule = "@common:filter";
+            input = "Failed (ghp_abcdefghijklmnopqrstuvwxyz0123456789).";
+            output = "Failed ([Filtered]).";
+            remarks = vec![Remark::with_range(RemarkType::Substituted, "@githubtoken:filter", (8, 18))];
         );
     }
 

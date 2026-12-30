@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Features**:
+
+- Scrub GitHub tokens with the `ghp_`, `gho_`, `ghu_` and `ghs_` prefixes using the new `@githubtoken` rule and the common PII rules.
+
 **Bug Fixes**:
 
 - Skip masked IPs and placeholders when deriving fallback user IDs. Skip empty or redacted identifiers on v2 spans. ([#6886](https://github.com/getsentry/relay/pull/6886))
