@@ -24,12 +24,30 @@ use crate::service::ServiceState;
 ///  - V1 Metrics
 pub fn routes(config: &ConfigSnapshot) -> axum::Router<ServiceState> {
     axum::Router::new()
+        .route("/", post(missing_signal_path))
         .route("/v1/traces", traces::route(config))
         .route("/v1/traces/", traces::route(config))
         .route("/v1/logs", logs::route(config))
         .route("/v1/logs/", logs::route(config))
         .route("/v1/metrics", metrics::route(config))
         .route("/v1/metrics/", metrics::route(config))
+}
+
+/// Rejects requests to the OTLP base endpoint, which must be extended with a signal path.
+pub async fn missing_signal_path(content_type: RawContentType) -> impl IntoResponse {
+    let format = match content_type.as_ref().parse::<ContentType>() {
+        Ok(ContentType::Protobuf) => OtelFormat::Protobuf,
+        _ => OtelFormat::Json,
+    };
+
+    OtlpError {
+        format,
+        status: StatusCode::NOT_FOUND,
+        headers: Default::default(),
+        message: "missing signal path in OTLP endpoint, \
+            append /v1/traces for traces or /v1/logs for logs"
+            .to_owned(),
+    }
 }
 
 mod traces {

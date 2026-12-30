@@ -25,6 +25,7 @@ from .asserts import time_within
 from .consts import Outcome
 
 GRPC_INVALID_ARGUMENT = 3
+GRPC_NOT_FOUND = 5
 GRPC_RESOURCE_EXHAUSTED = 8
 GRPC_UNAUTHENTICATED = 16
 
@@ -132,6 +133,30 @@ def test_otlp_traces_missing_auth_returns_protobuf_status(mini_sentry, relay):
     status = parse_google_rpc_status(response.content)
     assert status.code == GRPC_UNAUTHENTICATED
     assert status.message == "missing authorization information"
+
+
+@pytest.mark.parametrize("path", ["otlp", "otlp/"])
+@pytest.mark.parametrize("content_type", ["application/x-protobuf", "application/json"])
+def test_otlp_base_endpoint_returns_status(mini_sentry, relay, path, content_type):
+    project_id = 42
+    mini_sentry.add_full_project_config(project_id)
+    relay = relay(mini_sentry)
+
+    response = relay.post(
+        f"/api/{project_id}/integration/{path}",
+        headers={"Content-Type": content_type},
+        data=b"",
+    )
+
+    assert response.status_code == 404
+    assert response.headers["content-type"] == content_type
+    if content_type == "application/json":
+        code, message = response.json()["code"], response.json()["message"]
+    else:
+        status = parse_google_rpc_status(response.content)
+        code, message = status.code, status.message
+    assert code == GRPC_NOT_FOUND
+    assert "/v1/traces" in message
 
 
 def test_otlp_traces_rate_limit_returns_status_and_retry_headers(mini_sentry, relay):

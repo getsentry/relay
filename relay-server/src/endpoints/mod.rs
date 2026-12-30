@@ -122,6 +122,7 @@ fn public_routes_raw(config: &ConfigSnapshot) -> Router<ServiceState> {
             .nest("/api/{project_id}/integration/browser", integrations::browser_reports::routes(config))
             .nest("/api/{project_id}/integration/heroku", integrations::heroku::routes(config))
             .nest("/api/{project_id}/integration/otlp", integrations::otlp::routes(config))
+            .route("/api/{project_id}/integration/otlp/", post(integrations::otlp::missing_signal_path))
             .nest("/api/{project_id}/integration/vercel", integrations::vercel::routes(config))
             .route_layer(middlewares::cors()),
         // In proxy mode integrations are not directly available as they require processing.
