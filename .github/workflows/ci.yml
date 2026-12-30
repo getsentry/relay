@@ -63,16 +63,18 @@ jobs:
         with:
           key: ${{ github.job }}
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: '.python-version'
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.7'
-          # we just cache the venv-dir directly in action-setup-venv
-          enable-cache: false
+          version: '0.14.0'
+          activate-environment: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: only-dev
 
-      - uses: getsentry/action-setup-venv@5a80476d175edf56cb205b08bc58986fa99d1725 # v3.2.0
-        with:
-          cache-dependency-path: uv.lock
-          install-cmd: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -89,7 +91,7 @@ jobs:
             xargs .venv/bin/prek run --files
 
       # running lint-python will unnecessarily go through setup-venv
-      # we want to take advantage of cached action-setup-venv
+      # we want to use the venv set up above
       - run: make style-rust lint-rust
 
       - name: Check Docs
@@ -261,19 +263,22 @@ jobs:
         with:
           key: ${{ github.job }}
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: '.python-version'
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.7'
-          # we just cache the venv-dir directly in action-setup-venv
-          enable-cache: false
+          version: '0.14.0'
+          activate-environment: true
+          cache-dependency-glob: uv.lock
 
-      - uses: getsentry/action-setup-venv@5a80476d175edf56cb205b08bc58986fa99d1725 # v3.2.0
-        with:
-          cache-dependency-path: uv.lock
-          install-cmd: uv sync --frozen --active
+      - run: uv sync --locked --active
 
       - name: Build and Install Library
-        run: uv pip install py/
+        # The wheel holds a debug build of librelay. --no-cache keeps it out of the
+        # uv cache that setup-uv saves.
+        run: uv pip install --no-cache py/
         env:
           RELAY_DEBUG: 1
 
@@ -811,16 +816,18 @@ jobs:
         with:
           ssh-private-key: ${{ env.SSH_PRIVATE_KEY }}
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: '.python-version'
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.7'
-          # we just cache the venv-dir directly in action-setup-venv
-          enable-cache: false
+          version: '0.14.0'
+          activate-environment: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: only-dev
 
-      - uses: getsentry/action-setup-venv@5a80476d175edf56cb205b08bc58986fa99d1725 # v3.2.0
-        with:
-          cache-dependency-path: uv.lock
-          install-cmd: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - run: make test-integration
         env:

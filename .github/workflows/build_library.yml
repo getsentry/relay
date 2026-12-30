@@ -37,7 +37,7 @@ jobs:
         env:
           TARGET: ${{ matrix.build-arch }}
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
 
       - name: Verify Wheel
         run: |
@@ -81,16 +81,18 @@ jobs:
           rustup override set stable
           rustup target add --toolchain stable ${{ matrix.target }}
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: '.python-version'
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.7'
-          # we just cache the venv-dir directly in action-setup-venv
-          enable-cache: false
+          version: '0.14.0'
+          activate-environment: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: only-dev
 
-      - uses: getsentry/action-setup-venv@5a80476d175edf56cb205b08bc58986fa99d1725 # v3.2.0
-        with:
-          cache-dependency-path: uv.lock
-          install-cmd: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - name: Build Wheel
         run: |
@@ -121,16 +123,18 @@ jobs:
         with:
           submodules: recursive
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: '.python-version'
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.7'
-          # we just cache the venv-dir directly in action-setup-venv
-          enable-cache: false
+          version: '0.14.0'
+          activate-environment: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: only-dev
 
-      - uses: getsentry/action-setup-venv@5a80476d175edf56cb205b08bc58986fa99d1725 # v3.2.0
-        with:
-          cache-dependency-path: uv.lock
-          install-cmd: uv sync --frozen --only-dev --active
+      - run: uv sync --locked --only-dev --active
 
       - name: Build sdist
         run: python setup.py sdist
