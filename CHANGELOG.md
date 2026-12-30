@@ -6,6 +6,10 @@
 
 - Skip masked IPs and placeholders when deriving fallback user IDs. Skip empty or redacted identifiers on v2 spans. ([#6886](https://github.com/getsentry/relay/pull/6886))
 
+**Internal**:
+
+- Update sentry-conventions to [0.39.0](https://github.com/getsentry/sentry-conventions/releases/tag/0.39.0). Adds the `app.start_phase` attribute, and infers span names and descriptions for `middleware` spans. ([#6915](https://github.com/getsentry/relay/pull/6915))
+
 ## 26.12.2
 
 - No documented changes.
