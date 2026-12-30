@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Features**:
+
+- Return a readable error when data is sent to the OTLP base endpoint without a signal path. ([#6924](https://github.com/getsentry/relay/pull/6924))
+
 **Bug Fixes**:
 
 - Skip masked IPs and placeholders when deriving fallback user IDs. Skip empty or redacted identifiers on v2 spans. ([#6886](https://github.com/getsentry/relay/pull/6886))
