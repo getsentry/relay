@@ -9,7 +9,7 @@ use bytes::{Buf, Bytes};
 use futures::Stream;
 use hyper::body::{Frame, SizeHint};
 
-use crate::statsd::RelayDistributions;
+use crate::statsd::{RelayCounters, RelayDistributions};
 
 /// Counts bytes on both sides of a decoder and reports when all output owners drop.
 #[derive(Clone)]
@@ -17,12 +17,19 @@ pub(crate) struct DecompressionMetrics(Arc<DecompressionRatio>);
 
 impl DecompressionMetrics {
     /// Creates counters and a report for a single decoded body or stream.
-    pub fn new(route: Cow<'static, str>, content_encoding: &'static str) -> Self {
+    ///
+    /// `sdk` must be a low-cardinality tag, see [`crate::utils::client_name_tag`].
+    pub fn new(
+        route: Cow<'static, str>,
+        content_encoding: &'static str,
+        sdk: &'static str,
+    ) -> Self {
         Self(Arc::new(DecompressionRatio {
             encoded_size: Arc::new(AtomicU64::new(0)),
             decoded_size: Arc::new(AtomicU64::new(0)),
             route,
             content_encoding,
+            sdk,
         }))
     }
 
@@ -51,16 +58,30 @@ struct DecompressionRatio {
     decoded_size: Arc<AtomicU64>,
     route: Cow<'static, str>,
     content_encoding: &'static str,
+    sdk: &'static str,
 }
 
 impl Drop for DecompressionRatio {
     fn drop(&mut self) {
+        let encoded_size = self.encoded_size.load(Ordering::Relaxed);
+        let decoded_size = self.decoded_size.load(Ordering::Relaxed);
         relay_statsd::metric!(
             distribution(RelayDistributions::DecompressionRatio) =
-                self.decoded_size.load(Ordering::Relaxed) as f64
-                    / self.encoded_size.load(Ordering::Relaxed).max(1) as f64,
+                decoded_size as f64 / encoded_size.max(1) as f64,
             route = self.route.as_ref(),
             content_encoding = self.content_encoding,
+        );
+        relay_statsd::metric!(
+            counter(RelayCounters::RequestEncodedBytes) += encoded_size,
+            route = self.route.as_ref(),
+            content_encoding = self.content_encoding,
+            sdk = self.sdk,
+        );
+        relay_statsd::metric!(
+            counter(RelayCounters::RequestDecodedBytes) += decoded_size,
+            route = self.route.as_ref(),
+            content_encoding = self.content_encoding,
+            sdk = self.sdk,
         );
     }
 }
@@ -229,7 +250,8 @@ mod tests {
                         Ok(Bytes::from_static(b" world"))
                     };
                     let source = futures::stream::iter([Ok(Bytes::from_static(b"hello")), last]);
-                    let metrics = DecompressionMetrics::new("/test".into(), "other");
+                    let metrics =
+                        DecompressionMetrics::new("/test".into(), "other", "sentry.python");
                     let mut stream = if as_body {
                         let body = metrics.count_encoded(Body::from_stream(source));
                         metrics.count_decoded(body).into_data_stream().boxed()
@@ -263,14 +285,24 @@ mod tests {
             });
             assert!(captures.is_empty(), "{case} recorded before drop");
             let captures = relay_statsd::with_capturing_test_client(|| drop(retained));
-            let ratio = if case == "unread" { 0 } else { 1 };
-            assert_eq!(
-                captures,
-                [format!(
-                    "requests.decompression_ratio:{ratio}|d|#route:/test,content_encoding:other"
-                )],
-                "{case}"
-            );
+            let tags = "route:/test,content_encoding:other";
+            let bytes = match case {
+                "unread" => None,
+                "eof" => Some(11),
+                _ => Some(5),
+            };
+            // The statsd client skips counters that are zero.
+            let mut expected = vec![format!(
+                "requests.decompression_ratio:{}|d|#{tags}",
+                u8::from(bytes.is_some())
+            )];
+            expected.extend(bytes.into_iter().flat_map(|bytes| {
+                [
+                    format!("requests.encoded_bytes:{bytes}|c|#{tags},sdk:sentry.python"),
+                    format!("requests.decoded_bytes:{bytes}|c|#{tags},sdk:sentry.python"),
+                ]
+            }));
+            assert_eq!(captures, expected, "{case}");
         }
     }
 }

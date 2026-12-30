@@ -269,10 +269,7 @@ impl<D> RequestMeta<D> {
     ///
     /// If the client is not sent in standard format, this method returns `None`.
     pub fn client_name(&self) -> ClientName<'_> {
-        self.client()
-            .and_then(|client| client.split_once('/'))
-            .map(|(client, _)| client)
-            .map_or(ClientName::Other("proprietary"), ClientName::from)
+        client_name(self.client())
     }
 
     /// Returns the protocol version of the event payload.
@@ -662,6 +659,25 @@ impl FromRequestParts<ServiceState> for PartialMeta {
     }
 }
 
+/// Returns the client name from a `"sdk/version"` client agent.
+fn client_name(client: Option<&str>) -> ClientName<'_> {
+    client
+        .and_then(|client| client.split_once('/'))
+        .map(|(client, _)| client)
+        .map_or(ClientName::Other("proprietary"), ClientName::from)
+}
+
+/// Returns the low-cardinality SDK tag of a request for metrics.
+///
+/// Reads `sentry_client` from the request's authentication without validating it, and returns
+/// `"other"` if it is missing, ambiguous, or not one of Sentry's SDKs.
+pub fn request_sdk_tag(req: &Parts) -> &'static str {
+    let auth = auth_from_parts(req, None).ok();
+    crate::utils::client_name_tag(client_name(
+        auth.as_ref().and_then(|auth| auth.client_agent()),
+    ))
+}
+
 fn get_auth_header(req: &Parts, header_name: impl AsHeaderName) -> Option<&str> {
     req.headers
         .get(header_name)
@@ -919,5 +935,57 @@ mod tests {
         let x = RequestTrust::Untrusted;
         assert!(!x.is_trusted());
         assert!(x.is_untrusted());
+    }
+
+    #[test]
+    fn test_request_sdk_tag() {
+        let sdk_tag = |uri: &str, headers: &[(&str, &str)]| {
+            let mut request = axum::http::Request::builder().uri(uri);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request_sdk_tag(&request.body(()).unwrap().into_parts().0)
+        };
+        let header =
+            "Sentry sentry_key=a94ae32be2584e0bbd7a4cbb95971fee, sentry_client=sentry.python/2.0.0";
+
+        assert_eq!(
+            sdk_tag("/api/1/envelope/", &[("x-sentry-auth", header)]),
+            "sentry.python"
+        );
+        assert_eq!(
+            sdk_tag("/api/1/envelope/", &[("authorization", header)]),
+            "sentry.python"
+        );
+        assert_eq!(
+            sdk_tag(
+                "/api/1/envelope/?sentry_key=a94ae32be2584e0bbd7a4cbb95971fee&sentry_client=sentry.javascript.browser%2F9.0.0",
+                &[],
+            ),
+            "sentry.javascript.browser"
+        );
+        // Unknown SDKs, missing clients and invalid auth fall back to `other`.
+        assert_eq!(
+            sdk_tag(
+                "/api/1/envelope/?sentry_key=a94ae32be2584e0bbd7a4cbb95971fee&sentry_client=custom%2F1.0",
+                &[],
+            ),
+            "other"
+        );
+        assert_eq!(
+            sdk_tag(
+                "/api/1/envelope/?sentry_key=a94ae32be2584e0bbd7a4cbb95971fee",
+                &[]
+            ),
+            "other"
+        );
+        assert_eq!(sdk_tag("/api/1/envelope/", &[]), "other");
+        assert_eq!(
+            sdk_tag(
+                "/api/1/envelope/?sentry_key=a94ae32be2584e0bbd7a4cbb95971fee",
+                &[("x-sentry-auth", header)],
+            ),
+            "other"
+        );
     }
 }

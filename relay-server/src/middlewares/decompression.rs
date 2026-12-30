@@ -7,6 +7,7 @@ use axum::response::Response;
 use tower::ServiceExt;
 use tower_http::decompression::{DecompressionBody, RequestDecompression};
 
+use crate::extractors;
 use crate::middlewares::metrics;
 use crate::utils::DecompressionMetrics;
 
@@ -17,8 +18,10 @@ pub async fn decompress(mut request: Request, next: Next) -> Response {
     let matched_path = request.extract_parts::<MatchedPath>().await;
     let route = matched_path.as_ref().map_or("unknown", |m| m.as_str());
     let content_encoding = metrics::content_encoding_tag(&request);
-    let metrics = DecompressionMetrics::new(route.to_owned().into(), content_encoding);
-    let request = request.map(|body| metrics.count_encoded(body));
+    let (parts, body) = request.into_parts();
+    let sdk = extractors::request_sdk_tag(&parts);
+    let metrics = DecompressionMetrics::new(route.to_owned().into(), content_encoding, sdk);
+    let request = Request::from_parts(parts, metrics.count_encoded(body));
     let decompression =
         RequestDecompression::new(next.map_request(|request: Request<DecompressionBody<_>>| {
             request.map(|body| Body::new(metrics.count_decoded(body)))

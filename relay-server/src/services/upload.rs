@@ -1380,7 +1380,8 @@ fn decode_body(
     let content_encoding = compression
         .and_then(|codec| codec.encoding().name())
         .unwrap_or("other");
-    let metrics = DecompressionMetrics::new(UPLOAD_PATCH_PATH.into(), content_encoding);
+    // The upload service does not know the sending SDK.
+    let metrics = DecompressionMetrics::new(UPLOAD_PATCH_PATH.into(), content_encoding, "other");
     let stream = metrics.count_encoded(stream);
     let Some(compression) = compression else {
         return metrics.count_decoded(stream).boxed();
@@ -1437,6 +1438,7 @@ mod tests {
                 None,
             ),
         ] {
+            let encoded_len = input.len();
             let captures = relay_statsd::with_capturing_test_client(|| {
                 runtime.block_on(async {
                     let stream = futures::stream::iter([Ok(input)]);
@@ -1450,9 +1452,17 @@ mod tests {
             let encoding = compression
                 .and_then(|codec| codec.encoding().name())
                 .unwrap_or("other");
-            let expected: Vec<_> = ratio.into_iter().map(|ratio| {
-                format!("requests.decompression_ratio:{ratio}|d|#route:{UPLOAD_PATCH_PATH},content_encoding:{encoding}")
-            }).collect();
+            let tags = format!("route:{UPLOAD_PATCH_PATH},content_encoding:{encoding}");
+            let expected: Vec<_> = ratio
+                .into_iter()
+                .flat_map(|ratio| {
+                    [
+                        format!("requests.decompression_ratio:{ratio}|d|#{tags}"),
+                        format!("requests.encoded_bytes:{encoded_len}|c|#{tags},sdk:other"),
+                        format!("requests.decoded_bytes:{}|c|#{tags},sdk:other", data.len()),
+                    ]
+                })
+                .collect();
             assert_eq!(captures, expected);
         }
     }
